@@ -141,6 +141,10 @@ pub enum Event {
         document: u32,
         playing: bool,
     },
+    Cursor {
+        document: u32,
+        hand: bool,
+    },
     Download {
         id: u32,
         name: String,

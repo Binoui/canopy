@@ -1298,6 +1298,16 @@ impl Shell {
                 }
                 return Ok(());
             }
+            Event::Cursor { document, hand } => {
+                if let Some(popup) = self.popup.as_mut().filter(|p| p.document == document) {
+                    popup.hand = hand;
+                } else if let Some(page) =
+                    self.live_pages.iter_mut().find(|p| p.document == document)
+                {
+                    page.hand = hand;
+                }
+                return Ok(());
+            }
             Event::Download { id, name, url } => {
                 self.download_started(id, name, url);
                 return Ok(());
@@ -1656,6 +1666,7 @@ impl Shell {
             .map(|p| &p.committed.page_url);
         self.commit_surface(previous, doc, continuing, &page.page_url, cx);
         let playing = previous == doc && owner.as_ref().is_some_and(|p| p.playing);
+        let hand = previous == doc && owner.as_ref().is_some_and(|p| p.hand);
         let mut history = owner.map(|p| p.history).unwrap_or_default();
         if let Some(snapshot) = snapshot {
             history.bind(snapshot.clone(), &page);
@@ -1686,6 +1697,7 @@ impl Shell {
             site,
             committed: page,
             playing,
+            hand,
             idle: Default::default(),
         });
         self.request_icon(doc);

@@ -3,6 +3,7 @@ use canopy::address::{WebOrigin, web_url};
 
 pub(crate) struct Popup {
     pub(in crate::app) document: u32,
+    pub(in crate::app) hand: bool,
     pub(super) url: Option<Url>,
     width: f32,
     height: f32,
@@ -38,6 +39,7 @@ impl Shell {
         self.mode = Mode::Read;
         self.popup = Some(Popup {
             document,
+            hand: false,
             url: web_url(url).ok(),
             width: width as f32,
             height: height as f32,
@@ -102,6 +104,7 @@ impl Shell {
         let content = div()
             .w(px(w))
             .h(px(h))
+            .when(frame.is_some() && p.hand, |view| view.cursor_pointer())
             .children(frame.map(|f| page_image(f, ObjectFit::Fill)))
             .on_mouse_down(
                 MouseButton::Left,

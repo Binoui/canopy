@@ -194,6 +194,7 @@ mod tests {
             committed,
             site: None,
             playing: false,
+            hand: false,
             idle: Default::default(),
         })
     }

@@ -539,6 +539,19 @@ class Page final : public CefClient,
             browser_->GetHost()->DownloadImage(favicon_, true, 32, false, new Favicon(navigation_.document()));
     }
 
+    bool OnCursorChange(CefRefPtr<CefBrowser>, CefCursorHandle, cef_cursor_type_t type,
+                        const CefCursorInfo &) override {
+        const int doc = popup_document_ ? popup_document_ : navigation_.document();
+        if (closing_ || !doc)
+            return false;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "cursor");
+        event->SetInt("document", doc);
+        event->SetBool("hand", type == CT_HAND);
+        SendEvent(event);
+        return true;
+    }
+
     void OnTitleChange(CefRefPtr<CefBrowser>, const CefString &title) override {
         if (mode_ == Mode::Browser && !closing_)
             navigation_.title(title);
