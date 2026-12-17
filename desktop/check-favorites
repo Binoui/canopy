@@ -44,7 +44,7 @@ echo "PASS a saved bookmark can also appear above Sessions"
 "$V" click 120 126
 [[ ! -e "$RUN/data/favorites.json" ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
-"$V" click 622 20
+"$V" click 690 20
 "$V" click 562 292
 icon added
 "$V" click 430 301

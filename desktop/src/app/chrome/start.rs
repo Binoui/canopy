@@ -277,7 +277,7 @@ impl Shell {
             .relative()
             .size_full()
             .when_some(document.and_then(|doc| self.frame_for(doc)), |d, frame| {
-                d.child(page_image(frame, ObjectFit::Fill))
+                d.child(page_image(frame, ObjectFit::Contain))
             })
             .child(
                 stack()

@@ -51,7 +51,8 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | Control | Action |
 | --- | --- |
 | **Ctrl+K** | Open **Quick Open** over the current page. Pick a shortcut, browse **All bookmarks** or type to search. A bookmark opens a new session. An address opens a child of the current page. |
-| **Ctrl+L** or click a pane title | Edit the address or open a bookmark in the current tab. |
+| Click a pane title | Open **Quick Open** with that page’s full address selected. |
+| **Ctrl+L** | Edit the address or open a bookmark in the current tab. |
 | **Ctrl+T** or **New tab** | Open another tab in this session. |
 | **Ctrl+N** or **New session** | Start a separate session. |
 | **Ctrl+Tab**, **Ctrl+E** | Switch to the next visible tab or open Map to see the whole tree. |
@@ -106,8 +107,8 @@ Drop a web link inside the reading area to choose **Left**, **Right**, **Float**
 **Work side by side**
 
 - Drag a page from the sidebar to the left or right side of the reading area. The green outline shows where it will open. Drop on **Float** to keep it above the other pages. Press **Esc** to cancel.
-- Choose **Add pane** or press **Ctrl+Alt+S**. Type a search or address in the new pane, choose a bookmark, or select another page in the same session from the sidebar. The first page stays visible. You can also right-click a link and choose **Open beside**.
-- With two pages open, choose **Add pane** or press **Ctrl+Alt+S** again. Select a third page in the sidebar or on the map. Use the arrow keys or **Tab** to skip pages marked **Already open**, then press **Enter**. To open a new address, choose **Enter address**. If the session has only two pages, the address field opens directly. On a narrow window, the second and third pages share the right column. Choose **Float** on the third pane to move it above the other two.
+- Click **+** in the pane header or press **Ctrl+Alt+S**. Type a search or address in the new pane, choose a bookmark, or select another page in the same session from the sidebar. The first page stays visible. You can also right-click a link and choose **Open beside**.
+- With two pages open, click **+** or press **Ctrl+Alt+S** again. Select a third page in the sidebar or on the map. Use the arrow keys or **Tab** to skip pages marked **Already open**, then press **Enter**. To open a new address, choose **Enter address**. If the session has only two pages, the address field opens directly. On a narrow window, the second and third pages share the right column. Choose **Float** on the third pane to move it above the other two.
 - Drag the divider to adjust the split. Double-click it to give both sides the same width.
 - Click the four corners in a pane header or press **Ctrl+Alt+Enter** to fill the reading area. The other pages stay open. Choose **Restore panes** or press **Esc** to return to the same split. Press **Ctrl+Alt+Shift+S** to keep only the focused page in view. The other pages stay in the session.
 - Click a page to focus it. The sidebar and map show the pane numbers. The green line marks the page that receives **Back**, **Forward**, **Reload** and **Ctrl+L**. Use **Ctrl+Alt+Left** and **Ctrl+Alt+Right** to switch sides, or choose **Focus next pane** in the pane menu. The cycle button stays visible while maximized. Scrolling leaves keyboard focus where it was.

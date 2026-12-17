@@ -23,6 +23,7 @@ struct Drag {
 
 #[derive(Clone, Copy)]
 enum Gesture {
+    Title(u32),
     Move,
     Resize(ResizeEdge),
 }
@@ -30,7 +31,7 @@ enum Gesture {
 impl Gesture {
     fn cursor(self) -> CursorStyle {
         match self {
-            Self::Move => CursorStyle::ClosedHand,
+            Self::Title(_) | Self::Move => CursorStyle::ClosedHand,
             Self::Resize(Top | Bottom) => CursorStyle::ResizeUpDown,
             Self::Resize(Left | Right) => CursorStyle::ResizeLeftRight,
             Self::Resize(TopLeft | BottomRight) => CursorStyle::ResizeUpLeftDownRight,
@@ -86,13 +87,18 @@ impl FloatBox {
     }
 
     fn drag_to(&mut self, position: Point<Pixels>, area: Size<Pixels>) -> bool {
-        let Some(drag) = self.drag else {
+        let Some(drag) = &mut self.drag else {
             return false;
         };
-        let delta = (position - drag.grab).map(|p| p.round());
+        let delta = position - drag.grab;
+        if matches!(drag.gesture, Gesture::Title(_)) && delta.magnitude() > 2. {
+            drag.gesture = Gesture::Move;
+        }
+        let delta = delta.map(|p| p.round());
         let collapsed = self.collapsed && matches!(drag.gesture, Gesture::Move);
         let rect = fit(drag.start, area, collapsed);
         let mut next = match drag.gesture {
+            Gesture::Title(_) => return true,
             Gesture::Move => fit(Bounds::new(rect.origin + delta, rect.size), area, collapsed),
             Gesture::Resize(edge) => {
                 let mut a = rect.origin;
@@ -210,7 +216,7 @@ impl Shell {
                     .child(
                         if let (Some(visit), Some(doc)) = (self.reference_visit(), doc) {
                             self.pane_identity(visit, doc, cx)
-                                .cursor_grab()
+                                .on_mouse_down(MouseButton::Left, begin(Gesture::Title(doc)))
                                 .into_any_element()
                         } else {
                             div().min_w_0().truncate().child(title).into_any_element()
@@ -299,7 +305,11 @@ impl Shell {
         });
         let release = cx.listener(move |s, e: &MouseUpEvent, _, cx| {
             if s.panes.float_box.drag_to(e.position, bounds.size) {
-                s.panes.float_box.drag = None;
+                let float = &mut s.panes.float_box;
+                if let Some(Gesture::Title(doc)) = float.drag.take().map(|d| d.gesture) {
+                    float.collapsed = false;
+                    PaneAction::Address(doc).run(s, cx);
+                }
                 cx.stop_propagation();
                 cx.notify();
             }

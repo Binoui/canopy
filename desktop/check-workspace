@@ -35,7 +35,7 @@ check_focus() {
 [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
 "$V" key ctrl+4
 "$V" key ctrl+3
-"$V" click 1230 22
+"$V" click 1261 22
 "$V" click 147 232
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" key ctrl+alt+s

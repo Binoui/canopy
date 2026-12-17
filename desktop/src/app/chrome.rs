@@ -463,7 +463,7 @@ impl Shell {
                 |bar| bar.child(Self::map_button(cx)),
             )
             .child(
-                button("search", cx, |s, cx| s.search(false, cx))
+                button("search", cx, Self::quick_address)
                     .flex_1()
                     .min_w_0()
                     .h(px(28.))

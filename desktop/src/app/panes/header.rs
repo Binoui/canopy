@@ -37,7 +37,7 @@ impl PaneAction {
         match self {
             Self::Address(doc) => {
                 if shell.focus_document(doc, cx) {
-                    shell.search(true, cx);
+                    shell.quick_address(cx);
                 }
             }
             Self::Reload(doc) => shell.history_for(doc, Act::Reload, cx),
@@ -87,14 +87,12 @@ fn control(
 fn action_button(doc: u32, action: PaneAction, wide: bool, cx: &Context<Shell>) -> Stateful<Div> {
     let c = chrome::colors(cx);
     let (name, title) = action.label();
-    let accent = matches!(
-        action,
-        PaneAction::Add(_) | PaneAction::Restore | PaneAction::Dock
-    );
+    let labeled = matches!(action, PaneAction::Restore | PaneAction::Dock);
+    let accent = labeled || matches!(action, PaneAction::Add(_));
     let color = if accent { c.ink } else { c.muted };
     control(doc, name, title, true, cx)
         .child(chrome::icon(name, 16., color))
-        .when(wide && accent, |button| {
+        .when(wide && labeled, |button| {
             button
                 .w_auto()
                 .bg(rgb(c.active))

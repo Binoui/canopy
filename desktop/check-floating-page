@@ -36,6 +36,11 @@ reference=$(current)
 sleep .45
 "$V" shot floating window
 [[ $(current) == "$first" && $(xdotool search --onlyvisible --name Canopy | wc -l) == 1 ]]
+"$V" click 893 78
+key ctrl+c
+[[ $(python3 -c 'import tkinter; print(tkinter.Tk().clipboard_get())') == "$url/live/child" ]]
+"$V" shot floating-address window
+key Escape
 "$V" click 931 210
 "$V" type tester
 check_reference 1000 355 '1 draft new 0'
