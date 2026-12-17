@@ -562,6 +562,24 @@ impl Shell {
                     );
             }
         }
+        list = list.child(
+            button("new", cx, |s, cx| {
+                s.open(Scope::Search(PaletteScope::NewTree), false, cx)
+            })
+            .w_full()
+            .h(px(SESSION_HEIGHT))
+            .pl(px(7.))
+            .gap(px(7.))
+            .text_size(px(13.))
+            .text_color(rgb(c.muted))
+            .child(
+                row()
+                    .w(px(22.))
+                    .justify_center()
+                    .child(icon("plus", 16., c.ink)),
+            )
+            .child("New session"),
+        );
         let hidden = active.map_or(0, |tree| self.organization.hidden(&self.forest, tree).len());
         stack()
             .h_full()
@@ -585,19 +603,6 @@ impl Shell {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Canopy"),
-                    )
-                    .child(
-                        button("new", cx, |s, cx| {
-                            s.open(Scope::Search(PaletteScope::NewTree), false, cx)
-                        })
-                        .h(px(28.))
-                        .px(px(8.))
-                        .bg(rgb(c.tile))
-                        .border_1()
-                        .border_color(rgb(c.border))
-                        .text_size(px(12.))
-                        .child(icon("plus", 15., c.ink))
-                        .child("New session"),
                     )
                     .child(Self::collapse(cx)),
             )
