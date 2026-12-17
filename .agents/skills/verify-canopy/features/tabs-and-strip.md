@@ -1,9 +1,24 @@
-# Tabs and the strip
+# GTK tabs and strip
 
-The tab row shows one tab per open tree in stored order, with pinned tabs first. The strip shows Previous, Current, Next, and Later. The column shows the current tree.
+In GTK’s Top layout the tab row switches whole trees. The strip beneath it shows pages of the current tree.
 
-1. Launch the stress fixture and switch trees with Ctrl+3 and Ctrl+4. Check that each tree opens its last page.
-2. Hover over a strip tab. Check the full title and site, plus saved text when available. Right-click for the page menu.
-3. Press F6 to focus Current. Use Left and Right to move between the visible tabs. Press Enter to activate a tab and Tab to reach its secondary controls. Press F6 again to return to the page.
-4. Narrow the window. Capture a row with fewer names, then a row with a **+N** count. With Current focused via F6, press End, then Tab to reach the Later count. Open it with Enter and confirm the current column row takes focus. Escape returns focus to the page.
-5. In a run with playing audio or a mail account, check that the pins stay on the right as the window narrows. Switch back to a run with neither and check that the Later count fits against the right margin.
+## Sub-features
+
+Tree selection, page navigation, hover previews and waiting links.
+
+## How to get to it (user POV)
+
+Choose **Layout → Top** in the gear menu. Use Ctrl+3 and Ctrl+4 to switch trees. Hover tabs to preview them and click pages in the strip to navigate.
+
+## Driving it with canopy-verify
+
+Preconditions: `$V launch --gtk`, stress seed and a clean doctor. Change the default Left layout to Top.
+
+1. Switch to the keyboard tree with Ctrl+4 and return to Tokio with Ctrl+3. Capture the two rows with `$V shot top` and read `$V db "SELECT id,title FROM visits JOIN session ON current_id=id" tokio`.
+2. Hover an inactive tree for the [preview](tab-preview.md). Move over the page to dismiss it.
+3. Locate the first link and middle-click it. Capture the strip. Run `$V db "SELECT id,opened_at FROM visits WHERE url LIKE '%depth_1'" waiting`. Expect a blank timestamp.
+4. Press Ctrl+Tab and check the shown visit ID against the queued one. Use Alt+Left and Alt+Right to return to the parent and child.
+
+## Gotchas
+
+Use the current screenshot for positions. Changing the layout moves both the header and the links. Run `strip_smoke` or `tabs_smoke` through the GTK check script for detailed coverage.

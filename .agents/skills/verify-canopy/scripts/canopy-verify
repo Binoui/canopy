@@ -164,11 +164,24 @@ cmd_doctor() {
   return $bad
 }
 
-cmd_key() { load; xdo windowfocus --sync "$(window)" key --clearmodifiers "$@"; sleep 0.4; }
-cmd_keydown() { load; xdo windowfocus --sync "$(window)" keydown "$@"; }
-cmd_keyup() { load; xdo windowfocus --sync "$(window)" keyup "$@"; }
-cmd_resize() { load; xdo windowsize --sync "$(window)" "$1" "$2"; sleep 0.4; }
-cmd_type() { load; xdo windowfocus --sync "$(window)" type --delay 30 -- "$*"; sleep 0.4; }
+# Resolve the window separately so a failed lookup stops the command before xdotool runs.
+focused_input() {
+  local id
+  id=$(window)
+  xdo windowfocus --sync "$id" "$@"
+}
+
+cmd_key() { load; focused_input key --clearmodifiers "$@"; sleep 0.4; }
+cmd_keydown() { load; focused_input keydown "$@"; }
+cmd_keyup() { load; focused_input keyup "$@"; }
+cmd_resize() {
+  load
+  local id
+  id=$(window)
+  xdo windowsize --sync "$id" "$1" "$2"
+  sleep 0.4
+}
+cmd_type() { load; focused_input type --delay 30 -- "$*"; sleep 0.4; }
 cmd_hover() { load; xdo mousemove --sync "$1" "$2"; sleep "${3:-1.2}"; }
 cmd_click() {
   load
@@ -181,7 +194,7 @@ cmd_click() {
 cmd_drag() {
   load
   [ $# -eq 4 ] || die "drag FROM_X FROM_Y TO_X TO_Y"
-  xdo windowfocus --sync "$(window)" mousemove --sync "$1" "$2"
+  focused_input mousemove --sync "$1" "$2"
   sleep 0.15
   xdo mousedown 1
   sleep 0.2
@@ -199,7 +212,7 @@ cmd_wheel() {
   [ $# -ge 3 ] && [ $# -le 4 ] || die "wheel X Y up|down [COUNT]"
   local button
   case $3 in up) button=4 ;; down) button=5 ;; *) die "wheel direction must be up or down" ;; esac
-  xdo windowfocus --sync "$(window)" mousemove --sync "$1" "$2"
+  focused_input mousemove --sync "$1" "$2"
   xdo click --repeat "${4:-1}" --delay 80 "$button"
   sleep 0.3
 }
@@ -227,6 +240,9 @@ cmd_url() { load; local title=${*:-Home}; echo "http://${CANOPY_HOST:-fixture}.l
 cmd_open() {
   load
   [ $# -gt 0 ] || die "open ADDRESS..."
+  # With no listener, the forwarding command would become a new, untracked browser.
+  alive "$(app_pid)" && [ -S "$RUN/data/instance.sock" ] && has_window \
+    || die "no running Canopy to receive the address. Run canopy-verify doctor"
   app_env env CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" "$BIN" --data-dir "$RUN/data" "$@" >>"$RUN/canopy.log" 2>&1
   sleep 1.5
 }
