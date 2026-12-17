@@ -36,6 +36,35 @@ expect_tabs() {
     jq -e --arg root "$root" '.tabs[$root] == $ARGS.positional' "$sidebar" --args "$@"
 }
 expect_tabs "$root" "$shared" "$async" "$last"
+"$V" resize 740 480
+"$V" key ctrl+t
+"$V" shot new-tab window
+"$V" key ctrl+n
+"$V" shot new-session window
+python3 - "$EVIDENCE" <<'PYTHON'
+from pathlib import Path
+import sys
+from PIL import Image
+
+shots = Path(sys.argv[1])
+selected = Image.open(shots / "sessions.png").getpixel((170, 264))
+tab = Image.open(shots / "new-tab.png")
+session = Image.open(shots / "new-session.png")
+assert tab.getpixel((170, 264)) == selected, "Ctrl+T hid the current page"
+assert tab.getpixel((170, 328)) == selected, "New tab not selected below the pages"
+assert session.getpixel((170, 264)) == selected, "Ctrl+N hid the current page"
+PYTHON
+expect_current "$async"
+"$V" click 140 232
+expect_current "$shared"
+"$V" key ctrl+t
+"$V" click 140 264
+expect_current "$async"
+"$V" key ctrl+n Escape
+expect_current "$async"
+expect_tabs "$root" "$shared" "$async" "$last"
+echo 'PASS Ctrl+T and Ctrl+N keep the current session pages visible and clickable'
+position
 before=$(trail)
 place="SELECT place FROM tree_state JOIN visits ON root_id=id WHERE title='Rust book'"
 seat="SELECT coalesce(seat,'closed') FROM visits WHERE title='Tokio tutorial · Shared state'"
@@ -167,24 +196,4 @@ echo 'PASS restart keeps hidden rows and finds the page by its new name'
 "$V" key Return
 [[ $(sql "SELECT count(*) FROM tree_state WHERE name='Design notes' AND root_id=(SELECT id FROM visits WHERE title='Design systems')") == 1 ]]
 echo 'PASS a short session keeps its header visible after leaving a long tab list'
-"$V" key ctrl+1
-"$V" key ctrl+t
-"$V" shot new-tab window
-"$V" key ctrl+n
-"$V" shot new-session window
-python3 - "$EVIDENCE" <<'PY'
-from pathlib import Path
-import sys
-from PIL import Image
-
-shots = Path(sys.argv[1])
-selected = Image.open(shots / "sessions.png").getpixel((170, 264))
-tab = Image.open(shots / "new-tab.png")
-session = Image.open(shots / "new-session.png")
-assert tab.getpixel((170, 94)) != selected, "Previous session still selected"
-assert tab.getpixel((170, 128)) == selected, "New tab not selected under the first session"
-assert session.getpixel((170, 416)) == selected, "New session not visible and selected at the end"
-PY
-"$V" key Escape
-echo 'PASS the sidebar follows New tab and New session in a short window'
 "$V" quit
