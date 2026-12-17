@@ -32,10 +32,7 @@ impl Shell {
     }
 
     pub(in crate::app) fn first_page_index(&self) -> Option<usize> {
-        let tree = match self.mode.launch_destination() {
-            Some(Scope::Branch(tree)) => tree,
-            _ => self.active()?.id,
-        };
+        let tree = self.active()?.id;
         self.forest
             .tabs()
             .iter()
@@ -57,20 +54,10 @@ impl Shell {
         }
     }
 
-    pub(in crate::app) fn scroll_to_launch(&self, scope: Scope) {
-        match scope {
-            Scope::Branch(_) => self.scroll_to_page(0),
-            Scope::Search(PaletteScope::NewTree) => {
-                self.sidebar_scroll.scroll_to_item(self.forest.tabs().len())
-            }
-            _ => {}
-        }
-    }
-
     pub(in crate::app) fn scroll_to_session(&self, id: TreeId) {
         if let Some(i) = self.forest.tabs().iter().position(|t| t.id == id) {
             let below =
-                !self.mode.overlay() && self.first_page_index().is_some_and(|first| i >= first);
+                self.mode.shows_pages() && self.first_page_index().is_some_and(|first| i >= first);
             self.sidebar_scroll.scroll_to_item(if below {
                 i + self.column.rows.len() + 1
             } else {
@@ -570,9 +557,7 @@ impl Shell {
     pub(in crate::app) fn rail(&self, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let tabs = self.forest.tabs();
-        let launch = self.mode.launch_destination();
-        let active = self.active().map(|t| t.id).filter(|_| launch.is_none());
-        let simple = self.mode.overlay();
+        let active = self.active().map(|t| t.id);
         let mut list = div()
             .id("sessions")
             .flex_1()
@@ -582,7 +567,7 @@ impl Shell {
             .track_scroll(&self.sidebar_scroll);
         for session in tabs {
             let selected = Some(session.id) == active;
-            let expanded = selected && !simple;
+            let expanded = selected && self.mode.shows_pages();
             list = list.child(self.session_row(session, selected, expanded, cx));
             if expanded {
                 let focus = self
@@ -597,10 +582,7 @@ impl Shell {
                         .iter()
                         .map(|&id| self.page_row(id, Some(id) == focus, cx)),
                 );
-            }
-            let branch = Scope::Branch(session.id);
-            if expanded || launch == Some(branch) {
-                list = list.child(self.launch_row(branch, cx));
+                list = list.child(self.launch_row(Scope::Branch(session.id), cx));
             }
         }
         list = list.child(self.launch_row(Scope::Search(PaletteScope::NewTree), cx));
@@ -664,7 +646,7 @@ impl Shell {
                     .gap(px(6.))
                     .text_size(px(12.))
                     .text_color(rgb(c.muted))
-                    .when(!simple && active.is_some(), |r| {
+                    .when(!self.mode.overlay() && active.is_some(), |r| {
                         r.child(
                             self.hidden_target(
                                 button("hidden", cx, Self::hidden_menu)
@@ -883,7 +865,7 @@ impl Shell {
                 |r| r.on_mouse_down_out(cx.listener(|s, _, _, _| s.pending_page = None)),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
-                if !adding && s.map.is_none() {
+                if !adding && s.map.is_none() && s.mode.launch_destination().is_none() {
                     s.page_click(id, cx);
                 } else if !occupied {
                     s.select_page(id, false, cx)

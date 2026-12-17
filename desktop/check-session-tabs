@@ -90,6 +90,9 @@ tabs "$first" "$second" "$third"
 "$V" type "$("$V" url Separate)"
 "$V" key ctrl+n
 "$V" shot destination window
+expect Independent
+tabs "$first" "$second" "$third"
+[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 1 ]]
 "$V" key Return
 expect Separate
 [[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 2 ]]
