@@ -263,14 +263,16 @@ impl Organization {
         }
     }
 
+    pub fn visible_tabs(&self, tree: TreeId) -> impl Iterator<Item = VisitId> {
+        self.tabs(tree)
+            .iter()
+            .copied()
+            .filter(|id| !self.hidden.contains_key(id))
+    }
+
     pub fn column(&self, tree: TreeId) -> Column {
         Column {
-            rows: self
-                .tabs(tree)
-                .iter()
-                .copied()
-                .filter(|id| !self.hidden.contains_key(id))
-                .collect(),
+            rows: self.visible_tabs(tree).collect(),
         }
     }
 

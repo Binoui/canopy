@@ -96,6 +96,34 @@ tabs "$first" "$second" "$third"
 "$V" key Return
 expect Separate
 [[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 2 ]]
+"$V" shot two-sessions window
+"$V" click 110 128
+expect Reading
+"$V" click 110 292
+expect Separate
+"$V" click 49 94
+expect Separate
+"$V" shot folded window
+"$V" click 110 164
+expect Separate
+"$V" click 49 94
+expect Separate
+"$V" click 110 192
+expect Independent
+"$V" key ctrl+2
+expect Separate
+tabs "$first" "$second" "$third"
+echo 'PASS both sessions keep their tabs clickable and folding one preserves the other'
+"$V" click 110 224
+"$V" type "$("$V" url Another)"
+"$V" key Return
+expect Another
+[[ $(sql "SELECT parent_id FROM visits JOIN session ON current_id=id") == "$root" ]]
+"$V" key ctrl+w
+expect Independent
+"$V" key ctrl+2
+expect Separate
+echo 'PASS New tab under an inactive session adds the page to that session'
 "$V" key ctrl+w
 expect Independent
 [[ $(sql "SELECT count(*) FROM tree_state WHERE place='history'") == 1 ]]

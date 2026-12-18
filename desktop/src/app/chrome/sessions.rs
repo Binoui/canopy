@@ -31,38 +31,49 @@ impl Shell {
         name
     }
 
-    pub(in crate::app) fn first_page_index(&self) -> Option<usize> {
-        let tree = self.active()?.id;
-        self.forest
-            .tabs()
-            .iter()
-            .position(|t| t.id == tree)
-            .map(|i| i + 1)
+    pub(in crate::app) fn session_expanded(&self, id: TreeId) -> bool {
+        self.mode.shows_pages() && self.expanded_sessions.contains(&id)
     }
 
-    pub(in crate::app) fn scroll_to_page(&self, i: usize) {
-        let Some(first) = self.first_page_index() else {
+    pub(in crate::app) fn session_position(&self, id: TreeId) -> Option<(usize, Pixels)> {
+        let mut rows = 0;
+        for (i, session) in self.forest.tabs().iter().enumerate() {
+            if session.id == id {
+                let top = SESSION_HEIGHT * i as f32 + ROW_HEIGHT * rows as f32;
+                return Some((i + rows, px(top)));
+            }
+            if self.session_expanded(session.id) {
+                rows += self.organization.visible_tabs(session.id).count() + 1;
+            }
+        }
+        None
+    }
+
+    pub(in crate::app) fn visible_page(&self, id: VisitId) -> Option<(TreeId, usize)> {
+        let tree = self.forest.tree_of(id)?;
+        if !self.session_expanded(tree) {
+            return None;
+        }
+        let index = self.organization.visible_tabs(tree).position(|v| v == id)?;
+        Some((tree, index))
+    }
+
+    pub(in crate::app) fn scroll_to_page(&self, tree: TreeId, i: usize) {
+        let Some((header, session_top)) = self.session_position(tree) else {
             return;
         };
         let scroll = &self.sidebar_scroll;
-        let session_top = px(SESSION_HEIGHT * (first - 1) as f32);
         let through_page = px(SESSION_HEIGHT + ROW_HEIGHT * (i + 1) as f32);
         if -scroll.offset().y > session_top && through_page <= scroll.bounds().size.height {
-            scroll.scroll_to_top_of_item(first - 1);
+            scroll.scroll_to_top_of_item(header);
         } else {
-            scroll.scroll_to_item(first + i);
+            scroll.scroll_to_item(header + 1 + i);
         }
     }
 
     pub(in crate::app) fn scroll_to_session(&self, id: TreeId) {
-        if let Some(i) = self.forest.tabs().iter().position(|t| t.id == id) {
-            let below =
-                self.mode.shows_pages() && self.first_page_index().is_some_and(|first| i >= first);
-            self.sidebar_scroll.scroll_to_item(if below {
-                i + self.column.rows.len() + 1
-            } else {
-                i
-            });
+        if let Some((header, _)) = self.session_position(id) {
+            self.sidebar_scroll.scroll_to_item(header);
         }
     }
 
@@ -76,10 +87,10 @@ impl Shell {
                 t.title.clone()
             }
             SidebarItem::Page(id) => {
-                let Some(index) = self.column.rows.iter().position(|&v| v == id) else {
+                let Some((tree, index)) = self.visible_page(id) else {
                     return self.notice("Show this page in the sidebar to rename it.".into());
                 };
-                self.scroll_to_page(index);
+                self.scroll_to_page(tree, index);
                 self.page_label(id)
             }
         };
@@ -517,7 +528,10 @@ impl Shell {
     fn launch_row(&self, scope: Scope, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = colors(cx);
         let tab = matches!(scope, Scope::Branch(_));
-        let id = if tab { "new-tab" } else { "new" };
+        let id = match scope {
+            Scope::Branch(tree) => format!("new-tab-{}", tree.root()),
+            _ => "new".into(),
+        };
         let selected = self.mode.launch_destination() == Some(scope);
         let control = if selected {
             row()
@@ -558,6 +572,12 @@ impl Shell {
         let c = colors(cx);
         let tabs = self.forest.tabs();
         let active = self.active().map(|t| t.id);
+        let focus = self
+            .map
+            .as_ref()
+            .filter(|m| !m.detached)
+            .and_then(|m| m.origin)
+            .or_else(|| self.focused_page().map(|p| p.id));
         let mut list = div()
             .id("sessions")
             .flex_1()
@@ -567,20 +587,13 @@ impl Shell {
             .track_scroll(&self.sidebar_scroll);
         for session in tabs {
             let selected = Some(session.id) == active;
-            let expanded = selected && self.mode.shows_pages();
+            let expanded = self.session_expanded(session.id);
             list = list.child(self.session_row(session, selected, expanded, cx));
             if expanded {
-                let focus = self
-                    .map
-                    .as_ref()
-                    .filter(|m| !m.detached)
-                    .and_then(|m| m.origin)
-                    .or_else(|| self.focused_page().map(|p| p.id));
                 list = list.children(
-                    self.column
-                        .rows
-                        .iter()
-                        .map(|&id| self.page_row(id, Some(id) == focus, cx)),
+                    self.organization
+                        .visible_tabs(session.id)
+                        .map(|id| self.page_row(id, Some(id) == focus, cx)),
                 );
                 list = list.child(self.launch_row(Scope::Branch(session.id), cx));
             }
@@ -695,7 +708,7 @@ impl Shell {
             .rounded(px(8.))
             .pl(px(7.))
             .pr(px(3.))
-            .gap(px(7.))
+            .gap(px(3.))
             .when(expanded, |r| {
                 r.rounded_none().border_t_1().border_color(rgb(c.border))
             })
@@ -734,6 +747,37 @@ impl Shell {
             return box_view;
         }
         head = head
+            .when(self.mode.shows_pages(), |r| {
+                let tip = if expanded {
+                    "Collapse session"
+                } else {
+                    "Expand session"
+                };
+                r.child(
+                    button(
+                        format!("disclose-{}-{expanded}", id.root()),
+                        cx,
+                        move |s, cx| {
+                            if !s.expanded_sessions.remove(&id) {
+                                s.expanded_sessions.insert(id);
+                            } else if matches!(s.mode, Mode::Row { .. }) && active {
+                                s.mode = Mode::Tab(id);
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .w(px(18.))
+                    .h(px(26.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+                    .child(icon(
+                        if expanded { "chevron" } else { "forward" },
+                        16.,
+                        c.muted,
+                    )),
+                )
+            })
             .cursor_pointer()
             .hover(|r| r.bg(rgb(c.hover)))
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
@@ -743,6 +787,7 @@ impl Shell {
                     && s.error.is_none()
                     && s.document.is_some()
                 {
+                    s.expanded_sessions.insert(id);
                     if s.map_in(false) {
                         s.close_map(cx)
                     } else {
@@ -772,13 +817,13 @@ impl Shell {
             .when(self.detached_main(id).is_some(), |r| {
                 r.child(icon("pop-out", 14., c.ink))
             })
-            .when(expanded && t.place.pinned(), |r| {
+            .when(active && expanded && t.place.pinned(), |r| {
                 r.child(icon("pinned", 13., c.muted))
             })
-            .when(expanded, |r| {
+            .when(active && expanded, |r| {
                 r.child(Self::map_button(cx).text_size(px(11.5)))
             });
-        let summary = (!expanded).then(|| {
+        let summary = (!active || !expanded).then(|| {
             row()
                 .gap_2()
                 .when(t.place.pinned(), |r| r.child(icon("pinned", 13., c.muted)))
@@ -801,7 +846,7 @@ impl Shell {
             async_io::Timer::after(std::time::Duration::from_millis(230)).await;
             let _ = this.update(cx, |s, cx| {
                 s.pending_page = None;
-                if !s.mode.overlay() && s.column.rows.contains(&id) {
+                if !s.mode.overlay() && s.visible_page(id).is_some() {
                     s.select_page(id, false, cx);
                 }
             });
