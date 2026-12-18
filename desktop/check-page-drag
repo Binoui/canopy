@@ -62,4 +62,13 @@ echo 'PASS the grip swaps both pages without new visits'
 timeout 5 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' >/dev/null
 echo 'PASS the page placement menu offers a separate window'
 "$V" key ctrl+alt+p
+"$V" click 110 160
+expect Target
+"$V" key ctrl+alt+shift+s
+"$V" drag 283 20 110 226
+expect Target
+[[ $(current) == "$queued" ]]
+[[ $(sql "select count(*) from tree_state where place='tab'") == 2 ]]
+[[ $(sql "select count(*) from visits where parent_id is null") == 2 ]]
+echo 'PASS the page handle moves the same visit to New session'
 close_window

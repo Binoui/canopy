@@ -190,7 +190,7 @@ echo 'PASS restart keeps hidden rows and finds the page by its new name'
 "$V" key ctrl+6
 [[ $(cursor) == 'Design systems · detail' ]]
 "$V" shot short-session window
-"$V" click 214 228
+"$V" click 214 384
 "$V" key Return
 "$V" type 'Design notes'
 "$V" key Return

@@ -356,8 +356,12 @@ impl Shell {
                 && p.launching()
                 && let Some(active) = self.active()
             {
+                let tab = match p.scope {
+                    Scope::Branch(tree) => tree,
+                    _ => active.id,
+                };
                 for (scope, shortcut) in [
-                    (Scope::Branch(active.id), "Ctrl T"),
+                    (Scope::Branch(tab), "Ctrl T"),
                     (Scope::Search(PaletteScope::NewTree), "Ctrl N"),
                 ] {
                     let selected = p.scope == scope;

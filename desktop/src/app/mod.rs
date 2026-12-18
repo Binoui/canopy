@@ -44,6 +44,7 @@ use gpui::{
 };
 use platform::{capture, downloads};
 use site_icons::SiteIcons;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use surfaces::page_image;
 use tree::{Act, Change, Draft, HistoryTarget, LivePage, Target, Tree};
@@ -245,6 +246,7 @@ pub(super) fn run() -> Result<()> {
                             forest,
                             bookmarks,
                             column: Column::default(),
+                            expanded_sessions: HashSet::new(),
                             collapsed: false,
                             sidebar_scroll: gpui::ScrollHandle::new(),
                             pending_page: None,
@@ -295,7 +297,7 @@ pub(super) fn run() -> Result<()> {
                         .detach();
                         app.replication.foreground(true);
                         app.prune_pairs();
-                        app.sync_tabs(None);
+                        app.sync_tabs(None, None);
                         app.rebuild();
                         if let Some(message) = migration_notice {
                             app.notice(message);
@@ -489,6 +491,7 @@ struct Shell {
     favorites_scroll: gpui::ScrollHandle,
     bookmarks: Vec<Bookmark>,
     column: Column,
+    expanded_sessions: HashSet<TreeId>,
     mode: Mode,
     collapsed: bool,
     shortcuts: launcher::Preferences,
@@ -570,7 +573,22 @@ impl Shell {
             .unwrap_or_default();
     }
 
-    fn sync_tabs(&mut self, arrival: Option<TabArrival>) {
+    fn sync_tabs(&mut self, previous_session: Option<TreeId>, arrival: Option<TabArrival>) {
+        self.expanded_sessions
+            .retain(|&id| self.forest.tree(id).is_some_and(|t| t.place.is_tab()));
+        if let Some(id) = self.active().map(|t| t.id)
+            && Some(id) != previous_session
+        {
+            self.expanded_sessions.insert(id);
+        }
+
+        if let Mode::Find(p) = &mut self.mode
+            && let Scope::Branch(id) = p.scope
+            && !self.forest.tree(id).is_some_and(|t| t.place.is_tab())
+        {
+            p.switch_destination(Scope::Search(PaletteScope::NewTree));
+        }
+
         let mut changed = self.organization.reconcile(&self.forest);
         if let Some(TabArrival { previous, id }) = arrival
             && let Some(tree) = self.forest.tree_of(id)
@@ -604,10 +622,10 @@ impl Shell {
             return;
         };
         let focus = self.focused_page().map(|page| page.id);
-        if self.mode.shows_pages()
+        if self.session_expanded(active)
             && let Some(i) = self.column.rows.iter().position(|&id| Some(id) == focus)
         {
-            self.scroll_to_page(i);
+            self.scroll_to_page(active, i);
         } else {
             self.scroll_to_session(active);
         }
@@ -711,6 +729,7 @@ impl Shell {
     }
 
     fn refresh_from_store(&mut self, arrival: Option<TabArrival>) -> Result<()> {
+        let previous_session = self.active().map(|t| t.id);
         self.forest = self.tree.forest()?;
         let closed = self.organization.closed.len();
         self.organization.closed.retain(|id| {
@@ -721,7 +740,7 @@ impl Shell {
         if self.organization.closed.len() != closed {
             self.save_sidebar();
         }
-        self.sync_tabs(arrival);
+        self.sync_tabs(previous_session, arrival);
         self.mute.clear_matching(|visit| {
             self.forest
                 .tree_of(visit)
@@ -1718,6 +1737,9 @@ impl Shell {
     }
 
     fn open(&mut self, scope: Scope, address: bool, cx: &mut Context<Self>) {
+        if let Scope::Branch(id) = scope {
+            self.expanded_sessions.insert(id);
+        }
         if !address
             && let Mode::Find(p) = &mut self.mode
             && p.switch_destination(scope)
@@ -2161,6 +2183,9 @@ impl Shell {
                     else {
                         return self.hidden_menu(cx);
                     };
+                    if let Some(t) = self.active() {
+                        self.expanded_sessions.insert(t.id);
+                    }
                     self.mode = Mode::Row {
                         id: *row,
                         origin: id,
@@ -2235,8 +2260,9 @@ impl Shell {
                 if matches!(self.mode, Mode::Tab(_)) {
                     self.dismiss(cx);
                 } else if let Some(t) = self.active() {
-                    self.scroll_to_session(t.id);
-                    self.mode = Mode::Tab(t.id);
+                    let id = t.id;
+                    self.mode = Mode::Tab(id);
+                    self.scroll_to_session(id);
                     self.collapsed = false;
                 }
                 return;
@@ -2349,7 +2375,9 @@ impl Shell {
                         id: self.column.rows[i],
                         origin,
                     };
-                    self.scroll_to_page(i);
+                    if let Some(t) = self.active() {
+                        self.scroll_to_page(t.id, i);
+                    }
                 }
             }
             Mode::Tab(id) => {

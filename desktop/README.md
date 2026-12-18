@@ -12,7 +12,9 @@ cargo run --locked
 
 Type an address and press **Enter**. Follow a link, press **Alt+Left**, then follow another link. The sidebar still shows one tab. Press **Ctrl+E** to see both branches in **Map**. Opening a past page from Map adds a tab or focuses the tab that already shows it.
 
-Middle-click or **Ctrl+click** a link to open a background tab in this session. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened. Click a session to resume its tabs, layout and keyboard focus. Use **Find** above the list to search sessions and renamed pages.
+Middle-click or **Ctrl+click** a link to open a background tab in this session. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened. Click a session to resume its tabs, layout and keyboard focus. Sessions you visit stay expanded in the sidebar until you collapse them or quit Canopy. Click the arrow beside a session name to hide or show its tabs without switching sessions. Click **New tab** under any expanded session to add a tab there.
+
+Use **Find** above the list to search sessions and renamed pages.
 
 ### Keep favorite sites above Sessions
 
@@ -27,7 +29,7 @@ Right-click a favorite to move it left or right or to remove it. Removing the la
 - Hover over a tab or session to show **×** and **…**. Click **×** or middle-click the row to close it. Closing the last tab moves the session to **History**. Press **Ctrl+Shift+T** to undo the last close.
 - Double-click a page name or choose **Rename** from its **…** menu. To rename the session, choose **Rename session** on its row. Press **Enter** to save or **Esc** to cancel. Clear the name to use the original title.
 - Drag a tab before or after another tab to change the order. Press **Esc** to cancel.
-- Choose **Move to new session** from a tab’s **…** menu. Other tabs stay in the original session. For the first page of a tree, a waiting page or the only tab, Canopy opens the address afresh. Save any edits first.
+- Drag a tab or the six-dot handle in the page header onto **New session**. Release when the button lights up, or press **Esc** to cancel. You can also choose **Move to new session** from the tab's **…** menu. Other tabs stay in the original session. For the first page of a tree, a waiting page or the only tab, Canopy reopens the address. Save any edits first.
 - Choose **Hide page** or drag a tab to **Hidden**. The open panes stay in place. Click **Undo** to reverse the last reorder or hide. Click **Hidden** to restore a tab later.
 
 Canopy saves session names with the session. Open tabs, their order, page nicknames and the rows you hid or closed stay on this device in `sidebar.json`. Include that file when you back up the profile. A database backup alone skips it.

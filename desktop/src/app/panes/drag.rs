@@ -170,7 +170,7 @@ impl Shell {
         }))
         .on_drag_move(cx.listener(|s, e: &gpui::DragMoveEvent<PageDrag>, _, cx| {
             let pos = e.event.position;
-            if !e.bounds.contains(&pos) || !e.drag(cx).sidebar {
+            if !e.bounds.contains(&pos) || s.panes.returning.is_some() {
                 return;
             }
             let dy = if pos.y < e.bounds.top() + px(20.) {
@@ -184,6 +184,29 @@ impl Shell {
             offset.y = (offset.y + px(dy)).clamp(-s.sidebar_scroll.max_offset().y, Pixels::ZERO);
             s.sidebar_scroll.set_offset(offset);
             cx.notify();
+        }))
+    }
+
+    pub(in crate::app) fn new_session_target(
+        &self,
+        row: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let available = |s: &Self| s.loading.is_none() && s.panes.returning.is_none();
+        if !available(self) {
+            return row;
+        }
+        row.drag_over::<PageDrag>(|r, _, _, cx| {
+            let c = chrome::colors(cx);
+            r.bg(rgb(c.active)).text_color(rgb(c.ink))
+        })
+        .on_drop(cx.listener(move |s, drag: &PageDrag, _, cx| {
+            if available(s)
+                && s.page_drag(drag.visit, drag.sidebar) == Some(*drag)
+                && (!drag.sidebar || s.visible_page(drag.visit).is_some())
+            {
+                s.change(Change::MoveTab(drag.visit), cx);
+            }
         }))
     }
 
@@ -204,7 +227,7 @@ impl Shell {
             .on_drop(cx.listener(|s, drag: &PageDrag, _, cx| {
                 if drag.sidebar
                     && s.page_drag(drag.visit, true) == Some(*drag)
-                    && s.column.rows.contains(&drag.visit)
+                    && s.visible_page(drag.visit).is_some()
                 {
                     s.hide_item(drag.visit, Hide::Page, cx);
                 }
@@ -223,14 +246,15 @@ impl Shell {
         {
             return None;
         }
-        let first = self.first_page_index()?;
+        let tree = self.forest.tree_of(drag.visit)?;
+        let first = self.session_position(tree)?.0 + 1;
         let start = scroll.bounds_for_item(first)?.top() + scroll.offset().y;
         let y = f32::from(pointer.y - start);
         if y < 0. {
             return None;
         }
         let index = (y / chrome::ROW_HEIGHT) as usize;
-        let &row = self.column.rows.get(index)?;
+        let row = self.organization.visible_tabs(tree).nth(index)?;
         let mut bounds = scroll.bounds_for_item(first + index)?;
         bounds.origin += scroll.offset();
         let delta = pointer.y - bounds.top();
@@ -395,9 +419,10 @@ impl Render for Preview {
         } else {
             None
         };
-        let target = area
-            .target(pointer, detached)
-            .filter(|_| shell.panes.enabled);
+        let target = area.target(pointer, detached).filter(|_| {
+            shell.panes.enabled
+                && shell.forest.tree_of(self.drag.visit) == shell.forest.tree_of(self.drag.current)
+        });
         if let Some(target) = target {
             let pane = area.preview(target);
             let pop = target == Placement::Float;
