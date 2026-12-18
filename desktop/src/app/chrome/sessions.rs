@@ -598,7 +598,8 @@ impl Shell {
                 list = list.child(self.launch_row(Scope::Branch(session.id), cx));
             }
         }
-        list = list.child(self.launch_row(Scope::Search(PaletteScope::NewTree), cx));
+        let new_session = self.launch_row(Scope::Search(PaletteScope::NewTree), cx);
+        list = list.child(self.new_session_target(new_session, cx));
         let hidden = active.map_or(0, |tree| self.organization.hidden(&self.forest, tree).len());
         stack()
             .h_full()

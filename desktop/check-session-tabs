@@ -162,3 +162,23 @@ expect "Start 2 3 1"
 expect Other
 [[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 3 ]]
 echo 'PASS Move to new session keeps the visit and Alt+Enter creates a separate session'
+"$V" drag 110 160 110 192
+expect Other
+tabs "$first" "$second"
+[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 3 ]]
+echo 'PASS dropping a tab on New tab leaves the session alone'
+xdotool mousemove 110 160 mousedown 1 sleep .15 mousemove 110 194 sleep .15 mousemove 110 426 sleep .3
+"$V" shot new-session-hover window
+read -r selected idle target < <(magick "$EVIDENCE/new-session-hover.png" \
+    -format '%[pixel:p{170,360}] %[pixel:p{170,392}] %[pixel:p{170,426}]\n' info:)
+[[ $target == "$selected" && $target != "$idle" ]]
+xdotool key Escape sleep .2 mouseup 1 sleep .3
+expect Other
+tabs "$first" "$second"
+[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 3 ]]
+"$V" drag 110 160 110 426
+expect "Start 2 3 1"
+[[ $(sql "SELECT current_id FROM session JOIN visits ON current_id=id WHERE parent_id IS NULL") == "$second" ]]
+tabs "$first"
+[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 4 ]]
+echo 'PASS Escape cancels the drag and dropping an inactive tab on New session moves and focuses the same visit'

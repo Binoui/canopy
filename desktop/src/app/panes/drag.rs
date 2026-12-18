@@ -170,7 +170,7 @@ impl Shell {
         }))
         .on_drag_move(cx.listener(|s, e: &gpui::DragMoveEvent<PageDrag>, _, cx| {
             let pos = e.event.position;
-            if !e.bounds.contains(&pos) || !e.drag(cx).sidebar {
+            if !e.bounds.contains(&pos) || s.panes.returning.is_some() {
                 return;
             }
             let dy = if pos.y < e.bounds.top() + px(20.) {
@@ -184,6 +184,29 @@ impl Shell {
             offset.y = (offset.y + px(dy)).clamp(-s.sidebar_scroll.max_offset().y, Pixels::ZERO);
             s.sidebar_scroll.set_offset(offset);
             cx.notify();
+        }))
+    }
+
+    pub(in crate::app) fn new_session_target(
+        &self,
+        row: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let available = |s: &Self| s.loading.is_none() && s.panes.returning.is_none();
+        if !available(self) {
+            return row;
+        }
+        row.drag_over::<PageDrag>(|r, _, _, cx| {
+            let c = chrome::colors(cx);
+            r.bg(rgb(c.active)).text_color(rgb(c.ink))
+        })
+        .on_drop(cx.listener(move |s, drag: &PageDrag, _, cx| {
+            if available(s)
+                && s.page_drag(drag.visit, drag.sidebar) == Some(*drag)
+                && (!drag.sidebar || s.visible_page(drag.visit).is_some())
+            {
+                s.change(Change::MoveTab(drag.visit), cx);
+            }
         }))
     }
 
