@@ -56,6 +56,7 @@ enum Choice {
 
 impl Shell {
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         self.cancel_permission();
         self.login_panel = None;
         let template = match self.search_engine.get() {
@@ -138,7 +139,7 @@ impl Shell {
             }
             Choice::PageWindows => {
                 form.focus = Field::PageWindows;
-                self.set_page_windows(!self.panes.enabled)?;
+                self.set_page_windows(!self.panes.enabled, cx)?;
             }
             Choice::Blocking => {
                 form.focus = Field::Blocking;
@@ -188,7 +189,10 @@ impl Shell {
                     };
                 }
             }
-            Choice::Manage => self.mode = Mode::Vault(Box::new(vault::Form::new())),
+            Choice::Manage => {
+                self.exit_fullscreen(true, cx);
+                self.mode = Mode::Vault(Box::new(vault::Form::new()));
+            }
         }
         Ok(())
     }

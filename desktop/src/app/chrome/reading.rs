@@ -155,6 +155,7 @@ impl Shell {
     }
 
     pub(super) fn open_find(&mut self, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         self.mode = Mode::Read;
         self.login_panel = None;
         let f = self.tools.find.get_or_insert_with(|| Find {

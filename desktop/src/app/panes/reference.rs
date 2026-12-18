@@ -161,7 +161,14 @@ impl Shell {
         }
     }
 
-    pub(in crate::app) fn clear_reference(&mut self) {
+    pub(in crate::app) fn clear_reference(&mut self, cx: &mut Context<Self>) {
+        if self.reference_doc().is_some() && self.reference_doc() == self.fullscreen_document() {
+            self.exit_fullscreen(true, cx);
+        }
+        self.release_reference_page();
+    }
+
+    pub(super) fn release_reference_page(&mut self) {
         let Some(mut r) = self.panes.reference.take() else {
             return;
         };
@@ -187,7 +194,7 @@ impl Shell {
         self.rebuild();
     }
 
-    pub(super) fn recover_third(&mut self) {
+    pub(super) fn recover_third(&mut self, cx: &mut Context<Self>) {
         let Some(Position::Third(tree)) = self.panes.reference.as_ref().map(|r| r.position) else {
             return;
         };
@@ -205,13 +212,13 @@ impl Shell {
             repaired.slots[side] = Some(visit);
             if repaired.valid(tree, &self.forest) {
                 self.panes.pairs.insert(tree, repaired);
-                self.clear_reference();
+                self.clear_reference(cx);
                 break;
             }
         }
     }
 
-    pub(super) fn prune_reference(&mut self) {
+    pub(super) fn prune_reference(&mut self, cx: &mut Context<Self>) {
         let Some(r) = &self.panes.reference else {
             return;
         };
@@ -226,20 +233,21 @@ impl Shell {
                 .any(|p| p.document == doc && p.is_open(&self.forest))
         });
         if lost_pair || closed {
-            self.clear_reference();
+            self.clear_reference(cx);
         } else if !self.reference_visible() {
             self.blur_reference();
         }
     }
 
     pub(crate) fn close_float(&mut self, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         if self.has_window_reference()
             && let Some(tree) = self.home().map(|t| t.id)
             && let Some(pair) = self.panes.pairs.get_mut(&tree)
         {
             pair.detached = false;
         }
-        self.clear_reference();
+        self.clear_reference(cx);
         cx.notify();
     }
 
@@ -327,6 +335,7 @@ impl Shell {
     }
 
     fn open_reference(&mut self, act: Act, position: Position, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         self.restore_panes();
         self.panes.menu = None;
         self.map = None;
@@ -420,6 +429,7 @@ impl Shell {
     }
 
     pub(crate) fn dock_float(&mut self, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         let (Some(visit), Some(home)) = (self.reference_visit(), self.home()) else {
             return;
         };
@@ -457,7 +467,7 @@ impl Shell {
                     std::mem::swap(&mut self.panes.other, &mut r.page);
                 }
             }
-            self.clear_reference();
+            self.clear_reference(cx);
         }
         if !here {
             self.navigate(Act::Select(anchor), cx);
@@ -466,6 +476,7 @@ impl Shell {
     }
 
     pub(crate) fn reference_navigation(&mut self, act: Act, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         if self.reference_input() == self.document {
             return self.navigate(act, cx);
         }
@@ -523,7 +534,7 @@ impl Shell {
         match self.observe_secondary(event, true, cx) {
             Ok(handled) => handled,
             Err(error) => {
-                self.clear_reference();
+                self.clear_reference(cx);
                 self.notice(error.to_string());
                 true
             }

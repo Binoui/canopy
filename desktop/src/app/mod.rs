@@ -155,6 +155,8 @@ pub(super) fn run() -> Result<()> {
                                 }
                             }
                         }));
+                        cx.observe_window_bounds(window, Shell::fullscreen_bounds)
+                            .detach();
                         cx.observe_window_activation(window, |app, window, cx| {
                             app.window_activated(window, cx);
                         })
@@ -219,6 +221,7 @@ pub(super) fn run() -> Result<()> {
                         focus.focus(window, cx);
                         let mut app = Shell {
                             main_window: window.window_handle(),
+                            fullscreen: Default::default(),
                             focus,
                             keyboard: keyboard::Keyboard::default(),
                             search_engine,
@@ -296,7 +299,7 @@ pub(super) fn run() -> Result<()> {
                         })
                         .detach();
                         app.replication.foreground(true);
-                        app.prune_pairs();
+                        app.prune_pairs(cx);
                         app.sync_tabs(None, None);
                         app.rebuild();
                         if let Some(message) = migration_notice {
@@ -305,7 +308,7 @@ pub(super) fn run() -> Result<()> {
                         if urls.is_empty() {
                             app.navigate(Act::Resume, cx);
                         } else if let Err(error) = app.open_urls(&urls, cx) {
-                            app.failure(error.to_string());
+                            app.failure(error.to_string(), cx);
                         }
                         if app.loading.is_none() && app.error.is_none() {
                             app.open(Scope::Search(PaletteScope::NewTree), false, cx);
@@ -468,6 +471,7 @@ struct Failure {
 }
 
 struct Shell {
+    fullscreen: panes::fullscreen::FullscreenState,
     main_window: gpui::AnyWindowHandle,
     focus: FocusHandle,
     keyboard: keyboard::Keyboard,
@@ -526,6 +530,7 @@ impl Shell {
         let Some((last, background)) = urls.split_last() else {
             return Ok(());
         };
+        self.exit_fullscreen(true, cx);
         let defer = matches!(
             self.mode,
             Mode::Sync(_) | Mode::Settings(_) | Mode::Vault(_)
@@ -713,7 +718,7 @@ impl Shell {
                         })
                         .collect::<Vec<_>>();
                     if let Some(document) = budget::next_to_drop(used, budget, &pages) {
-                        s.end_document(document);
+                        s.end_document(document, cx);
                         s.prune_surfaces(cx);
                         s.page.send(format!("discard {document}"));
                     }
@@ -815,7 +820,7 @@ impl Shell {
 
     fn change(&mut self, action: Change, cx: &mut Context<Self>) {
         if let Err(e) = self.apply(action, cx) {
-            self.failure(e.to_string());
+            self.failure(e.to_string(), cx);
         }
         cx.notify();
     }
@@ -829,10 +834,10 @@ impl Shell {
         Ok(())
     }
 
-    fn apply_refresh(&mut self) -> Result<()> {
+    fn apply_refresh(&mut self, cx: &mut Context<Self>) -> Result<()> {
         self.refresh_bookmarks()?;
         self.refresh()?;
-        self.prune_pairs();
+        self.prune_pairs(cx);
         Ok(())
     }
 
@@ -860,7 +865,7 @@ impl Shell {
                 self.close_float(cx);
             }
         }
-        self.apply_refresh()?;
+        self.apply_refresh(cx)?;
         self.land(landing, cx);
         if restored && landing == Landing::Unchanged {
             self.restore_panes_after_load(cx);
@@ -894,7 +899,7 @@ impl Shell {
             return;
         };
         p.history_error = None;
-        if self.apply_refresh().is_err()
+        if self.apply_refresh(cx).is_err()
             && let Mode::Find(p) = &mut self.mode
         {
             p.history_error = Some("Could not refresh history.");
@@ -912,9 +917,10 @@ impl Shell {
             Landing::Unchanged => {}
             Landing::Restore(page) => self.navigate(Act::Select(page), cx),
             Landing::Start => {
+                self.exit_fullscreen(true, cx);
                 self.cancel();
                 self.reset_logins();
-                self.set_document(None);
+                self.set_document(None, cx);
                 self.error = None;
                 self.end_reading();
                 self.page.send("blank".into());
@@ -935,7 +941,8 @@ impl Shell {
             .unwrap_or("")
     }
 
-    fn failure(&mut self, message: String) {
+    fn failure(&mut self, message: String, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         self.cancel_permission();
         self.end_reading();
         self.tree.failed();
@@ -944,7 +951,7 @@ impl Shell {
             self.page.send(format!("stop {}", load.id));
             self.document = None;
         } else {
-            self.set_document(None);
+            self.set_document(None, cx);
         }
         self.sync_peer();
         self.error = Some(Failure {
@@ -1045,6 +1052,7 @@ impl Shell {
     }
 
     fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         if self.map_in(self.detached_focused()) {
             self.map = None;
         }
@@ -1107,7 +1115,7 @@ impl Shell {
                     {
                         match self.tree.missing_document() {
                             Ok(target) => target,
-                            Err(error) => return self.failure(error.to_string()),
+                            Err(error) => return self.failure(error.to_string(), cx),
                         }
                     }
                     Target::Reload { document, scroll } if self.document != Some(document) => {
@@ -1135,7 +1143,7 @@ impl Shell {
                 self.error = None;
             }
             Ok(None) => {}
-            Err(error) => self.failure(error.to_string()),
+            Err(error) => self.failure(error.to_string(), cx),
         }
         cx.notify();
     }
@@ -1170,8 +1178,8 @@ impl Shell {
         }
     }
 
-    fn reopen(&mut self, document: u32) -> Result<()> {
-        self.end_document(document);
+    fn reopen(&mut self, document: u32, cx: &mut Context<Self>) -> Result<()> {
+        self.end_document(document, cx);
         self.page.send(format!("discard {document}"));
         self.retry(self.tree.missing_document()?)
     }
@@ -1186,6 +1194,12 @@ impl Shell {
     }
 
     fn show(&mut self, document: u32, previous: Option<VisitId>, cx: &mut Context<Self>) {
+        if self
+            .fullscreen_document()
+            .is_some_and(|doc| doc != document)
+        {
+            self.exit_fullscreen(true, cx);
+        }
         self.reset_logins();
         self.end_reading();
         self.cancel_permission();
@@ -1195,7 +1209,7 @@ impl Shell {
             self.panes.viewports.clear();
         }
         self.bind_peer(peer);
-        self.set_document(Some(document));
+        self.set_document(Some(document), cx);
         if let Some(load) = self.loading.take() {
             self.page
                 .send(format!("show {document} {}", peer.unwrap_or_default()));
@@ -1235,6 +1249,14 @@ impl Shell {
     }
 
     fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if let Event::Fullscreen {
+            document,
+            fullscreen,
+        } = event
+        {
+            self.fullscreen_changed(document, fullscreen, window, cx);
+            return Ok(());
+        }
         if let Event::Crashed { document, request } = event {
             self.crashed(document, request, cx);
             return Ok(());
@@ -1294,7 +1316,7 @@ impl Shell {
                 return Ok(());
             }
             Event::Released { document } => {
-                self.end_document(document);
+                self.end_document(document, cx);
                 self.surfaces.release(document, cx);
                 if matches!(target, Some(Target::Traverse { document: owner, .. }) if owner == document)
                 {
@@ -1376,7 +1398,7 @@ impl Shell {
                         Target::Select { document, .. } | Target::Traverse { document, .. },
                     ) = target =>
             {
-                return self.reopen(document);
+                return self.reopen(document, cx);
             }
             // Chromium aborts a navigation before handing an attachment to the download handler.
             Event::Failed {
@@ -1429,7 +1451,7 @@ impl Shell {
                             .and_then(|id| page.history.entry(id))
                             .map_or(history.traversal, |e| e.visit != page.committed.visit);
                         if changed_visit || page.committed.page_url.origin() != url.origin() {
-                            self.end_document(document);
+                            self.end_document(document, cx);
                             self.page.send(format!("discard {document}"));
                         } else {
                             page.committed.page_url = url;
@@ -1450,7 +1472,7 @@ impl Shell {
                 if request != expected || !matches {
                     if previous != document {
                         self.page.send(format!("discard {document}"));
-                        self.end_document(previous);
+                        self.end_document(previous, cx);
                         if active {
                             self.document = None;
                             if self.loading.is_none() {
@@ -1461,7 +1483,7 @@ impl Shell {
                     if request == expected
                         && let Some(Target::Traverse { document, .. }) = target
                     {
-                        self.reopen(document)?;
+                        self.reopen(document, cx)?;
                     }
                     return Ok(());
                 }
@@ -1469,10 +1491,10 @@ impl Shell {
                 if let Err(error) = self.tree.arrive(owner, document, target, url, &history) {
                     self.page.send(format!("discard {document}"));
                     if let Some(Target::Traverse { document, .. }) = target {
-                        return self.reopen(document);
+                        return self.reopen(document, cx);
                     }
                     if history.traversal && target.is_none() {
-                        self.end_document(previous);
+                        self.end_document(previous, cx);
                         self.document = None;
                         self.navigate(Act::Reload, cx);
                         return Ok(());
@@ -1508,7 +1530,7 @@ impl Shell {
                 kind,
                 capture,
             } => {
-                self.request_permission(id, document, &origin, &kind, capture);
+                self.request_permission(id, document, &origin, &kind, capture, cx);
                 return Ok(());
             }
             Event::PermissionEnd { id, answered } => {
@@ -1548,11 +1570,12 @@ impl Shell {
                 width,
                 height,
             } => {
-                self.popup_changed(document, &url, width, height, window);
+                self.popup_changed(document, &url, width, height, window, cx);
                 return Ok(());
             }
             Event::DragLink { document, url }
-                if self.panes.enabled
+                if self.fullscreen_document().is_none()
+                    && self.panes.enabled
                     && self.pressed == Some(document)
                     && self.page_input() == Some(document) =>
             {
@@ -1617,7 +1640,7 @@ impl Shell {
                     self.notice(message);
                     return Ok(());
                 }
-                self.failure(message);
+                self.failure(message, cx);
                 return Ok(());
             }
             _ => return Ok(()),
@@ -1712,7 +1735,7 @@ impl Shell {
             .find(|p| p.committed.visit == page.visit && p.document != doc)
         {
             let old = old.document;
-            self.end_document(old);
+            self.end_document(old, cx);
             self.page.send(format!("discard {old}"));
         }
         if let Some(r) = &mut self.panes.reference
@@ -1757,6 +1780,7 @@ impl Shell {
         presentation: Presentation,
         cx: &mut Context<Self>,
     ) {
+        self.exit_fullscreen(true, cx);
         self.map = None;
         self.panes.menu = None;
         self.panes.inactive_launcher = None;
@@ -1786,7 +1810,7 @@ impl Shell {
             self.mode = Mode::Find(Box::new(palette));
         }
         if let Err(e) = self.update_results() {
-            self.failure(e.to_string());
+            self.failure(e.to_string(), cx);
         }
         cx.notify();
     }
@@ -1896,8 +1920,8 @@ impl Shell {
             cx.notify();
             return;
         }
-        if let Err(e) = self.apply_refresh() {
-            self.failure(e.to_string());
+        if let Err(e) = self.apply_refresh(cx) {
+            self.failure(e.to_string(), cx);
         }
         self.dismiss(cx);
     }
@@ -1956,7 +1980,7 @@ impl Shell {
         if let PaletteItem::Saved { capture, .. } = item {
             match self.tree.browser.capture(*capture) {
                 Ok(c) => self.mode = Mode::Reader(Box::new(c)),
-                Err(e) => self.failure(e.to_string()),
+                Err(e) => self.failure(e.to_string(), cx),
             }
             cx.notify();
         } else if let Some(act) = p.action(&self.forest, item, alt) {
@@ -1986,7 +2010,19 @@ impl Shell {
         let alt = k.modifiers.alt;
         cx.notify();
         if ctrl && !alt && key == "q" {
+            if self.is_detached(window) {
+                return self.dock(cx);
+            }
             return window.remove_window();
+        }
+        if self.fullscreen_in(window).is_some() {
+            if self.menu_key(key, ctrl || alt, cx) {
+                return;
+            }
+            if !ctrl && !alt && key == "escape" {
+                return self.exit_fullscreen(true, cx);
+            }
+            return self.page_key(event, window, cx);
         }
         if key == "escape"
             && (self.panes.float_box.cancel()
@@ -2233,7 +2269,7 @@ impl Shell {
                 };
                 match next {
                     Ok(Some(id)) => self.navigate(Act::Select(id), cx),
-                    Err(e) => self.failure(e.to_string()),
+                    Err(e) => self.failure(e.to_string(), cx),
                     _ => {}
                 }
                 return;
@@ -2334,7 +2370,7 @@ impl Shell {
                     p.index = 0;
                 }
                 if let Err(e) = self.update_results() {
-                    self.failure(e.to_string());
+                    self.failure(e.to_string(), cx);
                 }
             }
             return;
@@ -2410,6 +2446,9 @@ fn step(index: usize, back: bool, len: usize) -> usize {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_colors(cx);
+        if let Some(view) = self.fullscreen_view(window, cx) {
+            return view;
+        }
         if window.window_handle() != self.main_window {
             return self.detached_view(window, cx);
         }
@@ -2427,7 +2466,7 @@ impl Render for Shell {
         if self.mode.overlay() {
             self.map = None;
         }
-        self.prune_pairs();
+        self.prune_pairs(cx);
         self.sync_pane_launcher(cx);
         self.sync_windows(cx);
         self.prune_surfaces(cx);

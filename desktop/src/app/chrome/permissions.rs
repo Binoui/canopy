@@ -121,6 +121,7 @@ impl Shell {
         origin: &str,
         kind: &str,
         capture: Option<String>,
+        cx: &mut Context<Self>,
     ) {
         let Some(request) = Pending::new(id, document, origin, kind).filter(|r| {
             self.popup.is_none()
@@ -149,6 +150,7 @@ impl Shell {
             }
             self.page.send(request.reply(decision));
         } else if matches!(self.mode, Mode::Read) {
+            self.exit_fullscreen(true, cx);
             self.menu = None;
             self.permissions.pending = Some(request);
         } else {

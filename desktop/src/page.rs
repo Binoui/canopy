@@ -103,6 +103,10 @@ impl HistorySnapshot {
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
+    Fullscreen {
+        document: u32,
+        fullscreen: bool,
+    },
     Desktop {
         document: u32,
         origin: String,
@@ -576,6 +580,21 @@ impl Drop for Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fullscreen_events_identify_the_requesting_document() {
+        for fullscreen in [true, false] {
+            let json =
+                format!(r#"{{"event":"fullscreen","document":7,"fullscreen":{fullscreen}}}"#);
+            assert_eq!(
+                serde_json::from_str::<Event>(&json).unwrap(),
+                Event::Fullscreen {
+                    document: 7,
+                    fullscreen
+                }
+            );
+        }
+    }
+
     #[test]
     fn shared_images_keep_their_document_and_readback_consumes_exactly_one_frame() {
         let header = |kind, document| {

@@ -552,6 +552,21 @@ class Page final : public CefClient,
         return true;
     }
 
+    void OnFullscreenModeChange(CefRefPtr<CefBrowser> browser, bool fullscreen) override {
+        if (closing_)
+            return;
+        const int document = navigation_.document();
+        if (fullscreen && (mode_ != Mode::Browser || !Visible() || !document || popup_))
+            return browser->GetHost()->ExitFullscreen(false);
+        if (document) {
+            auto event = CefDictionaryValue::Create();
+            event->SetString("event", "fullscreen");
+            event->SetInt("document", document);
+            event->SetBool("fullscreen", fullscreen);
+            SendEvent(event);
+        }
+    }
+
     void OnTitleChange(CefRefPtr<CefBrowser>, const CefString &title) override {
         if (mode_ == Mode::Browser && !closing_)
             navigation_.title(title);
@@ -631,6 +646,7 @@ class Page final : public CefClient,
                                    const CefString &reason) override {
         if (closing_)
             return;
+        LeaveFullscreen();
         fprintf(stderr, "CEF renderer terminated (%d) %s\n", code, reason.ToString().c_str());
         if (mode_ != Mode::Browser) {
             if (mode_ != Mode::Popup)
@@ -660,6 +676,7 @@ class Page final : public CefClient,
     }
 
     void Retire() {
+        LeaveFullscreen();
         if (closing_ || !browser_ || !downloads_->finish_before_close())
             return Close();
         // Closing the CEF browser also cancels its downloads. Keep only a blank
@@ -779,6 +796,7 @@ class Page final : public CefClient,
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
                                 std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            LeaveFullscreen();
             keyboard_ = {};
             session_.Detach(this);
             if (popup_)
@@ -859,10 +877,10 @@ class Page final : public CefClient,
         if (previous.fps != next.fps)
             host->SetWindowlessFrameRate(next.fps);
         const bool rescaled = previous.DeviceScale() != next.DeviceScale();
-        if (rescaled)
+        if (rescaled || previous.width != next.width || previous.height != next.height) {
             host->NotifyScreenInfoChanged();
-        if (rescaled || previous.width != next.width || previous.height != next.height)
             host->WasResized();
+        }
     }
 
     bool Visible() const {
@@ -921,7 +939,13 @@ class Page final : public CefClient,
         host->SetFocus(false);
     }
 
+    void LeaveFullscreen(bool will_cause_resize = false) {
+        if (browser_ && !closing_ && browser_->GetHost()->IsFullscreen())
+            browser_->GetHost()->ExitFullscreen(will_cause_resize);
+    }
+
     void DocumentChanged(int previous) {
+        LeaveFullscreen();
         keyboard_ = {};
         favicon_.clear();
         favicon_requested_ = false;
@@ -1011,8 +1035,10 @@ void Session::SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page) {
         return;
     const bool show = page && !page->Visible();
     auto old = std::exchange(role, page);
-    if (old && !old->Visible() && old->browser_ && !old->closing_)
+    if (old && !old->Visible() && old->browser_ && !old->closing_) {
+        old->LeaveFullscreen();
         old->browser_->GetHost()->WasHidden(true);
+    }
     if (show) {
         page->Freeze(false);
         auto host = page->browser_->GetHost();
@@ -1070,8 +1096,10 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
     if (!visible)
         active->Resize(previous->viewport_);
     Companion(peer);
-    if (previous->navigation_.document() && !previous->Visible())
+    if (previous->navigation_.document() && !previous->Visible()) {
+        previous->LeaveFullscreen();
         host->WasHidden(true);
+    }
     active->logins_enabled_ = previous->logins_enabled_;
     active->logins_->enable(active->browser_, active->navigation_.document(), active->logins_enabled_);
     auto foreground = active->browser_->GetHost();
@@ -1130,6 +1158,13 @@ void Session::Input(const std::string &line) {
             reference->Input(line);
     }
     int document, request, muted, offset = 0;
+    if (sscanf(line.c_str(), "exit-fullscreen %d", &document) == 1) {
+        auto it = parked.find(document);
+        auto page = it == parked.end() ? active : it->second;
+        if (page->navigation_.document() == document)
+            page->LeaveFullscreen(true);
+        return;
+    }
     if (sscanf(line.c_str(), "prune %d", &document) == 1) {
         auto it = parked.find(document);
         auto page = it == parked.end() ? active : it->second;

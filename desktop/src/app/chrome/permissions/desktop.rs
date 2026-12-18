@@ -85,17 +85,20 @@ impl Permissions {
 }
 
 impl Shell {
-    pub(crate) fn set_document(&mut self, document: Option<u32>) {
+    pub(crate) fn set_document(&mut self, document: Option<u32>, cx: &mut Context<Self>) {
         if document.is_none()
             && let Some(old) = self.document
         {
-            self.end_document(old);
+            self.end_document(old, cx);
             self.page.send(format!("discard {old}"));
         }
         self.document = document;
     }
 
-    pub(crate) fn end_document(&mut self, document: u32) {
+    pub(crate) fn end_document(&mut self, document: u32, cx: &mut Context<Self>) {
+        if self.fullscreen_document() == Some(document) {
+            self.exit_fullscreen(true, cx);
+        }
         self.capture.end_document(document);
         self.permissions.end_document(document);
         self.live_pages.retain(|p| p.document != document);

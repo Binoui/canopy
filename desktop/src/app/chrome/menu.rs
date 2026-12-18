@@ -542,7 +542,7 @@ impl Shell {
                     match self
                         .tree
                         .save(&self.forest, Draft::Bookmark, url.as_str())
-                        .and_then(|_| self.apply_refresh())
+                        .and_then(|_| self.apply_refresh(cx))
                     {
                         Ok(()) => self.notice("Link bookmarked.".into()),
                         Err(e) => self.notice(e.to_string()),

@@ -415,6 +415,7 @@ impl Shell {
     }
 
     pub(super) fn toggle_map(&mut self, detached: bool, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         if self.map_in(detached) {
             self.close_map(cx);
             return;

@@ -205,7 +205,7 @@ impl Shell {
                                     None,
                                 )?;
                                 s.tree.browser.add_bookmark(draft)?;
-                                s.apply_refresh()
+                                s.apply_refresh(cx)
                             })();
                             if let Err(e) = result {
                                 s.notice(format!("Could not save bookmark. {e}"))

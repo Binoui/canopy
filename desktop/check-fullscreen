@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+
+split() {
+    "$V" key ctrl+alt+s
+    "$V" key ctrl+l
+    "$V" type "$url/fullscreen/$1"
+    "$V" key Return
+    expect "$1"
+}
+
+check_pixels() {
+    local shot="$EVIDENCE/$1.png"
+    if [[ -n ${3:-} ]]; then
+        import -window "$3" "$shot"
+    else
+        "$V" shot "$1" window
+    fi
+    python3 -I - "$shot" "$2" <<'PY'
+from PIL import Image
+import sys
+
+image = Image.open(sys.argv[1]).convert("RGB")
+w, h = image.size
+green = (27, 255, 135)
+def check(point, expected):
+    actual = image.getpixel(point)
+    assert max(abs(a-b) for a, b in zip(actual, expected)) < 5, (point, actual, expected)
+
+if sys.argv[2] == "full":
+    for point in [(0, 0), (20, 20), (w//2, h//2), (w-1, h-1), (w*3//4, h//2)]:
+        check(point, green)
+else:
+    check((450, 450), (37, 99, 235))     # left pane
+    check((1000, 360), (255, 165, 0))    # floating page
+    check((w-20, h-20), (207, 64, 207))  # right pane
+    for point in [(20, 20), (100, 450), (450, 20), (1000, 20)]:
+        assert image.getpixel(point) not in [green, (37, 99, 235), (207, 64, 207)], point
+PY
+}
+
+open_window "$url/fullscreen"
+expect Player
+split float
+"$V" click 1209 20
+"$V" key Return
+expect Player
+split right
+check_pixels panes normal
+"$V" click 420 140
+expect Fullscreen
+check_pixels fullscreen full
+"$V" key ctrl+l
+expect 'Player received Ctrl+L'
+"$V" key Escape
+expect Exited
+check_pixels escape normal
+"$V" click 420 140
+expect Fullscreen
+check_pixels reentered full
+"$V" click 150 100
+expect Exited
+check_pixels restored normal
+echo 'PASS HTML fullscreen covers both panes and the float, then restores chrome on Escape and page exit'
+
+# Close the float and detach the player. Check the header and border pixels too.
+"$V" click 1244 78
+"$V" key ctrl+alt+p
+for _ in {1..50}; do
+    if detached=$(xdotool search --onlyvisible --name 'Canopy.*Page window' | head -1); then break; fi
+    sleep .1
+done
+xdotool windowfocus "$detached" sleep .4 mousemove --window "$detached" 150 140 click 1
+expect Fullscreen
+check_pixels detached full "$detached"
+xdotool key Escape
+expect Exited
+xdotool key ctrl+alt+p
+sleep .5
+echo 'PASS detached fullscreen covers the header and border and exits with Escape'
+close_window

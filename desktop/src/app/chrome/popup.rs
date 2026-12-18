@@ -17,6 +17,7 @@ impl Shell {
         width: u32,
         height: u32,
         window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         self.cancel_permission();
         self.reset_logins();
@@ -36,6 +37,7 @@ impl Shell {
             self.page.send(format!("popup {document} close"));
             return;
         }
+        self.exit_fullscreen(true, cx);
         self.mode = Mode::Read;
         self.popup = Some(Popup {
             document,

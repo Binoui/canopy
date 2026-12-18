@@ -7,6 +7,7 @@ use std::time::Duration;
 
 mod drag;
 mod floating;
+pub(super) mod fullscreen;
 mod header;
 pub(crate) use header::PaneAction;
 mod reference;
@@ -226,12 +227,12 @@ impl Panes {
 }
 
 impl Shell {
-    pub(crate) fn set_page_windows(&mut self, enabled: bool) -> Result<()> {
+    pub(crate) fn set_page_windows(&mut self, enabled: bool, cx: &mut Context<Self>) -> Result<()> {
         std::fs::write(
             self.dir.join("experimental-page-windows"),
             if enabled { "on" } else { "off" },
         )?;
-        self.clear_reference();
+        self.clear_reference(cx);
         self.panes.enabled = enabled;
         self.panes.pairs.clear();
         self.panes.maximized = None;
@@ -362,10 +363,10 @@ impl Shell {
         self.bind_peer(peer);
     }
 
-    pub(super) fn prune_pairs(&mut self) {
-        self.recover_third();
+    pub(super) fn prune_pairs(&mut self, cx: &mut Context<Self>) {
+        self.recover_third(cx);
         self.panes.prune(&self.forest);
-        self.prune_reference();
+        self.prune_reference(cx);
         self.sync_peer();
     }
 
@@ -461,6 +462,7 @@ impl Shell {
     }
 
     pub(crate) fn place(&mut self, visit: VisitId, target: Placement, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         self.map = None;
         self.panes.menu = None;
         let Some(tree) = self.forest.tree_of(visit) else {
@@ -481,7 +483,7 @@ impl Shell {
             return;
         }
         if self.reference_visit() == Some(visit) {
-            self.clear_reference();
+            self.clear_reference(cx);
         }
         if self.forest.current() != Some(visit)
             && self.pair().is_none_or(|p| p.side(visit).is_none())
@@ -527,6 +529,7 @@ impl Shell {
     }
 
     pub(crate) fn end_split(&mut self, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         let (Some(tree), Some(_)) = (self.active().map(|t| t.id), self.pair()) else {
             return;
         };
@@ -534,7 +537,7 @@ impl Shell {
         self.panes.menu = None;
         let focus = if self.third_visible() {
             let visit = self.reference_input().and(self.reference_visit());
-            self.clear_reference();
+            self.clear_reference(cx);
             visit
         } else {
             None
@@ -602,7 +605,8 @@ impl Shell {
         }
     }
 
-    fn dock(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dock(&mut self, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         self.map = None;
         if self.has_window_reference() {
             return self.close_float(cx);
@@ -661,6 +665,9 @@ impl Shell {
     pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replication.foreground(window.is_window_active());
         if window.is_window_active() {
+            if self.fullscreen_document().is_some() && self.fullscreen_in(window).is_none() {
+                self.exit_fullscreen(true, cx);
+            }
             window.invalidate_character_coordinates();
             cx.notify();
         }
@@ -685,7 +692,11 @@ impl Shell {
             }
             return;
         }
-        if self.pair().is_some_and(|p| p.detached) && !self.mode.overlay() && self.popup.is_none() {
+        if self.fullscreen_in(window).is_none()
+            && self.pair().is_some_and(|p| p.detached)
+            && !self.mode.overlay()
+            && self.popup.is_none()
+        {
             self.focus_side(usize::from(self.is_detached(window)), cx);
         }
     }
@@ -715,6 +726,7 @@ impl Shell {
     }
 
     pub(super) fn closed_window(&mut self, id: gpui::WindowId, cx: &mut Context<Self>) {
+        self.fullscreen_closed(id);
         if id == self.main_window.window_id() {
             self.close_detached(cx);
         } else if self
@@ -754,7 +766,7 @@ impl Shell {
             {
                 std::mem::swap(&mut r.page, &mut self.panes.other);
             }
-            self.clear_reference();
+            self.clear_reference(cx);
         }
         if !detached && !self.has_window_reference() {
             self.close_detached(cx);
@@ -776,6 +788,8 @@ impl Shell {
                     shell.update(cx, |s, cx| {
                         s.panes.window = Some(window.window_handle());
                         s.panes.opening = false;
+                        cx.observe_window_bounds(window, Shell::fullscreen_bounds)
+                            .detach();
                         cx.observe_window_activation(window, |s, win, cx| {
                             s.window_activated(win, cx)
                         })
@@ -871,6 +885,9 @@ impl Shell {
     }
 
     pub(super) fn page_input(&self) -> Option<u32> {
+        if let Some(doc) = self.fullscreen_document() {
+            return Some(doc).filter(|d| self.surfaces.live(*d).is_some());
+        }
         if self.panes.menu.is_some() || self.mode.overlay() || self.mode.pane_launcher().is_some() {
             return None;
         }
@@ -1142,7 +1159,7 @@ impl Shell {
 
     pub(super) fn page_bounds(&self, window: &Window) -> Bounds<Pixels> {
         let size = window.viewport_size();
-        if self.is_detached(window) {
+        if self.fullscreen_in(window).is_some() || self.is_detached(window) {
             return Bounds::new(Point::default(), size);
         }
         let side = if self.collapsed || (self.mode.overlay() && self.forest.tabs().is_empty()) {
@@ -1722,7 +1739,7 @@ impl Shell {
         if let Err(error) = self.panes.save_splits(&self.dir) {
             eprintln!("Could not save page splits: {error}");
         }
-        self.clear_reference();
+        self.release_reference_page();
         self.panes.other.view.flush_scroll(&mut self.tree.browser);
         self.tree.flush_scroll();
         self.capture.stop();

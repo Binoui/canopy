@@ -253,7 +253,7 @@ Run `desktop/check-pane-restore` to verify page order, focus, widths and request
 
 Run `desktop/check-pane-navigation` to check menu and picker keys, stacked drops, pane navigation, pending loads and branch closure. Run `desktop/check-add-pane` to open a third page from the map or a new address. Run `desktop/check-floating-page` to check a live draft above the map and across tree switches, resizing, collapse, docking, and a third pane. Run `desktop/check-reference-window` to type into a separate window while another tree is selected.
 
-Run `desktop/check-page-window` to expand and dismiss panes, drag a pop-out back to either side and check that both pages stay live.
+Run `desktop/check-page-window` to expand and dismiss panes, drag a pop-out back to either side and check that both pages stay live. Run `desktop/check-fullscreen` to check HTML fullscreen over split panes, a floating page, and a detached window, with Escape and in-page exit.
 
 Run `desktop/check-recovery` to check renderer loss, helper loss and malformed output in a private profile. Run `desktop/check-freeze` to check two freeze and resume cycles with an unsaved draft. Run `desktop/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
 

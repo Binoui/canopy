@@ -84,6 +84,7 @@ impl Drop for Session {
 
 impl Shell {
     pub(super) fn open_sync(&mut self, cx: &mut Context<Self>) {
+        self.exit_fullscreen(true, cx);
         match ProfileAccount::read(&self.tree.browser, self.replication.installation.as_ref()) {
             Ok(binding) => {
                 let copied = binding.as_ref().is_some_and(|p| p.copied)
@@ -185,7 +186,7 @@ impl Shell {
         }
         if forgotten.current {
             self.reset_logins();
-            self.set_document(None);
+            self.set_document(None, cx);
             self.error = None;
             if self.loading.is_none() {
                 self.page.send("blank".into());

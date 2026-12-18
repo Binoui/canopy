@@ -152,7 +152,7 @@ impl Shell {
                         }
                         Output::Event(event) => {
                             if let Err(error) = app.observe(event, window, cx) {
-                                app.failure(error.to_string());
+                                app.failure(error.to_string(), cx);
                             }
                             cx.notify();
                         }
@@ -234,10 +234,11 @@ impl Shell {
         let State::Live(run) = std::mem::replace(&mut self.page.state, State::Reaping) else {
             return;
         };
+        self.exit_fullscreen(false, cx);
         self.capture.stop();
         self.permissions.shutdown();
         self.clear_active(cx);
-        self.clear_reference();
+        self.clear_reference(cx);
         self.panes.other.view.flush_scroll(&mut self.tree.browser);
         self.panes.other = Default::default();
         self.panes.viewports.clear();
@@ -340,7 +341,7 @@ impl Shell {
                 .and_then(|r| r.page.loading.as_ref())
                 .is_some_and(affected)
         {
-            self.clear_reference();
+            self.clear_reference(cx);
             self.notice("A reference page stopped. Select it to reopen it.".into());
         }
         if self.panes.other.doc == Some(document)
@@ -351,7 +352,7 @@ impl Shell {
             }
             self.peer_failure("The page stopped. Select it to reopen it.".into());
         }
-        self.end_document(document);
+        self.end_document(document, cx);
         self.surfaces.release(document, cx);
         self.panes.viewports.remove(&document);
         self.prune_surfaces(cx);

@@ -88,6 +88,29 @@ document.onclick = () => document.title = 'Clicked';
 </script>""")
 
     def do_GET(self):
+        if self.path == "/fullscreen":
+            return self.page("Player", """
+<style>
+body {background:#2563eb}
+#player:fullscreen {background:#1bff87}
+button {position:fixed;left:60px;top:60px;width:180px;height:60px}
+</style>
+<div id=player><button>Toggle</button></div>
+<script>
+const player = document.querySelector('#player');
+player.onclick = () => document.fullscreenElement ? document.exitFullscreen() : player.requestFullscreen();
+document.onfullscreenchange = () => {
+    document.title = document.fullscreenElement === player ? 'Fullscreen'
+        : document.fullscreenElement === null ? 'Exited' : 'Unexpected element';
+};
+document.onkeydown = event => {
+    if (event.ctrlKey && event.key === 'l' && document.fullscreenElement === player)
+        document.title = 'Player received Ctrl+L';
+};
+</script>""")
+        elif self.path in ("/fullscreen/float", "/fullscreen/right"):
+            color = "#ffa500" if self.path.endswith("float") else "#cf40cf"
+            return self.page(self.path.split("/")[-1], f"<style>body{{background:{color}}}</style>")
         if self.path in ("/keys", "/keys/popup"):
             self.page("Keyboard", """
 <style>h2{display:none}body{margin:0}input,button{width:240px;height:50px;box-sizing:border-box}</style>
