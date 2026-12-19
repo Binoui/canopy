@@ -17,9 +17,17 @@ Fill the start screen's field (or the bar's "Search or go to" sheet) with `$A ur
 
 `$D press 'text="A linked page number 1"' --settle`. Proof: `Repotting 1` with parent `Repotting`. The driver log shows `Requested`, `Started`, `HistoryChanged` and a frame with the new page id.
 
+## Open tabs across sessions
+
+1. Follow P1 and P2. The counter on the right stays at one. Tap Map on the left. Both visits appear in the same session. Tap the parent to reopen it. The counter now reads two.
+2. Tap **+** and type `$A url Travel`. Switch from **New tab** to **New session** and submit the same address. Open the counter. Expect three tabs in two sessions.
+3. Fold the first session and search for `Repotting 1`. Its tab still appears. Clear the search and use **+** beside the first session to open `$A url Tools`. The counter now reads four. The database shows Tools in the first tree.
+4. Close **Repotting 1** with **×**. Check that the counter drops to three and the visit remains in the database. Tap **Undo** and check its position in the list.
+5. Close the only tab in Travel. Find Travel in **History**. Repeat P6 and check the remaining tab titles and count against the list before restart.
+
 ## P3. Later and Next
 
-Long-press a link. The sheet lists Later first, then Open here, Open in a new tree, Copy link and Share link. Press Later. The page stays, an Undo snackbar shows, and the bar's chip reads "Next · N" with the newest queued page's name. Queue a second link, then press the Next chip by ref. Proof: queued rows have `waiting` 1 under the offering page, the opened one turns 0, and Undo sets `dismissed_at`.
+Long-press a link and choose **Later**. The page stays open and the counter goes up by one. Check for an amber dot beside the waiting tab in **Open tabs**. Queue a second link, tap Map and long-press **Waiting** to open the next page. Check that the queued rows have `waiting` 1 under the offering page and that the opened row turns 0. For a separate Undo check, save another link for Later, tap **Undo** and check its `dismissed_at`.
 
 ## P4. Back
 
@@ -31,7 +39,7 @@ The bar swipe goes page, Flow map, Islands, and stops at each level. `gesture pi
 
 ## P6. Restart keeps the place
 
-`adb -s $SERIAL shell am force-stop dev.binoui.canopy.debug`, then `$D open dev.binoui.canopy.debug`. Proof: the same page on screen and the same `NN-current` row as before the stop. For process death, press `$D home`, run `adb -s $SERIAL shell am kill dev.binoui.canopy.debug`, then open the app again.
+Run `$D open dev.binoui.canopy.debug --relaunch`. Check the page on screen, the `NN-current` row, the tab count and the order in **Open tabs** against the state before restart.
 
 ## P7. Single-page-app routes
 
