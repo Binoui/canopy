@@ -3453,6 +3453,15 @@ fn copied_profile_refuses_wrong_account_before_publishing_or_saving() {
             }
         )
     });
+    let code =
+        super::SyncCode::generate(super::SyncServer::parse(server.url.as_str()).unwrap()).unwrap();
+    copied.sync.request(code.create(None));
+    wait_until(
+        &mut [&mut copied],
+        Duration::from_secs(5),
+        |ps| matches!(ps[0].sync.status().state, State::Failed {message} if message.contains("Sign out")),
+    );
+    assert_eq!(server.store.list_accounts().unwrap().len(), 1);
     for (login, why) in [
         ("other@example.org", "owns this profile"),
         (email, "has changed"),
@@ -3750,4 +3759,20 @@ fn sync_code_checks_destination_typing_and_profile_before_connecting() {
     for input in [&bad[..], &typed[1..], "", "CS1-💥", &"1".repeat(1000)] {
         assert!(SyncCode::parse(server.clone(), input).is_err());
     }
+}
+
+#[test]
+fn sync_code_v1_saved_copy_still_opens_the_same_login() {
+    let saved = "CS1-000G40R4-0M30E209-185GR38E-1W8124GK-2GAHC5RR-34D1P70X-3RFJ0892-4CG0MGFJ";
+    let server = super::SyncServer::parse("https://example.test/one/").unwrap();
+    let code = super::SyncCode::parse(server, saved).unwrap();
+    let Request::SignIn {
+        email, password, ..
+    } = code.join()
+    else {
+        panic!()
+    };
+    assert_eq!(email, "cs1-000102030405060708090a0b0c0d0e0f@sync.invalid");
+    assert!(password.expose() == "208H44RM2MB1E60S38DHR78Y3WG228H3");
+    assert_eq!(code.expose(), saved);
 }

@@ -386,7 +386,7 @@ impl MobileBrowser {
         };
         Ok(Self::from_views(
             data_path,
-            views::Views::with_sync(browser, start),
+            views::Views::with_sync(browser, start)?,
         ))
     }
 

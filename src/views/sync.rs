@@ -221,10 +221,11 @@ impl Views {
     }
 
     #[cfg(feature = "sync")]
-    pub fn with_sync(browser: Browser, start: crate::sync::Start) -> Self {
+    pub fn with_sync(browser: Browser, start: crate::sync::Start) -> Result<Self, Error> {
+        let sync = crate::sync::Sync::start_for_profile(start, &browser)?;
         let mut views = Self::new(browser);
-        views.sync = Some(crate::sync::Sync::start(start));
-        views
+        views.sync = Some(sync);
+        Ok(views)
     }
 
     #[cfg(feature = "vault")]
@@ -417,7 +418,7 @@ mod tests {
                 }),
                 installation: Installation::from_id(install_id, dir.path()),
             };
-            let mut views = Views::with_sync(browser, start);
+            let mut views = Views::with_sync(browser, start).unwrap();
             let vault = Arc::new(
                 Logins::open_with(
                     dir.path(),

@@ -577,7 +577,8 @@ fn views_with_sync_pulls_elsewhere_continues_here_and_retires_remote_delete() {
                 wake: Arc::new(move || pw.store(true, Ordering::SeqCst)),
                 installation: Installation::from_id("android-1", phone_dir.path()),
             },
-        ),
+        )
+        .unwrap(),
         db: phone_db,
         _dir: phone_dir,
         lists: BTreeMap::new(),

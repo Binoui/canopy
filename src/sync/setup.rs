@@ -77,7 +77,7 @@ impl SyncCode {
         let raw = Zeroizing::new(crockford_base32().encode(bytes));
         let mut text = String::with_capacity(75);
         text.push_str("CS1");
-        for group in raw.as_bytes().chunks_exact(8) {
+        for group in raw.as_bytes().as_chunks::<8>().0 {
             text.push('-');
             text.push_str(std::str::from_utf8(group).expect("base32 is ASCII"));
         }

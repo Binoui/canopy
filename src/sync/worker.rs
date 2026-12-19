@@ -864,7 +864,14 @@ impl Pusher {
                 email,
                 password,
                 invite,
-            } => self.handle_sign_up(server, email, password.expose(), invite),
+            } => {
+                if self.profile.is_some() || self.session.is_some() || self.unlock_target.is_some()
+                {
+                    self.emit_failed("Sign out of this profile before creating a new sync group.");
+                } else {
+                    self.handle_sign_up(server, email, password.expose(), invite);
+                }
+            }
             Request::SignIn {
                 server,
                 email,
