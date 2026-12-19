@@ -246,6 +246,12 @@ impl Views {
     }
 
     #[cfg(feature = "sync")]
+    pub fn sync_identity(&self) -> Result<Option<(url::Url, String)>, Error> {
+        Ok(crate::sync::ProfileAccount::read(&self.browser, None)?
+            .map(|account| (account.server, account.email)))
+    }
+
+    #[cfg(feature = "sync")]
     pub fn sync_status(&self) -> crate::sync::Status {
         self.sync
             .as_ref()

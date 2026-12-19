@@ -246,6 +246,11 @@ pub enum SyncState {
     NeedsPassword {
         reason: SyncPasswordReason,
     },
+    Reconnect {
+        server: String,
+        email: Option<String>,
+        error: Option<String>,
+    },
     NeedsUpdate,
     ClockAhead {
         device_id: String,
@@ -434,12 +439,18 @@ impl MobileBrowser {
 
     pub fn sync_status(&self) -> Result<SyncStatus, BrowserError> {
         let views = self.lock()?;
-        Ok(views.sync_status().into())
+        let mut status = SyncStatus::from(views.sync_status());
+        status.resolve_profile(&views)?;
+        Ok(status)
     }
 
     pub fn sync_pump(&self) -> Result<SyncPumpResult, BrowserError> {
         let mut views = self.lock()?;
-        Ok(views.sync_pump()?.into())
+        let mut pump = SyncPumpResult::from(views.sync_pump()?);
+        if let Some(status) = &mut pump.status {
+            status.resolve_profile(&views)?;
+        }
+        Ok(pump)
     }
 
     pub fn elsewhere(&self) -> Result<Vec<ElsewhereGroup>, BrowserError> {
@@ -654,6 +665,27 @@ impl From<sync::Account> for SyncAccount {
             used_bytes,
             quota_bytes,
         }
+    }
+}
+
+impl SyncStatus {
+    fn resolve_profile(&mut self, views: &views::Views) -> Result<(), BrowserError> {
+        if self.account.is_some() {
+            return Ok(());
+        }
+        let error = match &self.state {
+            SyncState::NeedsPassword { .. } => None,
+            SyncState::Failed { message } => Some(message.clone()),
+            _ => return Ok(()),
+        };
+        if let Some((server, login)) = views.sync_identity()? {
+            self.state = SyncState::Reconnect {
+                server: server.into(),
+                email: (!SyncCode::is_login(&login)).then_some(login),
+                error,
+            };
+        }
+        Ok(())
     }
 }
 

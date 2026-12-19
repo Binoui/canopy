@@ -82,7 +82,8 @@ internal fun syncStateLabel(state: SyncState): String = when (state) {
     is SyncState.UpToDate -> "Up to date"
     is SyncState.Offline ->
         if (state.pending > 0u) "Offline · ${state.pending} pending" else "Offline"
-    is SyncState.NeedsPassword -> "Password needed"
+    is SyncState.NeedsPassword -> "Unlock required"
+    is SyncState.Reconnect -> "Reconnect this device"
     SyncState.NeedsUpdate -> "Update Canopy to continue syncing"
     is SyncState.ClockAhead -> "Clock ahead on ${state.deviceName}"
     SyncState.Removed -> "Removed from sync"
@@ -101,6 +102,7 @@ internal fun syncSummaryLine(status: SyncStatus): String {
             val base = syncStateLabel(state)
             if (identity != null) "$base · $identity" else base
         }
+        is SyncState.Reconnect -> "Reconnect this device"
         is SyncState.NeedsPassword -> when (state.reason) {
             SyncPasswordReason.COPIED_PROFILE -> "Sign in as a new device"
             else -> "Unlock required"
@@ -136,7 +138,8 @@ internal fun syncWindowNeedsFlagSecure(
 ): Boolean {
     if (status.notice is SyncNotice.RecoveryKey) return true
     if (signedIn) return false
-    return authMode is SyncAuthMode.Code ||
+    return status.state is SyncState.Reconnect ||
+        authMode is SyncAuthMode.Code ||
         authMode == SyncAuthMode.Email.Recover ||
         authMode == SyncAuthMode.Email.ResetAccount ||
         (status.state is SyncState.NeedsPassword && status.account?.email == null)
@@ -601,6 +604,30 @@ internal fun SyncSheet(
                     }
                 }
 
+                state is SyncState.Reconnect -> {
+                    val email = state.email
+                    var secret by remember(state.server, email) { mutableStateOf("") }
+                    Text("Reconnect to " + (email?.let { "$it · " } ?: "") + state.server)
+                    state.error?.let { SyncErrorBanner(it) }
+                    val reconnect = {
+                        if (secret.isNotBlank()) {
+                            onRequest(
+                                if (email == null) SyncRequest.JoinWithCode(state.server, secret)
+                                else SyncRequest.SignIn(state.server, email, secret),
+                            )
+                        }
+                    }
+                    SyncSecretField(
+                        label = if (email == null) "Sync code" else "Password",
+                        value = secret,
+                        onChange = { secret = it },
+                        onDone = reconnect,
+                    )
+                    Button(onClick = reconnect, enabled = secret.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                        Text("Reconnect")
+                    }
+                }
+
                 state is SyncState.NeedsPassword &&
                     account != null &&
                     state.reason != SyncPasswordReason.COPIED_PROFILE &&
@@ -624,7 +651,6 @@ internal fun SyncSheet(
                                 if (accountEmail == null) SyncRequest.UnlockWithCode(unlockSecret)
                                 else SyncRequest.Unlock(unlockSecret),
                             )
-                            unlockSecret = ""
                         }
                     }
                     SyncSecretField(
@@ -1103,7 +1129,7 @@ private fun SyncCodeForm(
         }
     }
     Text(
-        "Sync sessions, bookmarks, saved logins, and reading text across devices. Anyone with your code can join.",
+        "Sync sessions, bookmarks, saved logins and saved page text. Only use your own code. Anyone with it can join.",
         style = MaterialTheme.typography.bodyMedium,
     )
     if (mode == SyncAuthMode.Code.Join) {
@@ -1118,7 +1144,6 @@ private fun SyncCodeForm(
             val join = {
                 if (canJoin) {
                     onRequest(SyncRequest.JoinWithCode(server.trim(), code))
-                    code = ""
                 }
             }
             SyncSecretField("Sync code", code, { code = it }, enabled = !working, onDone = join)

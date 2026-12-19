@@ -103,6 +103,15 @@ class SyncUiTest {
     }
 
     @Test
+    fun reconnectProtectsBoundProfilesEvenWhenTheLastFormWasEmailSignIn() {
+        for (email in listOf(null, sampleAccount.email)) {
+            val retry = SyncStatus(SyncState.Reconnect(sampleAccount.server, email, "Offline"), null, null)
+            assertEquals("Reconnect this device", syncSummaryLine(retry))
+            assertTrue(syncWindowNeedsFlagSecure(retry, SyncAuthMode.Email.SignIn))
+        }
+    }
+
+    @Test
     fun registrationRequiresConfirmationAndAcceptsAnOptionalInvite() {
         val server = "https://sync.example.org"
         assertNull(createSyncRequest(server, "code", "invite", saved = false))
