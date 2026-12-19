@@ -187,7 +187,7 @@ impl Form {
                     Page::Revealed(*id, vault.secret(*id)?, Self::expire_after(SECRET_TTL, cx));
             }
             Action::Copy(id) => {
-                copy_password(vault.secret(*id)?, cx);
+                copy_secret(vault.secret(*id)?, cx);
                 self.message = Some("Password copied".into());
             }
             Action::Save => {
@@ -244,7 +244,7 @@ impl Form {
     }
 }
 
-fn copy_password(password: Secret, cx: &mut Context<Shell>) {
+pub(super) fn copy_secret(password: Secret, cx: &mut Context<Shell>) {
     static COPY: AtomicU64 = AtomicU64::new(0);
     let tag = format!("canopy-password-{}", COPY.fetch_add(1, Ordering::Relaxed));
     cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(

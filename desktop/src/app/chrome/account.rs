@@ -1,7 +1,8 @@
 use super::*;
 use canopy::secret::Secret;
 use canopy::sync::{
-    Account, DeviceId, Notice, PasswordReason, Request as SyncRequest, State, Status, Zeroizing,
+    Account, DeviceId, Notice, PasswordReason, Request as SyncRequest, State, Status, SyncCode,
+    SyncServer, Zeroizing,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -10,6 +11,12 @@ enum Field {
     Email,
     Password,
     Leave,
+}
+
+enum Access {
+    Code,
+    Email,
+    Save(SyncCode),
 }
 
 enum Prompt {
@@ -21,6 +28,7 @@ enum Prompt {
 pub(crate) struct Form {
     server: Address,
     email: Address,
+    access: Access,
     bound: bool,
     copied_tabs: Option<usize>,
     retry_unlock: bool,
@@ -52,14 +60,27 @@ impl Form {
         let bound = identity.is_some();
         let (server, email) = identity
             .map(|(url, email)| (url.to_string(), email))
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                let preset = SyncServer::preset()
+                    .map(|s| s.url().to_string())
+                    .unwrap_or_default();
+                (preset, String::new())
+            });
+        let access = if bound && !SyncCode::is_login(&email) {
+            Access::Email
+        } else {
+            Access::Code
+        };
+        let empty_server = server.is_empty();
         Self {
+            access,
             server: Address::selected(server),
             email: Address::selected(email),
             bound,
             copied_tabs,
             retry_unlock: false,
-            focus: if bound
+            focus: if !empty_server
+                || bound
                 || copied_tabs.is_some()
                 || matches!(status.state, State::NeedsPassword { .. })
             {
@@ -90,7 +111,12 @@ impl Form {
 
     fn fields(&self, status: &Status) -> &'static [Field] {
         use Field::*;
+        if matches!(self.access, Access::Save(_)) {
+            return &[Password];
+        }
         match (self.bound || self.unlock(status), self.copied_tabs) {
+            (false, None) if matches!(self.access, Access::Code) => &[Server, Password],
+            (false, Some(_)) if matches!(self.access, Access::Code) => &[Server, Password, Leave],
             (false, None) => &[Server, Email, Password],
             (false, Some(_)) => &[Server, Email, Password, Leave],
             (true, Some(_)) => &[Password, Leave],
@@ -98,41 +124,74 @@ impl Form {
         }
     }
 
-    fn credentials(&mut self, status: &Status) -> Result<SyncRequest, (Field, &'static str)> {
-        self.retry_unlock = self.unlock(status);
-        let target = if self.retry_unlock {
-            None
-        } else {
-            let server = Url::parse(self.server.text().trim())
-                .ok()
-                .filter(|url| {
-                    matches!(url.scheme(), "https" | "http")
-                        && url.has_host()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                })
-                .ok_or((
-                    Field::Server,
-                    "Enter a server URL such as https://sync.example.org.",
-                ))?;
-            let email = self.email.text().trim();
-            if email.is_empty() {
-                return Err((Field::Email, "Enter your email address."));
-            }
-            Some((server, email.to_owned()))
-        };
-        if self.password.is_empty() {
-            return Err((Field::Password, "Enter your sync password."));
-        }
-        let password = Secret::new(std::mem::take(&mut self.password));
+    fn take_secret(&mut self) -> String {
         self.mask = Address::selected(String::new());
-        Ok(match target {
-            Some((server, email)) => SyncRequest::SignIn {
-                server,
-                email,
-                password,
-            },
-            None => SyncRequest::Unlock { password },
+        std::mem::take(&mut self.password)
+    }
+
+    fn set_access(&mut self, access: Access) {
+        self.mask = Address::selected(String::new());
+        self.password = Zeroizing::default();
+        self.focus = if matches!(access, Access::Save(_)) {
+            Field::Password
+        } else if self.server.text().is_empty() {
+            Field::Server
+        } else if matches!(access, Access::Email) {
+            Field::Email
+        } else {
+            Field::Password
+        };
+        self.access = access;
+    }
+
+    fn credentials(&mut self, status: &Status) -> Result<SyncRequest, (Field, String)> {
+        self.retry_unlock = self.unlock(status);
+        if let Access::Save(code) = &self.access {
+            let request = code.create(Some(std::mem::take(&mut self.password)));
+            self.mask = Address::selected(String::new());
+            return Ok(request);
+        }
+        if matches!(self.access, Access::Code) {
+            let server = SyncServer::parse(self.server.text())
+                .map_err(|e| (Field::Server, e.to_string()))?;
+            let code = SyncCode::parse(server, &self.password)
+                .map_err(|e| (Field::Password, e.to_string()))?;
+            self.set_access(Access::Code);
+            return if self.retry_unlock {
+                code.unlock(self.email.text())
+                    .map_err(|e| (Field::Password, e.to_string()))
+            } else {
+                Ok(code.join())
+            };
+        }
+        if self.password.is_empty() {
+            return Err((Field::Password, "Enter your sync password.".into()));
+        }
+        if self.retry_unlock {
+            return Ok(SyncRequest::Unlock {
+                password: Secret::new(self.take_secret()),
+            });
+        }
+        let server = Url::parse(self.server.text().trim())
+            .ok()
+            .filter(|url| {
+                matches!(url.scheme(), "https" | "http")
+                    && url.has_host()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+            .ok_or((
+                Field::Server,
+                "Enter a server URL such as https://sync.example.org.".into(),
+            ))?;
+        let email = self.email.text().trim().to_owned();
+        if email.is_empty() {
+            return Err((Field::Email, "Enter your email address.".into()));
+        }
+        Ok(SyncRequest::SignIn {
+            server,
+            email,
+            password: Secret::new(self.take_secret()),
         })
     }
 }
@@ -166,7 +225,7 @@ impl Shell {
                 1
             };
             form.focus = fields[(i + step) % fields.len()];
-        } else if enter {
+        } else if enter && !matches!(form.access, Access::Save(_)) {
             let transfer = form.copied_tabs.is_some() && form.focus != Field::Leave;
             self.authenticate(transfer, cx);
         } else if fields.contains(&form.focus) {
@@ -175,6 +234,28 @@ impl Shell {
                 Field::Email => edit(&mut form.email, None, event, cx),
                 Field::Password => edit(&mut form.mask, Some(&mut form.password), event, cx),
                 Field::Leave => {}
+            }
+        }
+    }
+
+    fn sync_access(&mut self, access: Access, cx: &mut Context<Self>) {
+        if let Mode::Sync(form) = &mut self.mode {
+            form.set_access(access);
+            self.sync_message = None;
+            cx.notify();
+        }
+    }
+
+    fn prepare_code(&mut self, cx: &mut Context<Self>) {
+        let Mode::Sync(form) = &mut self.mode else {
+            return;
+        };
+        match SyncServer::parse(form.server.text()).and_then(SyncCode::generate) {
+            Ok(code) => self.sync_access(Access::Save(code), cx),
+            Err(error) => {
+                form.focus = Field::Server;
+                self.sync_message = Some(error.to_string());
+                cx.notify();
             }
         }
     }
@@ -195,7 +276,7 @@ impl Shell {
                 if !form.bound {
                     form.focus = field;
                 }
-                self.sync_message = Some(error.into());
+                self.sync_message = Some(error);
                 cx.notify();
             }
         }
@@ -261,10 +342,7 @@ impl Shell {
             .gap(px(14.))
             .py(px(26.))
             .child(row().justify_between().child(title).child(close))
-            .child(div().text_color(rgb(color)).child(summary(status)))
-            .when_some(self.sync_message.as_ref(), |p, message| {
-                p.child(div().child(message.clone()))
-            });
+            .child(div().text_color(rgb(color)).child(summary(status)));
         if let Some(notice) = &status.notice {
             pane = pane.child(div().text_color(rgb(c.muted)).child(notice_text(notice)));
             if matches!(
@@ -277,12 +355,21 @@ impl Shell {
             }
         }
         if let Some(account) = connected(status) {
-            pane = pane.child(label(format!("{}  ·  {}", account.email, account.server)));
+            pane = pane.child(label(identity(&account.email, account.server.as_str())));
+            if SyncCode::is_login(&account.email) {
+                pane =
+                    pane.child(div().text_color(rgb(c.muted)).child(
+                        "To add a device, enter this server and your saved sync code there.",
+                    ));
+            }
             if !matches!(status.state, State::Working) {
                 pane = pane.child(devices(account, form, cx));
             }
         } else if !matches!(status.state, State::Working) {
             pane = pane.child(sign_in(form, status, cx));
+        }
+        if let Some(message) = &self.sync_message {
+            pane = pane.child(div().child(message.clone()));
         }
         stack().size_full().bg(rgb(c.bg)).child(
             stack()
@@ -340,20 +427,92 @@ fn field(
     )
 }
 
+fn identity(email: &str, server: &str) -> String {
+    if SyncCode::is_login(email) {
+        server.to_owned()
+    } else {
+        format!("{email}  ·  {server}")
+    }
+}
+
+fn save_code(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
+    let c = colors(cx);
+    let details = stack()
+        .gap(px(6.))
+        .p(px(12.))
+        .rounded(px(8.))
+        .bg(rgb(c.tile))
+        .child(div().child(form.server.text().to_owned()))
+        .child(div().child(code.expose().replace('-', " ")));
+    let copy = action("copy-code", "Copy code", cx, |s, cx| {
+        if let Mode::Sync(form) = &s.mode
+            && let Access::Save(code) = &form.access
+        {
+            super::vault::copy_secret(Secret::new(code.expose().to_owned()), cx);
+            s.sync_message =
+                Some("Code copied. Canopy clears the clipboard after 30 seconds.".into());
+            cx.notify();
+        }
+    });
+    let confirm = action(
+        "confirm-create",
+        "I saved my code. Start sync",
+        cx,
+        |s, cx| s.authenticate(false, cx),
+    );
+    let cancel = action("cancel-create", "Cancel", cx, |s, cx| {
+        s.sync_access(Access::Code, cx)
+    });
+    stack()
+        .gap(px(12.))
+        .child(label("Save your sync code").font_weight(FontWeight::SEMIBOLD))
+        .child(div().child(concat!(
+            "Save this server address and code in your password manager. ",
+            "Anyone with both can access your synced data. ",
+            "Canopy cannot show this code again."
+        )))
+        .child(details)
+        .child(copy)
+        .child(field(
+            &form.mask,
+            "Invite code (if required)",
+            Some(Field::Password),
+            form,
+            cx,
+        ))
+        .child(confirm.bg(rgb(c.active)))
+        .child(cancel)
+}
+
 fn sign_in(form: &Form, status: &Status, cx: &mut Context<Shell>) -> Div {
     let c = colors(cx);
     use Field::*;
     let unlock = form.unlock(status);
+    if let Access::Save(code) = &form.access {
+        let mut pane = save_code(form, code, cx);
+        if matches!(status.state, State::Failed { .. }) {
+            pane = pane.child(div().child(
+                "If setup was interrupted, choose Cancel and try connecting with your saved code.",
+            ));
+        }
+        return pane;
+    }
+    let email_mode = matches!(form.access, Access::Email);
     let mut pane = stack().gap(px(12.));
     if form.bound {
-        let identity = format!("{}  ·  {}", form.email.text(), form.server.text());
-        pane = pane.child(label(identity));
+        pane = pane.child(label(identity(form.email.text(), form.server.text())));
     } else if !unlock {
-        pane = pane
-            .child(field(&form.server, "Server URL", Some(Server), form, cx))
-            .child(field(&form.email, "Email", Some(Email), form, cx));
+        pane = pane.child(field(&form.server, "Server URL", Some(Server), form, cx));
+        if email_mode {
+            pane = pane.child(field(&form.email, "Email", Some(Email), form, cx));
+        }
     }
-    pane = pane.child(field(&form.mask, "Password", Some(Password), form, cx));
+    let secret = if email_mode {
+        "Password"
+    } else {
+        "Your sync code"
+    };
+    pane = pane.child(field(&form.mask, secret, Some(Password), form, cx));
     let choice = |id: &'static str, title: String, transfer, active, cx: &mut Context<Shell>| {
         action(id, title, cx, move |s, cx| s.authenticate(transfer, cx))
             .justify_between()
@@ -384,8 +543,34 @@ fn sign_in(form: &Form, status: &Status, cx: &mut Context<Shell>) -> Div {
                 cx,
             ))
     } else {
-        let title = if unlock { "Unlock sync" } else { "Sign in" };
-        pane.child(choice("sign-in", title.into(), false, true, cx))
+        let title = if unlock {
+            "Unlock sync"
+        } else if email_mode {
+            "Sign in"
+        } else {
+            "Connect this device"
+        };
+        pane = pane.child(choice("sign-in", title.into(), false, true, cx));
+        if !form.bound && !unlock && !email_mode && form.copied_tabs.is_none() {
+            pane = pane.child(action(
+                "create-sync",
+                "Create a new sync code",
+                cx,
+                Shell::prepare_code,
+            ));
+        }
+        if !form.bound && !unlock {
+            pane = pane.child(if email_mode {
+                action("use-code", "Use a sync code", cx, |s, cx| {
+                    s.sync_access(Access::Code, cx)
+                })
+            } else {
+                action("use-email", "Sign in with email", cx, |s, cx| {
+                    s.sync_access(Access::Email, cx)
+                })
+            });
+        }
+        pane
     }
 }
 
@@ -461,12 +646,14 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
 
 fn summary(status: &Status) -> String {
     match &status.state {
-        State::Off => "Sign in to sync your sessions across devices.",
+        State::Off => "Canopy encrypts your sessions, bookmarks, saved passwords and saved page text before upload. Only use your own sync code.",
         State::Working => "Syncing…",
         State::UpToDate { .. } => "Up to date",
         State::Offline { pending, .. } => {
             return format!("Offline. Canopy will retry. {pending} changes pending.");
         }
+        State::NeedsPassword { .. } if status.account.as_ref().is_some_and(|a| SyncCode::is_login(&a.email)) =>
+            "Enter your saved sync code to reconnect.",
         State::NeedsPassword { reason } => match reason {
             PasswordReason::KeyringUnavailable => {
                 "The system keyring is unavailable. Enter your sync password."
@@ -496,9 +683,64 @@ fn notice_text(notice: &Notice) -> String {
         Notice::PasswordChanged => "Your sync password changed.",
         Notice::SignedOut => "Signed out. Your local sessions are still here.",
         Notice::SignedOutLocally => "Signed out locally. The server still lists this device until Canopy reconnects.",
-        Notice::CredentialsNotSaved(why) => return format!("The keyring could not save your sign-in ({why}). Enter your password again after restarting Canopy."),
+        Notice::CredentialsNotSaved(why) => return format!("The keyring could not save your sign-in ({why}). Unlock sync again after restarting Canopy."),
         Notice::ClockSkew { .. } => "Another device's clock is ahead of this computer.",
         Notice::MoveUndone { .. } => "A conflicting move was saved in History.",
         Notice::NewDevice { .. } => "This copy now syncs as a new device.",
     }.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_method_discards_secrets_and_keeps_the_custom_destination() {
+        let status = Status::default();
+        let mut form = Form::new(&status, None, None);
+        form.server = Address::selected("https://private.example".into());
+        form.password.push_str("accidental paste");
+        form.set_access(Access::Email);
+        assert!(form.password.is_empty());
+        form.email = Address::selected("old@example.org".into());
+        form.password.push_str("email password");
+        assert!(
+            matches!(form.credentials(&status), Ok(SyncRequest::SignIn { email, server, .. })
+            if email == "old@example.org" && server.host_str() == Some("private.example"))
+        );
+        form.set_access(Access::Code);
+        assert!(form.credentials(&status).is_err());
+    }
+
+    #[test]
+    fn copied_profile_joins_its_group_and_unlock_uses_the_bound_identity() {
+        let server = SyncServer::parse("https://private.example").unwrap();
+        let code = SyncCode::generate(server.clone()).unwrap();
+        let SyncRequest::SignIn { email, .. } = code.join() else {
+            panic!()
+        };
+        let bound = (server.url().clone(), email);
+        let mut status = Status::default();
+        let mut copy = Form::new(&status, Some(bound.clone()), Some(2));
+        copy.password.push_str(code.expose());
+        assert!(matches!(
+            copy.credentials(&status),
+            Ok(SyncRequest::SignIn { .. })
+        ));
+
+        status.state = State::NeedsPassword {
+            reason: PasswordReason::KeyringUnavailable,
+        };
+        let mut locked = Form::new(&status, Some(bound), None);
+        locked
+            .password
+            .push_str(SyncCode::generate(server).unwrap().expose());
+        assert!(locked.credentials(&status).is_err());
+        assert!(locked.password.is_empty());
+        locked.password.push_str(code.expose());
+        assert!(matches!(
+            locked.credentials(&status),
+            Ok(SyncRequest::Unlock { .. })
+        ));
+    }
 }

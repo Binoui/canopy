@@ -148,10 +148,11 @@ impl Shell {
                 != self.sync_status.account.as_ref().map(|a| &a.devices)
         });
         if let Some(status) = pump.status {
+            let signed_in = self.sync_status.account.is_none() && status.account.is_some();
             let signed_out = self.sync_status.account.is_some()
                 && matches!(status.state, State::Off | State::Removed);
             self.sync_status = status;
-            if signed_out && matches!(self.mode, Mode::Sync(_)) {
+            if (signed_in || signed_out) && matches!(self.mode, Mode::Sync(_)) {
                 self.open_sync(cx);
             }
         }
