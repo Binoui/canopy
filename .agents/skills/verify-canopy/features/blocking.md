@@ -39,9 +39,9 @@ source <("$V" env)
 ```
 
 1. Check `$V db "SELECT id,title FROM visits JOIN session ON current_id=id" blocked` for Blocked and `$tmp/port.requests` for control only. Repeat the query with a new name after each change.
-2. Run `$V key ctrl+comma` and turn off **Block on this site**. Expect Allowed and a tracker request. Close Settings.
+2. Run `$V key ctrl+comma` and turn off **Block on this site**. Settings closes as the page reloads. Expect the title Allowed and a tracker request.
 3. Run `$V open "http://127.0.0.1:$other/privacy"`. Expect Blocked on the other port.
-4. Turn off global blocking. Close Settings and click **Try again**. Expect Allowed live on the same visit. Run `$V shot allowed-live` and `cp "$tmp/port.requests" "$EVIDENCE/requests.txt"`. Exit the shell to stop both servers and clean up.
+4. Press Ctrl+, again and turn off **Block ads and trackers**. Settings stays open. Press Escape and click **Try again**. Expect Allowed live on the same visit. Run `$V shot allowed-live` and `cp "$tmp/port.requests" "$EVIDENCE/requests.txt"`. Exit the shell to stop both servers and clean up.
 
 ## Gotchas
 
