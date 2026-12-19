@@ -1334,6 +1334,7 @@ internal fun CanopyScreen(
                         onBack = { sheet = ChromeSheet.Settings },
                         dismiss = dismiss,
                         onRequest = browser::sync,
+                        previewCode = browser::previewSyncCode,
                         onCopySecret = browser.passwords::copySecret,
                     )
                     null -> Unit

@@ -92,6 +92,67 @@ pub fn generate_sync_code(server: String) -> Result<String, BrowserError> {
         .map_err(|error| BrowserError::Input(error.to_string()))
 }
 
+#[derive(uniffi::Enum)]
+pub enum SyncCodeAction {
+    Scan,
+    ShowQr,
+    Replace,
+}
+
+#[derive(uniffi::Enum)]
+pub enum SyncCodePreview {
+    Pairing { server: String, code: String },
+    Qr { text: String },
+    Replacement { code: String },
+}
+
+fn parse_sync_code(server: &str, input: &str) -> Result<SyncCode, BrowserError> {
+    SyncServer::parse(server)
+        .and_then(|server| SyncCode::parse(server, input))
+        .map_err(|error| BrowserError::Input(error.to_string()))
+}
+
+fn preview_code(
+    action: SyncCodeAction,
+    input: &str,
+    profile: Option<(Url, String)>,
+) -> Result<SyncCodePreview, BrowserError> {
+    let mismatch = || BrowserError::Input("Use the sync code for this profile.".into());
+    let saved_code = || {
+        let (server, login) = profile.as_ref().ok_or_else(mismatch)?;
+        let code = parse_sync_code(server.as_str(), input)?;
+        code.unlock(login).map_err(|_| mismatch())?;
+        Ok::<_, BrowserError>(code)
+    };
+    Ok(match action {
+        SyncCodeAction::Scan => {
+            let code = SyncCode::from_pairing(input)
+                .map_err(|_| BrowserError::Input("Scan a Canopy Sync QR code.".into()))?;
+            if let Some((server, login)) = profile {
+                let bound = SyncServer::parse(server.as_str()).map_err(|_| mismatch())?;
+                if code.server() != &bound {
+                    return Err(mismatch());
+                }
+                code.unlock(&login).map_err(|_| mismatch())?;
+            }
+            SyncCodePreview::Pairing {
+                server: code.server().url().to_string(),
+                code: code.expose().to_owned(),
+            }
+        }
+        SyncCodeAction::ShowQr => SyncCodePreview::Qr {
+            text: saved_code()?.pairing_text().expose().to_owned(),
+        },
+        SyncCodeAction::Replace => SyncCodePreview::Replacement {
+            code: saved_code()?
+                .replacement()
+                .map_err(|error| BrowserError::Input(error.to_string()))?
+                .expose()
+                .to_owned(),
+        },
+    })
+}
+
 #[derive(Clone, Eq, PartialEq, uniffi::Enum)]
 pub enum SyncRequest {
     CreateWithCode {
@@ -105,6 +166,10 @@ pub enum SyncRequest {
     },
     UnlockWithCode {
         code: String,
+    },
+    RotateCode {
+        current: String,
+        replacement: String,
     },
     SignIn {
         server: String,
@@ -160,6 +225,7 @@ impl std::fmt::Debug for SyncRequest {
             Self::CreateWithCode { .. } => f.write_str("CreateWithCode([REDACTED])"),
             Self::JoinWithCode { .. } => f.write_str("JoinWithCode([REDACTED])"),
             Self::UnlockWithCode { .. } => f.write_str("UnlockWithCode([REDACTED])"),
+            Self::RotateCode { .. } => f.write_str("RotateCode([REDACTED])"),
             Self::SignIn { server, email, .. } => f
                 .debug_struct("SignIn")
                 .field("server", server)
@@ -430,6 +496,16 @@ impl MobileBrowser {
         Ok(())
     }
 
+    pub fn preview_sync_code(
+        &self,
+        action: SyncCodeAction,
+        input: String,
+    ) -> Result<SyncCodePreview, BrowserError> {
+        let input = Zeroizing::new(input);
+        let profile = self.lock()?.sync_identity()?;
+        preview_code(action, &input, profile)
+    }
+
     pub fn sync_request(&self, request: SyncRequest) -> Result<(), BrowserError> {
         let views = self.lock()?;
         let parsed = request.parse(|| views.sync_status().account)?;
@@ -464,12 +540,6 @@ impl SyncRequest {
         self,
         account: impl FnOnce() -> Option<sync::Account>,
     ) -> Result<sync::Request, BrowserError> {
-        let parse_code = |server: &str, code: String| {
-            let code = Zeroizing::new(code);
-            SyncServer::parse(server)
-                .and_then(|server| SyncCode::parse(server, &code))
-                .map_err(|error| BrowserError::Input(error.to_string()))
-        };
         let parse_server = |raw: String| -> Result<Url, BrowserError> {
             let trimmed = raw.trim();
             Url::parse(trimmed).map_err(|_| {
@@ -503,14 +573,30 @@ impl SyncRequest {
                 server,
                 code,
                 invite,
-            } => parse_code(&server, code)?.create(invite),
-            Self::JoinWithCode { server, code } => parse_code(&server, code)?.join(),
+            } => parse_sync_code(&server, &Zeroizing::new(code))?.create(invite),
+            Self::JoinWithCode { server, code } => {
+                parse_sync_code(&server, &Zeroizing::new(code))?.join()
+            }
             Self::UnlockWithCode { code } => {
                 let account = account().ok_or_else(|| {
                     BrowserError::Input("Join sync with your server and code.".into())
                 })?;
-                parse_code(account.server.as_str(), code)?
+                parse_sync_code(account.server.as_str(), &Zeroizing::new(code))?
                     .unlock(&account.email)
+                    .map_err(|error| BrowserError::Input(error.to_string()))?
+            }
+            Self::RotateCode {
+                current,
+                replacement,
+            } => {
+                let current = Zeroizing::new(current);
+                let replacement = Zeroizing::new(replacement);
+                let account = account().ok_or_else(|| {
+                    BrowserError::Input("Sign in before changing the sync code.".into())
+                })?;
+                let server = account.server.as_str();
+                parse_sync_code(server, &current)?
+                    .rotate(&parse_sync_code(server, &replacement)?, &account.email)
                     .map_err(|error| BrowserError::Input(error.to_string()))?
             }
             Self::SignIn {
@@ -979,6 +1065,103 @@ mod tests {
             .parse(|| None)
             .is_ok());
         assert!(SyncRequest::Background.parse(|| None).is_ok());
+    }
+
+    #[test]
+    fn scans_preview_the_destination_and_reject_another_profile() {
+        let server = SyncServer::parse("https://sync.example.org/group").unwrap();
+        let code = SyncCode::generate(server.clone()).unwrap();
+        let sync::Request::SignIn {
+            server: url, email, ..
+        } = code.join()
+        else {
+            unreachable!()
+        };
+        let wrong_server = Url::parse("https://sync.example.org/other").unwrap();
+        let other_profile = Some((wrong_server, email.clone()));
+        let profile = Some((url.clone(), email));
+        let SyncCodePreview::Qr { text } =
+            preview_code(SyncCodeAction::ShowQr, code.expose(), profile.clone()).unwrap()
+        else {
+            panic!("expected QR text")
+        };
+        assert!(preview_code(SyncCodeAction::Scan, &text, other_profile).is_err());
+        for identity in [None, profile.clone()] {
+            assert!(matches!(
+                preview_code(SyncCodeAction::Scan, &text, identity),
+                Ok(SyncCodePreview::Pairing { server, code: saved })
+                    if server == url.as_str() && saved == code.expose()
+            ));
+        }
+        let other = SyncCode::generate(server).unwrap();
+        for action in [SyncCodeAction::ShowQr, SyncCodeAction::Replace] {
+            assert!(preview_code(action, other.expose(), profile.clone()).is_err());
+        }
+        assert!(
+            preview_code(SyncCodeAction::Scan, other.pairing_text().expose(), profile).is_err()
+        );
+        let invalid = format!("https://example.org/{}", code.expose());
+        let Err(error) = preview_code(SyncCodeAction::Scan, &invalid, None) else {
+            panic!("a URL is not a pairing code")
+        };
+        assert!(!error.to_string().contains(code.expose()));
+    }
+
+    #[test]
+    fn rotation_rechecks_the_current_profile_and_redacts_both_codes() {
+        let server = SyncServer::parse("https://sync.example.org").unwrap();
+        let code = SyncCode::generate(server.clone()).unwrap();
+        let sync::Request::SignIn {
+            server: url,
+            email,
+            password,
+        } = code.join()
+        else {
+            unreachable!()
+        };
+        let SyncCodePreview::Replacement { code: replacement } = preview_code(
+            SyncCodeAction::Replace,
+            code.expose(),
+            Some((url.clone(), email.clone())),
+        )
+        .unwrap() else {
+            panic!("expected replacement")
+        };
+        let account = sync::Account {
+            server: url,
+            email,
+            this_device: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            devices: Vec::new(),
+            has_recovery_key: false,
+            used_bytes: 0,
+            quota_bytes: 0,
+        };
+        let rotate = |next: &str| SyncRequest::RotateCode {
+            current: code.expose().to_owned(),
+            replacement: next.to_owned(),
+        };
+        let sync::Request::SignIn {
+            password: expected, ..
+        } = SyncCode::parse(server.clone(), &replacement)
+            .unwrap()
+            .join()
+        else {
+            unreachable!()
+        };
+        let request = rotate(&replacement);
+        let debug = format!("{request:?}");
+        assert!(!debug.contains(code.expose()) && !debug.contains(&replacement));
+        assert!(matches!(
+            request.parse(|| Some(account.clone())),
+            Ok(sync::Request::ChangePassword { current, new })
+                if current.expose() == password.expose() && new.expose() == expected.expose()
+        ));
+        assert!(rotate(&replacement).parse(|| None).is_err());
+        assert!(rotate(code.expose())
+            .parse(|| Some(account.clone()))
+            .is_err());
+        let other = SyncCode::generate(server).unwrap();
+        assert!(rotate(other.expose()).parse(|| Some(account)).is_err());
     }
 
     #[test]

@@ -66,6 +66,8 @@ import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.ElsewhereTree
 import uniffi.canopy_android.PageId
+import uniffi.canopy_android.SyncCodeAction
+import uniffi.canopy_android.SyncCodePreview
 import uniffi.canopy_android.SyncDevice
 import uniffi.canopy_android.SyncDeviceKind
 import uniffi.canopy_android.SyncNotice
@@ -122,6 +124,7 @@ internal sealed interface SyncAuthMode {
 internal sealed interface SyncDialog {
     data class RenameDevice(val currentName: String) : SyncDialog
     data class RemoveDevice(val device: SyncDevice) : SyncDialog
+    data class Code(val action: SyncCodeAction) : SyncDialog
     data object ChangePassword : SyncDialog
     data object MakeRecoveryKey : SyncDialog
 }
@@ -135,8 +138,9 @@ internal fun syncWindowNeedsFlagSecure(
     status: SyncStatus,
     authMode: SyncAuthMode,
     signedIn: Boolean = false,
+    dialog: SyncDialog? = null,
 ): Boolean {
-    if (status.notice is SyncNotice.RecoveryKey) return true
+    if (dialog is SyncDialog.Code || status.notice is SyncNotice.RecoveryKey) return true
     if (signedIn) return false
     return status.state is SyncState.Reconnect ||
         authMode is SyncAuthMode.Code ||
@@ -268,7 +272,7 @@ internal data class SyncNoticeDisplay(
     val dismissible: Boolean,
 )
 
-internal fun describeSyncNotice(notice: SyncNotice): SyncNoticeDisplay = when (notice) {
+internal fun describeSyncNotice(notice: SyncNotice, codeAccount: Boolean = false): SyncNoticeDisplay = when (notice) {
     SyncNotice.SignedOut -> SyncNoticeDisplay(
         text = "Signed out of sync. Your local trees are kept.",
         dismissible = false,
@@ -286,7 +290,7 @@ internal fun describeSyncNotice(notice: SyncNotice): SyncNoticeDisplay = when (n
         dismissible = false,
     )
     SyncNotice.PasswordChanged -> SyncNoticeDisplay(
-        text = "Sync password changed.",
+        text = if (codeAccount) "Sync code changed. Use the new code on your other devices." else "Sync password changed.",
         dismissible = true,
     )
     is SyncNotice.RecoveryKey -> SyncNoticeDisplay(
@@ -342,6 +346,7 @@ internal fun SyncSheet(
     onBack: () -> Unit,
     dismiss: () -> Unit,
     onRequest: (SyncRequest) -> Unit,
+    previewCode: suspend (SyncCodeAction, String) -> SyncCodePreview,
     onCopySecret: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -352,7 +357,6 @@ internal fun SyncSheet(
     var recoveryKey by remember(authMode) { mutableStateOf("") }
     var resetCode by remember(authMode) { mutableStateOf("") }
     var formError by remember { mutableStateOf<String?>(null) }
-    var activeDialog by remember { mutableStateOf<SyncDialog?>(null) }
     var recoverFromUnlock by remember { mutableStateOf(false) }
 
     val state = status.state
@@ -363,13 +367,15 @@ internal fun SyncSheet(
             state !is SyncState.NeedsPassword
     }
     val working = state is SyncState.Working
+    var activeDialog by remember(account?.thisDevice, signedInAccount != null, authMode) {
+        mutableStateOf<SyncDialog?>(null)
+    }
+    val scan = { activeDialog = SyncDialog.Code(SyncCodeAction.SCAN) }
 
     LaunchedEffect(signedInAccount != null) {
         if (signedInAccount != null) {
             recoverFromUnlock = false
             formError = null
-        } else {
-            activeDialog = null
         }
     }
 
@@ -389,6 +395,7 @@ internal fun SyncSheet(
                 status = status,
                 authMode = authMode,
                 signedIn = signedInAccount != null,
+                dialog = activeDialog,
             ),
         )
 
@@ -434,7 +441,7 @@ internal fun SyncSheet(
                         onAction = { onRequest(SyncRequest.DismissNotice) },
                     )
                     else -> {
-                        val display = describeSyncNotice(notice)
+                        val display = describeSyncNotice(notice, account != null && account.email == null)
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             color = colors.primaryContainer,
@@ -569,6 +576,24 @@ internal fun SyncSheet(
                                 )
                             }
                         }
+                    } else {
+                        OutlinedButton(
+                            onClick = { activeDialog = SyncDialog.Code(SyncCodeAction.SHOW_QR) },
+                            enabled = !working,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Show pairing QR code")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (status.notice == SyncNotice.PasswordChanged) onRequest(SyncRequest.DismissNotice)
+                                activeDialog = SyncDialog.Code(SyncCodeAction.REPLACE)
+                            },
+                            enabled = !working,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Change sync code")
+                        }
                     }
 
                     HorizontalDivider(Modifier.padding(vertical = 2.dp))
@@ -609,6 +634,7 @@ internal fun SyncSheet(
                     var secret by remember(state.server, email) { mutableStateOf("") }
                     Text("Reconnect to " + (email?.let { "$it · " } ?: "") + state.server)
                     state.error?.let { SyncErrorBanner(it) }
+                    if (email == null) ScanSyncButton(scan)
                     val reconnect = {
                         if (secret.isNotBlank()) {
                             onRequest(
@@ -640,11 +666,17 @@ internal fun SyncSheet(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     Text(
-                        if (accountEmail == null) "Enter your sync code to unlock sync." else describePasswordReason(state.reason),
+                        when {
+                            accountEmail != null -> describePasswordReason(state.reason)
+                            state.reason == SyncPasswordReason.PASSWORD_CHANGED ->
+                                "Your sync code changed. Enter or scan the new code to unlock sync."
+                            else -> "Enter or scan your sync code to unlock sync."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
+                    if (accountEmail == null) ScanSyncButton(scan)
                     val submitUnlock = {
                         if (unlockSecret.isNotEmpty()) {
                             onRequest(
@@ -740,7 +772,7 @@ internal fun SyncSheet(
                     val emailMode = when (authMode) {
                         is SyncAuthMode.Code -> {
                             SyncCodeForm(
-                                authMode, server, working, onServerChange, onModeChange, onRequest, onCopySecret,
+                                authMode, server, working, onServerChange, onModeChange, onRequest, onCopySecret, scan,
                             )
                             return@Column
                         }
@@ -1023,41 +1055,55 @@ internal fun SyncSheet(
         }
     }
 
-    if (signedInAccount != null) {
-        when (val dialog = activeDialog) {
-            is SyncDialog.RenameDevice -> RenameDeviceDialog(
-                initialName = dialog.currentName,
-                onDismiss = { activeDialog = null },
-                onSubmit = { request ->
-                    activeDialog = null
-                    onRequest(request)
-                },
-            )
-            is SyncDialog.RemoveDevice -> RemoveDeviceDialog(
-                device = dialog.device,
-                onDismiss = { activeDialog = null },
-                onConfirm = {
-                    activeDialog = null
-                    onRequest(SyncRequest.RemoveDevice(dialog.device.id))
-                },
-            )
-            SyncDialog.ChangePassword -> ChangePasswordDialog(
-                onDismiss = { activeDialog = null },
-                onSubmit = { request ->
-                    activeDialog = null
-                    onRequest(request)
-                },
-            )
-            SyncDialog.MakeRecoveryKey -> MakeRecoveryKeyDialog(
-                hasExistingKey = signedInAccount.hasRecoveryKey,
-                onDismiss = { activeDialog = null },
-                onSubmit = { request ->
-                    activeDialog = null
-                    onRequest(request)
-                },
-            )
-            null -> Unit
-        }
+    when (val dialog = activeDialog) {
+        is SyncDialog.Code -> SyncCodeDialog(
+            action = dialog.action,
+            status = status,
+            requestError = requestError,
+            previewCode = previewCode,
+            onRequest = onRequest,
+            onCopySecret = onCopySecret,
+            onDismiss = { activeDialog = null },
+        )
+        is SyncDialog.RenameDevice -> RenameDeviceDialog(
+            initialName = dialog.currentName,
+            onDismiss = { activeDialog = null },
+            onSubmit = { request ->
+                activeDialog = null
+                onRequest(request)
+            },
+        )
+        is SyncDialog.RemoveDevice -> RemoveDeviceDialog(
+            device = dialog.device,
+            onDismiss = { activeDialog = null },
+            onConfirm = {
+                activeDialog = null
+                onRequest(SyncRequest.RemoveDevice(dialog.device.id))
+            },
+        )
+        SyncDialog.ChangePassword -> ChangePasswordDialog(
+            onDismiss = { activeDialog = null },
+            onSubmit = { request ->
+                activeDialog = null
+                onRequest(request)
+            },
+        )
+        SyncDialog.MakeRecoveryKey -> MakeRecoveryKeyDialog(
+            hasExistingKey = signedInAccount?.hasRecoveryKey == true,
+            onDismiss = { activeDialog = null },
+            onSubmit = { request ->
+                activeDialog = null
+                onRequest(request)
+            },
+        )
+        null -> Unit
+    }
+}
+
+@Composable
+private fun ScanSyncButton(onClick: () -> Unit, enabled: Boolean = true) {
+    OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Text("Scan QR code")
     }
 }
 
@@ -1081,7 +1127,7 @@ private fun SyncServerField(server: String, enabled: Boolean, onChange: (String)
 }
 
 @Composable
-private fun SyncSecretField(
+internal fun SyncSecretField(
     label: String,
     value: String,
     onChange: (String) -> Unit,
@@ -1115,6 +1161,7 @@ private fun SyncCodeForm(
     onModeChange: (SyncAuthMode) -> Unit,
     onRequest: (SyncRequest) -> Unit,
     onCopySecret: (String) -> Unit,
+    onScan: () -> Unit,
 ) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         val tabs = SyncAuthMode.Code.entries
@@ -1133,7 +1180,8 @@ private fun SyncCodeForm(
         style = MaterialTheme.typography.bodyMedium,
     )
     if (mode == SyncAuthMode.Code.Join) {
-        Text("Use the server URL you saved with your code.", style = MaterialTheme.typography.bodySmall)
+        ScanSyncButton(onScan, enabled = !working)
+        Text("Or enter the server URL and code you saved.", style = MaterialTheme.typography.bodySmall)
     }
     SyncServerField(server, enabled = !working, onChange = onServerChange)
     when (mode) {
@@ -1210,15 +1258,7 @@ private fun CreateSyncForm(
             invite = ""
         },
     )
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = saved, enabled = !working, role = Role.Checkbox, onValueChange = { saved = it }),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(checked = saved, onCheckedChange = null, enabled = !working)
-        Text("I saved the code and server URL")
-    }
+    SavedSyncCodeCheckbox(saved, enabled = !working) { saved = it }
     val request = createSyncRequest(server, code, invite, saved)
     Button(
         onClick = { request?.let(onRequest) },
@@ -1230,7 +1270,20 @@ private fun CreateSyncForm(
 }
 
 @Composable
-private fun SyncSecretCard(
+internal fun SavedSyncCodeCheckbox(saved: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = saved, enabled = enabled, role = Role.Checkbox, onValueChange = onChange),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = saved, onCheckedChange = null, enabled = enabled)
+        Text("I saved the code and server URL")
+    }
+}
+
+@Composable
+internal fun SyncSecretCard(
     title: String,
     description: String,
     secret: String,

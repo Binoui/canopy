@@ -1,11 +1,17 @@
 package dev.binoui.canopy
 
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.canopy_android.SyncAccount
+import uniffi.canopy_android.SyncCodeAction
+import uniffi.canopy_android.SyncCodePreview
 import uniffi.canopy_android.SyncDevice
 import uniffi.canopy_android.SyncDeviceKind
 import uniffi.canopy_android.SyncNotice
@@ -138,6 +144,49 @@ class SyncUiTest {
         assertFalse(syncWindowNeedsFlagSecure(connected, SyncAuthMode.Code.Create, signedIn = true))
         val locked = connected.copy(state = SyncState.NeedsPassword(SyncPasswordReason.KEYRING_UNAVAILABLE))
         assertTrue(syncWindowNeedsFlagSecure(locked, SyncAuthMode.Email.SignIn))
+    }
+
+    @Test
+    fun pairingQrPreservesTheServerPathAndCode() {
+        val text = "CANOPY-SYNC-1\nhttps://example.test/one\n" +
+            "CS1-000G40R4-0M30E209-185GR38E-1W8124GK-2GAHC5RR-34D1P70X-3RFJ0892-4CG0MGFJ"
+        val qr = checkNotNull(pairingMatrix(text))
+        val scale = 5
+        val width = qr.width * scale
+        val pixels = IntArray(width * width) { i ->
+            if (qr[i % width / scale, i / width / scale]) 0 else 0xffffff
+        }
+        val bitmap = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(width, width, pixels)))
+        assertEquals(text, QRCodeReader().decode(bitmap).text)
+        assertNull(pairingMatrix("a".repeat(4096)))
+    }
+
+    @Test
+    fun confirmedScanUsesTheScannedServerAndUnlocksOnlyBoundDevices() {
+        val pairing = SyncCodePreview.Pairing("https://example.test/group", "saved")
+        val join = SyncRequest.JoinWithCode(pairing.server, pairing.code)
+        assertEquals(join, pairing.request(SyncState.Off))
+        assertEquals(join, pairing.request(SyncState.Reconnect(pairing.server, null, null)))
+        assertEquals(join, pairing.request(SyncState.NeedsPassword(SyncPasswordReason.COPIED_PROFILE)))
+        assertEquals(
+            SyncRequest.UnlockWithCode(pairing.code),
+            pairing.request(SyncState.NeedsPassword(SyncPasswordReason.PASSWORD_CHANGED)),
+        )
+    }
+
+    @Test
+    fun rotationProtectsTheDialogAndRequiresSavingTheReplacement() {
+        val status = SyncStatus(SyncState.UpToDate(1L), sampleAccount.copy(email = null), null)
+        for (action in SyncCodeAction.entries) {
+            assertTrue(syncWindowNeedsFlagSecure(status, SyncAuthMode.Email.SignIn, true, SyncDialog.Code(action)))
+        }
+        val replacement = SyncCodePreview.Replacement("new")
+        assertNull(replacement.request("old", saved = false))
+        assertEquals(SyncRequest.RotateCode("old", "new"), replacement.request("old", saved = true))
+        val notice = describeSyncNotice(SyncNotice.PasswordChanged, codeAccount = true)
+        assertTrue(notice.text.contains("code changed"))
+        assertTrue(notice.text.contains("other devices"))
+        assertFalse(notice.text.contains("password"))
     }
 
     @Test

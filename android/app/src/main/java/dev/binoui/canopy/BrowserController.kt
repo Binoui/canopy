@@ -44,6 +44,8 @@ import uniffi.canopy_android.OutlinePage
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.SavedTextView
 import uniffi.canopy_android.StartScreenData
+import uniffi.canopy_android.SyncCodeAction
+import uniffi.canopy_android.SyncCodePreview
 import uniffi.canopy_android.SyncRequest
 import uniffi.canopy_android.SyncState
 import uniffi.canopy_android.SyncStatus
@@ -158,7 +160,7 @@ internal class BrowserController(application: Application) {
     private val currentSyncStatus = MutableStateFlow(SyncStatus(SyncState.Off, null, null))
     private val syncPumpScheduled = AtomicBoolean(false)
     @Volatile
-    private var blockerStore: MobileBrowser? = null
+    private var browserStore: MobileBrowser? = null
     private val blocklistRefreshRunning = AtomicBoolean(false)
     private val omniboxTracker = OmniboxTracker()
     private var attachment = 0L
@@ -211,7 +213,7 @@ internal class BrowserController(application: Application) {
                 currentError.value = error.message ?: "Could not open Canopy."
                 return@launch
             }
-            blockerStore = store
+            browserStore = store
             currentSyncStatus.value = withContext(worker) { store.syncStatus() }
             scheduleSyncPump()
             scheduleBlocklistRefresh()
@@ -438,6 +440,11 @@ internal class BrowserController(application: Application) {
         mailbox.send(Message.SendGlobal(input))
     }
 
+    suspend fun previewSyncCode(action: SyncCodeAction, input: String): SyncCodePreview =
+        withContext(worker) {
+            browserStore?.previewSyncCode(action, input) ?: throw BrowserException.Store("Sync is unavailable.")
+        }
+
     fun sync(request: SyncRequest) {
         mailbox.send(Message.Sync(request))
     }
@@ -448,10 +455,10 @@ internal class BrowserController(application: Application) {
         method: String,
         secFetchDest: String?,
         accept: String?,
-    ): Boolean = blockerStore?.blocksSubresource(topUrl, url, method, secFetchDest, accept) == true
+    ): Boolean = browserStore?.blocksSubresource(topUrl, url, method, secFetchDest, accept) == true
 
     private fun scheduleBlocklistRefresh() {
-        val store = blockerStore ?: return
+        val store = browserStore ?: return
         if (!blocklistRefreshRunning.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
             try {
