@@ -122,6 +122,26 @@ impl MobileBrowser {
         Ok(views.trees()?.into_iter().map(TreeCard::from).collect())
     }
 
+    pub fn open_tabs(&self, query: String) -> Result<Vec<TabGroup>, BrowserError> {
+        Ok(self
+            .lock()?
+            .open_tabs(&query)?
+            .into_iter()
+            .map(|group| TabGroup {
+                tree: group.tree.into(),
+                rows: group
+                    .rows
+                    .into_iter()
+                    .map(|row| TabRow {
+                        page: row.page.into(),
+                        pinned: row.pinned,
+                        waiting: row.waiting,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
     /// Recorded downloads, newest first.
     pub fn downloads(&self) -> Result<Vec<DownloadEntry>, BrowserError> {
         let views = self.lock()?;
@@ -140,7 +160,12 @@ impl MobileBrowser {
         refresher.load_cached();
         let search_engine = canopy::address::SearchEngineStore::load(data_dir);
         Arc::new(Self {
-            views: Mutex::new(views.with_blocking(prefs).with_search_engine(search_engine)),
+            views: Mutex::new(
+                views
+                    .with_tabs(data_dir)
+                    .with_blocking(prefs)
+                    .with_search_engine(search_engine),
+            ),
             blocker,
             refresher,
         })
@@ -310,6 +335,12 @@ pub enum BrowserInput {
         expected: PageId,
     },
     OpenPage {
+        page: PageId,
+    },
+    SelectTab {
+        page: PageId,
+    },
+    CloseTab {
         page: PageId,
     },
     OpenTree {
@@ -599,6 +630,7 @@ pub struct DownloadEntry {
 pub struct Frame {
     pub revision: u64,
     pub open_trees: u32,
+    pub open_tabs: u32,
     pub theme: ThemeMode,
     pub blocking: BlockingState,
     pub capture_enabled: bool,
@@ -645,6 +677,19 @@ pub struct TreeBadge {
     pub id: TreeId,
     pub name: String,
     pub site: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct TabGroup {
+    pub tree: TreeBadge,
+    pub rows: Vec<TabRow>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct TabRow {
+    pub page: PageBadge,
+    pub pinned: bool,
+    pub waiting: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -788,6 +833,8 @@ impl BrowserInput {
                 expected: expected.parse()?,
             },
             Self::OpenPage { page } => views::Input::OpenPage(page.parse()?),
+            Self::SelectTab { page } => views::Input::SelectTab(page.parse()?),
+            Self::CloseTab { page } => views::Input::CloseTab(page.parse()?),
             Self::OpenTree { tree, page } => views::Input::OpenTree {
                 tree: tree.parse()?,
                 page: page.map(PageId::parse).transpose()?,
@@ -1318,6 +1365,7 @@ impl From<views::Frame> for Frame {
         views::Frame {
             revision,
             open_trees,
+            open_tabs,
             theme,
             blocking,
             capture_enabled,
@@ -1328,6 +1376,7 @@ impl From<views::Frame> for Frame {
         Self {
             revision,
             open_trees: u32::try_from(open_trees).unwrap_or(u32::MAX),
+            open_tabs: u32::try_from(open_tabs).unwrap_or(u32::MAX),
             theme: theme.into(),
             blocking: blocking.into(),
             capture_enabled,
@@ -1896,6 +1945,10 @@ mod tests {
         assert_eq!(queue.rows[0].page.url, "https://example.org/later");
         assert!(!queue.rows[0].kept);
         assert_eq!(queue.rows[0].quick, PageAct::Dismiss);
+        assert_eq!(queued.frame.unwrap().open_tabs, 2);
+        let tabs = browser.open_tabs(String::new()).unwrap();
+        let waiting = tabs[0].rows.iter().find(|row| row.waiting).unwrap();
+        assert_eq!(waiting.page.id, queue.rows[0].page.id);
 
         let page_actions = browser
             .send(BrowserInput::ShowActions {
@@ -1932,6 +1985,7 @@ mod tests {
             panic!("expected undoable settle: {:?}", settled.chrome);
         };
         assert!(browser.trees().unwrap().is_empty());
+        assert!(browser.open_tabs(String::new()).unwrap().is_empty());
         assert_eq!(browser.queue().unwrap(), None);
 
         let history = browser
@@ -1957,6 +2011,7 @@ mod tests {
             .chrome
             .contains(&ChromeEffect::Reading { page: page.clone() }));
         assert_eq!(browser.trees().unwrap().len(), 1);
+        assert_eq!(browser.open_tabs(String::new()).unwrap(), tabs);
 
         let resettled = browser
             .send(BrowserInput::TreeAct {
