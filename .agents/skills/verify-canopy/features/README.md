@@ -8,7 +8,7 @@ Save a screenshot and a named `$V db` query for the action. Capture local profil
 
 Use `$V launch`. The sidebar lists sessions and tabs. Map contains the full visit tree.
 
-- [Sessions and tabs](./sessions.md) covers switching, renaming, closing and undo.
+- [Sessions and tabs](./sessions.md) covers folding sessions, moving tabs to new sessions, renaming, closing and undo.
 - [Launcher and Quick Open](./launcher.md) covers Ctrl+T, Ctrl+N, pane titles, bookmarks and favorites.
 - [Fork a tree](./fork.md) checks two branches in one tab and restart.
 - [Back and Forward](./back-and-forward.md) checks pane controls and tab boundaries.
@@ -31,7 +31,7 @@ Use `$V launch --gtk`. The default **Left** layout and the optional **Top** layo
 - [Sidebar](./column.md) covers Left with Open, Rail or Hidden.
 - [Tabs and strip](./tabs-and-strip.md) covers Top and waiting pages.
 - [Tab preview](./tab-preview.md) covers Top hover cards and row selection.
-- [Settle and forest](./settle-and-forest.md) covers GTK tree placement, History and moves.
+- [Settle and forest](./settle-and-forest.md) covers closing a branch, putting away a whole tree, History and moves.
 - [Shortcut editor](./shortcuts.md) covers recording, conflicts, reset and persistence.
 
 ## Adding a recipe

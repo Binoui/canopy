@@ -40,7 +40,7 @@ Run `$V doctor` before driving, after every restart and after any unexpected res
 
 ## Drive
 
-Use the [feature map](features/README.md) to choose a recipe. The [desktop guide](../../../desktop/README.md) lists GPUI controls. Ctrl+T adds a tab to the current session, Ctrl+N starts a session and Ctrl+K opens Quick Open. Ctrl+E opens Map. Ctrl+W closes a tab while reading and Ctrl+Shift+W closes a session.
+Use the [feature map](features/README.md) to choose a recipe. The [desktop guide](../../../desktop/README.md) lists GPUI controls. On GPUI, Ctrl+T adds a tab to the current session, Ctrl+N starts a session and Ctrl+K opens Quick Open. Ctrl+E opens Map. Ctrl+W closes a tab while reading and Ctrl+Shift+W closes a session.
 
 ```sh
 $V open "$($V url Repotting)"       # external URL, new session
@@ -80,7 +80,7 @@ source <("$V" env)
 jq '{tabs,labels,hidden}' "$RUN/data/sidebar.json" > "$EVIDENCE/05-sidebar.json"
 ```
 
-`tabs` maps session roots to ordered visit IDs. Page nicknames are in `labels`. Look in `page-splits.json` for pane slots and split positions, `favorites.json` for sidebar favorites and `launcher.json` for shortcut pins and sort order. Copy relevant evidence before teardown.
+`tabs` maps session roots to ordered visit IDs. Page nicknames are in `labels`. For pane slots and split positions, run `$V quit` before reading `page-splits.json`. GPUI saves the layout on shutdown. Look in `favorites.json` for sidebar favorites and `launcher.json` for shortcut pins and sort order. Copy relevant evidence before teardown.
 
 For **GTK only**, `$V session --json` reads the shown page and trees. Add `--text` for visible text. `$V cli session --json` is equivalent. Use `$V cli WORD ARGS...` for supported command lines on the run's binary. It supplies the private data and runtime directories.
 
