@@ -451,6 +451,7 @@ fn a_push_to_the_address_of_the_only_forward_entry_is_a_new_route() {
     phone.at(43_000).press(view);
     phone.at(43_272).listener_load(view, 3, SHORT, IN_PAGE, 2);
     let first_short = phone.id(SHORT);
+    assert_eq!(phone.tab_ids(), [first_short]);
 
     phone.back();
     phone.ack();
@@ -473,6 +474,7 @@ fn a_push_to_the_address_of_the_only_forward_entry_is_a_new_route() {
     assert_eq!(shorts.len(), 2, "a second visit, not the old one");
     assert_eq!(shorts[0], first_short);
     assert_eq!(phone.showing().page.as_ref().unwrap().id, shorts[1]);
+    assert_eq!(phone.tab_ids(), [shorts[1]]);
     assert_eq!(
         phone.rows().events,
         [

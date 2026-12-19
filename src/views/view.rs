@@ -4,19 +4,20 @@ use crate::{
     address::{same_resource, web_url},
     browser::{
         policy::{self, BackEntry},
-        LoadTicket, Navigation, VisitId,
+        LoadTicket, Navigation, PendingTarget, VisitId,
     },
     forest::ForestProjection,
 };
 
 use super::{
-    listener::Listener, memory::PendingCapture, DocumentKey, EngineHistory, Failure, FailureReason,
-    ViewKey,
+    listener::Listener, memory::PendingCapture, Arrival, DocumentKey, EngineHistory, Failure,
+    FailureReason, ViewKey,
 };
 
 #[derive(Default)]
 pub(super) struct View {
     pub navigation: Navigation,
+    pub tab_arrival: Option<(LoadTicket, Arrival)>,
     pub path: Path,
     pub screen: Screen,
     /// Counts the documents the engine started in this view.
@@ -93,6 +94,13 @@ impl View {
             .current
             .as_ref()
             .map(|document| document.visit)
+    }
+
+    pub fn pending_restore(&self) -> Option<VisitId> {
+        match self.navigation.pending_target()? {
+            PendingTarget::Visit(page) => Some(page),
+            PendingTarget::NewTree(_) => None,
+        }
     }
 
     pub fn document(&self, key: ViewKey) -> Option<DocumentKey> {

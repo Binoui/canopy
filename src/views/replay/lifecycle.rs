@@ -6,7 +6,7 @@ const A2: &str = "https://alpha.example/a2";
 const B: &str = "https://beta.example/b";
 const C: &str = "https://gamma.example/c";
 
-fn undo_of(update: &Update) -> Undo {
+pub(super) fn undo_of(update: &Update) -> Undo {
     update
         .chrome
         .iter()
