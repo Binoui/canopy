@@ -2,11 +2,19 @@
 
 `canopy-sync-server` is a multi-user, self-hostable sync server for Canopy. It stores one append-only stream of opaque encrypted envelopes per device in a single SQLite database. The server never receives passwords, wrapping keys, or account keys, and it cannot read anyone's browsing.
 
+## Provide a default server
+
+One server can serve many people. Run the server on a host with persistent storage, terminate HTTPS at a reverse proxy and use the final URL. Clients do not follow HTTP redirects. Keep backups of the data directory, including `server.secret`, and test restoring them before inviting users.
+
+Set `CANOPY_SYNC_SERVER` to your public HTTPS base URL **when building the clients**. For example, run `CANOPY_SYNC_SERVER=https://sync.example.org cargo build --locked --bin canopy`. Set the same variable for the Android build. The address appears on new profiles and people can replace it. A missing or invalid preset leaves the address blank. No server is contacted until setup. Keep the public address stable. A sync code checks the original address, including any port and base path.
+
+Code-based setup uses the existing v1 protocol. Administrators see a random login such as `cs1-<32 hex digits>@sync.invalid` in the email column. Use this identifier for quota and account administration. It cannot receive email. The server never receives the reusable sync code. An administrator reset cannot recover the code or its encrypted data. The same invite, signup and storage policies apply to both kinds of login.
+
 ## Operator visibility and threat model
 
 An operator who reads the database or watches traffic can see:
 
-- Account email addresses and creation times.
+- Email addresses or random login identifiers and account creation times.
 - Device counts, device ULIDs (which encode creation time), and retirement times.
 - Encrypted item sizes, upload times, and whether two uploads to the same sequence number had equal plaintext digests.
 - Per-account KDF parameters, salts, Argon2id hashes of `auth_key`, wrapped account keys, and client IP addresses.

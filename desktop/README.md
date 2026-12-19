@@ -70,7 +70,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire session. |
 | **Ctrl+J** | Show this visit’s downloads. Choose a filename to open it or its details to open the folder. |
 | **Ctrl+,** or **…** then **Settings** | Open Settings and privacy. |
-| **Ctrl+Shift+S** or **Sync** | Sign in, check sync status, sync now or manage devices. |
+| **Ctrl+Shift+S** or **Sync** | Create or enter a sync code, sign in with email, or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed sessions or undo the most recent close. |
 | **Alt+Right**, **Alt+Left** in History | Expand or collapse the selected session. Use Up and Down to select a page, then Enter to reopen it. |
 | **Shift+Delete** in History | Delete the selected page, branch or session. Release Shift between deletions. |
@@ -80,7 +80,9 @@ In **History**, search by page title or URL, or click the arrow beside a closed 
 
 Choose **Find** beside **Sessions** to edit a session note or to continue a session from another device. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen, stops a pending load or restores maximized panes. Otherwise, while reading, **Esc** goes to the website.
 
-**Sync** uses the same encrypted account as Android. On a new profile, enter your server URL, email and password. On a copied profile, check the account shown and enter its password. The choice applies to every open session, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred sessions under Elsewhere after sync. Canopy skips sessions that another device has closed or moved. Use **Continue here** on a remote session to move it individually.
+**Sync** works with Android. Enter the server URL or check the preset. Choose **Create a new sync code** on your first device. Save the code and server address outside Canopy before starting sync. On another device, enter both and choose **Connect this device**. Existing email accounts can use **Sign in with email**. See [setup and recovery](../docs/guide.md#sync-across-devices).
+
+On a copied profile, check the server and enter the original sync code or account password. The choice applies to every open session, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred sessions under Elsewhere after sync. Canopy skips sessions that another device has closed or moved. Use **Continue here** on a remote session to move it individually.
 
 ### Arrange pages
 

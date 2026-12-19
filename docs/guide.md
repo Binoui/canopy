@@ -395,13 +395,24 @@ The running window holds a lock on `instance.lock` in its data folder and listen
 
 ## Sync across devices
 
-Sync is off by default and connects Linux and Android through a self-hosted `canopy-sync-server`. Canopy encrypts your trees, bookmarks, Canopy vault logins, and reading memory captures on your device before upload, so the server stores only encrypted items and account metadata. Reading memory sync caps each capture at 32 KiB within a 2 MiB aggregate synced capture budget. Larger captures stay on the device where you read them. When the 2 MiB budget fills, older captures prune from sync while local copies remain searchable on the device that saved them.
+Sync is off by default. Linux and Android can use the same [Canopy sync server](../server/README.md). If your build has no preset address, ask the person who runs your server for the URL. You can also run your own. Canopy encrypts your trees, bookmarks, Canopy vault logins, and reading memory captures on your device before upload, so the server stores only encrypted items and account metadata. Reading memory sync caps each capture at 32 KiB within a 2 MiB aggregate synced capture budget. Larger captures stay on the device where you read them. When the 2 MiB budget fills, older captures prune from sync while local copies remain searchable on the device that saved them.
 
-1. Open **Settings → Sync**.
-2. Choose **Sign up** to create an account or **Sign in** to connect an existing one.
-3. Enter your sync server URL, email, password, and invite code if your server requires one.
+For both sync codes and email accounts, use the final HTTPS address. Canopy no longer follows redirects. If your old address redirects, ask the server operator for the direct address.
 
-If your system keyring is unavailable or the account password was reset, **Settings → Sync** asks for your password to unlock sync. While signed in, use **Sync now** to run a sync immediately, view storage quota usage, view or revoke devices under **Devices**, change your sync password, generate or replace a recovery key, or click **Sign out** to disconnect this device while keeping your local trees.
+### Connect without an email address
+
+1. Open **Sync** with **Ctrl+Shift+S** on Linux or **Settings → Sync** on Android. Check the server address. You can replace the preset with your own server.
+2. On the first device, choose **Create a new sync code** on Linux or **Create** and **Generate sync code** on Android. Save the **server address and code** together in a password manager outside Canopy. Anyone who has both can join and read your synced data, including saved logins.
+3. Enter an invite if your server requires one. Confirm that you saved the code to start syncing. Canceling before you confirm leaves the server untouched.
+4. On another device, choose **Join** on Android or open **Sync** on Linux. Enter the same server address and paste your own saved code to connect. Never enter a code someone else sent you. That would share your data with them. If the server address is wrong or you mistype the code, Canopy asks you to check both before connecting.
+
+Keep the code. Canopy cannot show it again after setup. If setup was interrupted, try connecting with the saved code before creating another group. A new code starts a separate group. It cannot recover an old one.
+
+Removing a device ends its current access to the server. It keeps its local data. Anyone who saved the code can use it again, even after removal. This version cannot replace a compromised code. Signing out leaves local trees on the device.
+
+### Use an existing email account
+
+Choose email sign-in and enter the original server, email and password. Android and the optional GTK desktop also support email registration, password changes and recovery keys. A recovery key restores an email account and preserves its data. An administrator reset code erases the server copy. Neither is a sync code.
 
 Trees open on your other devices appear in Canopy under their device name. Click **Continue here** to move a tree to this device, or open a waiting page from that tree directly.
 
