@@ -3664,3 +3664,90 @@ fn different_keyring_account_keeps_the_profile_and_its_device() {
     assert_eq!(first.browser.ledger_device_id().unwrap(), id);
     assert_eq!(first.forest().tabs().len(), 1);
 }
+
+#[test]
+fn sync_server_selection_rejects_ambiguous_destinations() {
+    use super::SyncServer;
+    let private = SyncServer::parse("  https://ALFRED.example/sync/  ").unwrap();
+    assert_eq!(private.url().as_str(), "https://alfred.example/sync");
+    assert!(SyncServer::parse("http://127.0.0.1:8787").is_ok());
+    for bad in [
+        "",
+        "not a URL",
+        "http://public.example",
+        "https://user@host",
+        "https://host/path|other",
+        "https://host/path?token=abc",
+        "https://host/#private",
+        "file:///tmp/dir",
+    ] {
+        assert!(SyncServer::parse(bad).is_err());
+    }
+}
+
+#[test]
+fn sync_code_enrolls_and_restores_a_tree_on_another_device() {
+    use super::{SyncCode, SyncServer};
+    let server = TestServer::start(SignupMode::Invite);
+    let endpoint = SyncServer::parse(server.url.as_str()).unwrap();
+    let code = SyncCode::generate(endpoint.clone()).unwrap();
+    let saved = Secret::new(code.expose().to_owned());
+    assert!(server.store.list_accounts().unwrap().is_empty());
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("first"), "Laptop");
+    a.sync.request(code.create(Some(server.create_invite())));
+    drop(code);
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let owner = a.sync.status().account.unwrap();
+    assert!(SyncCode::is_login(&owner.email));
+    assert!(!format!("{owner:?}").contains(saved.expose()));
+    let tree = a.commit_root("https://example.test/kit", "Email-free sync");
+    let mut b = Profile::open(root.path().join("second"), "Phone");
+    let restored = SyncCode::parse(endpoint, saved.expose()).unwrap();
+    b.sync.request(restored.join());
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+        ps[1].forest().tree(TreeId(tree)).is_some_and(|t| {
+            t.place
+                == Place::Elsewhere {
+                    device: owner.this_device,
+                }
+        })
+    });
+    assert_ne!(
+        b.sync.status().account.unwrap().this_device,
+        owner.this_device
+    );
+    assert_eq!(server.store.list_accounts().unwrap().len(), 1);
+}
+
+#[test]
+fn sync_code_checks_destination_typing_and_profile_before_connecting() {
+    use super::{SyncCode, SyncServer};
+    let server = SyncServer::parse("https://example.test/one/").unwrap();
+    let code = SyncCode::generate(server.clone()).unwrap();
+    let typed = code.expose().to_lowercase().replace('-', " ");
+    let parsed = SyncCode::parse(server.clone(), &typed).unwrap();
+    assert!(parsed.expose() == code.expose());
+    let Request::SignIn {
+        email, password, ..
+    } = parsed.join()
+    else {
+        panic!()
+    };
+    assert!(SyncCode::is_login(&email));
+    assert!(!SyncCode::is_login("cs1-user@sync.invalid"));
+    assert!(matches!(parsed.unlock(&email), Ok(Request::Unlock { .. })));
+    assert!(parsed.unlock("other@example.test").is_err());
+    let debug = format!("{code:?}");
+    assert!(!debug.contains(code.expose()) && !debug.contains(password.expose()));
+    let other = SyncServer::parse("https://example.test/two").unwrap();
+    let error = SyncCode::parse(other, &typed).unwrap_err();
+    assert!(!format!("{error:?}").contains(&typed));
+    let mut bad = typed.clone();
+    bad.replace_range(4..5, if &typed[4..5] == "0" { "1" } else { "0" });
+    for input in [&bad[..], &typed[1..], "", "CS1-💥", &"1".repeat(1000)] {
+        assert!(SyncCode::parse(server.clone(), input).is_err());
+    }
+}

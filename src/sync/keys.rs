@@ -47,7 +47,7 @@ const AAD_RECOVERY_KEY: &[u8] = b"canopy-sync/v1/recovery-key";
 const AAD_STREAM: &[u8] = b"canopy-sync/v1/stream";
 const AAD_DEVICE_META: &[u8] = b"canopy-sync/v1/device-meta";
 
-fn crockford_base32() -> &'static Encoding {
+pub(super) fn crockford_base32() -> &'static Encoding {
     static ENC: OnceLock<Encoding> = OnceLock::new();
     ENC.get_or_init(|| {
         let mut spec = Specification::new();

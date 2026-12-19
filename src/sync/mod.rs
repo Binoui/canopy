@@ -6,7 +6,9 @@ use url::Url;
 pub(crate) mod client;
 pub(crate) mod keys;
 mod profile;
+mod setup;
 pub use profile::ProfileAccount;
+pub use setup::{SyncCode, SyncServer};
 #[cfg(test)]
 mod tests;
 pub(crate) mod vault;

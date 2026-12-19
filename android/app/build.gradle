@@ -48,6 +48,7 @@ def buildCore = tasks.register('buildCanopyCore', BuildCanopyCore) {
     inputs.dir rootProject.file('core')
     inputs.property 'ndkPath', providers.environmentVariable('ANDROID_NDK_HOME').orElse('')
     inputs.property 'sdkPath', providers.environmentVariable('ANDROID_HOME').orElse('')
+    inputs.property 'syncServer', providers.environmentVariable('CANOPY_SYNC_SERVER').orElse('')
     kotlinDirectory.set(nativeOutput.map { it.dir('kotlin') })
     jniDirectory.set(nativeOutput.map { it.dir('jniLibs') })
 }
