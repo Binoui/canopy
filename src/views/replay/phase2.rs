@@ -6,7 +6,7 @@ const B: &str = "https://example.org/b";
 const C: &str = "https://example.org/c";
 const BAD_CERT: &str = "https://expired.badssl.invalid/";
 
-const DRIVER_LOAD: NavigationFlags = NavigationFlags {
+pub(super) const DRIVER_LOAD: NavigationFlags = NavigationFlags {
     same_document: false,
     reload: false,
     history: false,
@@ -28,11 +28,11 @@ const PAGE_LINK: NavigationFlags = NavigationFlags {
     ..DRIVER_LOAD
 };
 
-fn both_paths() -> [Phone; 2] {
+pub(super) fn both_paths() -> [Phone; 2] {
     [Phone::new(), Phone::listening()]
 }
 
-fn commit_page(phone: &mut Phone, view: ViewKey, at: &str, nav: u64, page: u64) {
+pub(super) fn commit_page(phone: &mut Phone, view: ViewKey, at: &str, nav: u64, page: u64) {
     if phone.listener {
         phone.navigate(view, nav, at, DRIVER_LOAD);
         phone.complete(
@@ -48,13 +48,13 @@ fn commit_page(phone: &mut Phone, view: ViewKey, at: &str, nav: u64, page: u64) 
     }
 }
 
-fn open_first_page(phone: &mut Phone, at: &str) -> ViewKey {
+pub(super) fn open_first_page(phone: &mut Phone, at: &str) -> ViewKey {
     let view = phone.type_address(at, AddressScope::NewTree);
     commit_page(phone, view, at, 1, 101);
     view
 }
 
-fn follow_link(phone: &mut Phone, view: ViewKey, to: &str, nav: u64, page: u64) {
+pub(super) fn follow_link(phone: &mut Phone, view: ViewKey, to: &str, nav: u64, page: u64) {
     if phone.listener {
         phone.press(view);
         phone.navigate(view, nav, to, PAGE_LINK);
@@ -320,6 +320,7 @@ fn forward_traverses_bound_slot_falls_back_to_load_and_ignores_stale_target_on_b
         let view = open_first_page(&mut phone, A);
         follow_link(&mut phone, view, B, 2, 102);
         let page_b = phone.id(B);
+        assert_eq!(phone.tab_ids(), [page_b]);
 
         let back = phone.back();
         assert!(matches!(
@@ -347,6 +348,7 @@ fn forward_traverses_bound_slot_falls_back_to_load_and_ignores_stale_target_on_b
             "showing.forward exposes the child we stepped back from"
         );
 
+        assert_eq!(phone.tab_ids(), [phone.id(A)]);
         let forward = phone.send(Input::ViewAct {
             view,
             act: ViewAct::Forward { to: page_b },
@@ -381,6 +383,7 @@ fn forward_traverses_bound_slot_falls_back_to_load_and_ignores_stale_target_on_b
         }
         assert_eq!(phone.showing().page.as_ref().unwrap().id, page_b);
         assert_eq!(phone.showing().forward, None);
+        assert_eq!(phone.tab_ids(), [page_b]);
 
         let stale = phone.send(Input::ViewAct {
             view,
@@ -427,6 +430,9 @@ fn forward_traverses_bound_slot_falls_back_to_load_and_ignores_stale_target_on_b
             (restored_view, Operation::LoadUrl(url(B))),
             "without a bound later slot, forward falls back to restore LoadUrl"
         );
+        phone.ack();
+        commit_page(&mut phone, restored_view, B, 2, 202);
+        assert_eq!(phone.tab_ids(), [page_b]);
     }
 }
 

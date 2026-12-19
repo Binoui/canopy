@@ -81,6 +81,8 @@ fn applied_removed_retires_shown_view_forgets_pages_bumps_revision_and_lands_on_
         .engine
         .contains(&EngineEffect::ForgetPages(vec![page_id])));
     let frame = update.frame.expect("apply_sync publishes a new frame");
+    assert_eq!(frame.open_tabs, 0);
+    assert!(phone.views.open_tabs("").unwrap().is_empty());
     assert!(frame.revision > rev_before);
     assert!(
         frame.showing.is_none(),
@@ -125,6 +127,7 @@ fn applied_removed_retires_shown_view_and_lands_on_surviving_current_page() {
     assert!(update.engine.contains(&EngineEffect::Retire(v2)));
     assert!(update.engine.contains(&EngineEffect::Show(v1)));
     let frame = update.frame.expect("frame published");
+    assert_eq!(frame.open_tabs, 1);
     assert_eq!(
         frame
             .showing
@@ -161,6 +164,7 @@ fn applied_removed_retires_hidden_view_without_disrupting_foreground() {
     assert!(update.engine.contains(&EngineEffect::Retire(v1)));
     assert!(!update.engine.contains(&EngineEffect::Retire(v2)));
     let frame = update.frame.expect("frame published");
+    assert_eq!(frame.open_tabs, 1);
     assert_eq!(
         frame
             .showing
@@ -209,6 +213,8 @@ fn applied_left_here_keeps_foreground_view_with_metadata_and_retires_hidden_view
         "foreground view stays undisturbed when its pages still exist"
     );
     let frame = update.frame.expect("frame published");
+    assert_eq!(frame.open_tabs, 0);
+    assert!(phone.views.open_tabs("").unwrap().is_empty());
     let showing = frame.showing.expect("foreground stays shown");
     assert_eq!(showing.page.as_ref().map(|p| p.id), Some(example_id));
     assert_eq!(

@@ -332,9 +332,12 @@ impl Views {
                 .filter(|(_, view)| view_tree(view, &forest) == Some(tree))
                 .max_by_key(|(_, view)| view.shown_at)
                 .map(|(&key, _)| key);
-            let key = self.load(target_view, update, |browser, navigation| {
-                browser.open_saved_link(navigation, &capture)
-            })?;
+            let key = self.load(
+                target_view,
+                super::Arrival::Add,
+                update,
+                |browser, navigation| browser.open_saved_link(navigation, &capture),
+            )?;
             self.show(key, update);
         }
         update.chrome.push(ChromeEffect::EnterPage);

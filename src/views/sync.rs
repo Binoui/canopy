@@ -149,6 +149,8 @@ impl Views {
         let mut update = Update::default();
 
         if !applied.removed.is_empty() {
+            self.tabs
+                .take_matching(|page| applied.removed.contains(&page));
             let mut forgotten: Vec<VisitId> = applied.removed.iter().copied().collect();
             forgotten.sort_by_key(ToString::to_string);
             update.engine.push(EngineEffect::ForgetPages(forgotten));
@@ -205,19 +207,14 @@ impl Views {
         });
 
         if shown_gone {
-            if let Some(current) = open.current().filter(|&p| open.is_drawn(p)) {
+            if let Some(current) = open.current().and_then(|p| self.tabs.target(&open, p)) {
                 self.open(current, &mut update)?;
             } else {
                 self.shown = None;
             }
         }
 
-        let frame = self.frame_now()?;
-        if self.frame.as_ref() != Some(&frame) {
-            self.frame = Some(frame.clone());
-            update.frame = Some(frame);
-        }
-        Ok(update)
+        self.publish(update)
     }
 
     #[cfg(feature = "sync")]
@@ -282,13 +279,7 @@ impl Views {
             if devices != self.sync_devices_snapshot {
                 self.sync_devices_snapshot = devices;
                 self.moved_places();
-                let mut update = Update::default();
-                let frame = self.frame_now()?;
-                if self.frame.as_ref() != Some(&frame) {
-                    self.frame = Some(frame.clone());
-                    update.frame = Some(frame);
-                }
-                update
+                self.publish(Update::default())?
             } else {
                 Update::default()
             }

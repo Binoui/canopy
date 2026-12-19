@@ -4,11 +4,11 @@ import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -16,19 +16,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -37,11 +33,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,8 +60,8 @@ internal enum class Glyph(data: String) {
     Close("M5 5l14 14M5 19 19 5"),
     Search("M16 16l5 5"),
     Tune("M3 7h3m5 0h10M3 17h10m5 0h3"),
+    Session("M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"),
     Branch("M6 4v13q0 2 2 2h11M6 14q0-7 7-7h6m-3-3 3 3-3 3"),
-    Tree("M14 4h7m-3.5-3.5v7M9 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-6"),
     Check("m4 12 5 5L20 6"),
     More(""),
     ;
@@ -133,25 +128,27 @@ internal fun ShortLabel(title: String, subtitle: String?, modifier: Modifier, se
     }
 }
 
+internal val PageToolbarHeight = 56.dp
+
 @Composable
 internal fun PageToolbar(
     showing: Showing,
     progress: Int,
     back: () -> Unit,
     edit: () -> Unit,
-    pin: () -> Unit,
+    menu: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val url = activePageUrl(showing)
     Box {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            Modifier.fillMaxWidth().height(PageToolbarHeight).background(colors.surfaceContainerLow).padding(horizontal = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MarkButton(Glyph.Back, "Back", back)
             Row(
                 Modifier.weight(1f).heightIn(min = 40.dp).clip(CircleShape)
-                    .background(colors.surfaceContainerHigh).clickable(onClick = edit)
+                    .background(colors.surface).clickable(onClickLabel = "Edit address", onClick = edit)
                     .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -162,9 +159,7 @@ internal fun PageToolbar(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            if (showing.page != null) {
-                MarkButton(Glyph.Pin, if (showing.pinned) "Unpin page" else "Pin page", pin, selected = showing.pinned)
-            }
+            MarkButton(Glyph.More, "Page menu", menu)
         }
         val line = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp)
         if (progress in 1..99) LinearProgressIndicator(progress = { progress / 100f }, modifier = line)
@@ -172,89 +167,70 @@ internal fun PageToolbar(
     }
 }
 
+internal enum class BarDestination { Map, NewTab, Tabs }
+
 @Composable
 internal fun TreeBar(
-    showing: Showing?,
-    count: Int,
-    settings: Boolean,
-    start: Boolean,
-    outline: Boolean,
-    directory: Boolean,
-    onTree: () -> Unit,
+    count: UInt,
+    active: BarDestination?,
+    hasSession: Boolean,
+    onMap: () -> Unit,
     onPlus: () -> Unit,
-    onAll: () -> Unit,
-    onMenu: () -> Unit,
-    onClose: (() -> Unit)?,
+    onTabs: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val tree = showing?.tree
-    val latestClose by rememberUpdatedState(onClose)
-    val latestTree by rememberUpdatedState(onTree)
-    var swipe by remember { mutableFloatStateOf(0f) }
-    val armed = swipe >= 1f
-    LaunchedEffect(showing?.page?.id, onClose != null) { swipe = 0f }
-    Row(
-        modifier.fillMaxWidth().background(colors.surfaceContainerLow).padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier.weight(2.7f).heightIn(min = 48.dp).clip(RoundedCornerShape(17.dp))
-                .background(if (armed) colors.errorContainer else colors.primaryContainer)
-                .pointerInput(showing?.page?.id, onClose != null) {
-                    var drag = Offset.Zero
-                    val distance = 64.dp.toPx()
-                    detectDragGestures(
-                        onDragStart = { drag = Offset.Zero },
-                        onDragCancel = { swipe = 0f },
-                        onDragEnd = {
-                            if (swipe >= 1f) latestClose?.invoke()
-                            else if (-drag.y > distance / 2 && -drag.y > kotlin.math.abs(drag.x)) latestTree()
-                            swipe = 0f
-                        },
-                    ) { change, delta ->
-                        change.consume()
-                        drag += delta
-                        swipe = if (latestClose != null && -drag.x > kotlin.math.abs(drag.y)) -drag.x / distance else 0f
+    Column(modifier.fillMaxWidth().background(colors.surfaceContainerLow)) {
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
+        Row(Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = 5.dp)) {
+            for (destination in BarDestination.entries) {
+                val selected = active == destination
+                val ink = if (selected || destination == BarDestination.Map) colors.primary else colors.onSurface
+                val (label, action) = when (destination) {
+                    BarDestination.Map -> when {
+                        selected -> "Return to page"
+                        hasSession -> "Session map"
+                        else -> "Islands"
+                    } to onMap
+                    BarDestination.NewTab -> (if (selected) "Cancel new tab or session" else "New tab or session") to onPlus
+                    BarDestination.Tabs -> "Open tabs, $count" to onTabs
+                }
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .clickable(role = Role.Button, onClick = action)
+                        .semantics { contentDescription = label; this.selected = selected },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(58.dp, 36.dp).clearAndSetSemantics {}
+                            .background(if (selected) colors.primaryContainer else Color.Transparent, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when (destination) {
+                            BarDestination.Map -> Mark(Glyph.Canopy, 25.dp, ink)
+                            BarDestination.NewTab -> Mark(Glyph.Plus, 28.dp, ink)
+                            BarDestination.Tabs -> TabCounter(count, ink)
+                        }
                     }
                 }
-                .clickable(role = Role.Button, onClick = onTree)
-                .semantics {
-                    if (onClose != null) customActions = listOf(CustomAccessibilityAction("Close branch") { onClose(); true })
-                }
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (swipe > .18f) {
-                Mark(Glyph.Close, 19.dp, if (armed) colors.onErrorContainer else colors.primary)
-                Text(if (armed) "Release to close" else "Close branch", fontSize = 13.sp, maxLines = 1,
-                    color = if (armed) colors.onErrorContainer else colors.onSurface)
-            } else {
-                Mark(Glyph.Canopy, 23.dp, colors.primary)
-                val detail = showing?.next?.let { "${it.waiting} waiting" } ?: showing?.let { pageCount(it.pages.toInt()) }
-                ShortLabel(tree?.name ?: "Canopy", if (tree == null) "Library" else detail, Modifier.weight(1f), true)
-                Mark(if (outline) Glyph.Down else Glyph.Up, 16.dp, colors.primary)
             }
         }
-        MarkButton(if (start) Glyph.Close else Glyph.Plus, if (start) "Cancel new page" else "New page",
-            onPlus, Modifier.weight(1f))
-        Box(
-            Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(15.dp))
-                .background(if (directory) colors.primaryContainer else Color.Transparent)
-                .clickable(role = Role.Button, onClick = onAll).semantics { contentDescription = if (count == 1) "1 open tree" else "$count open trees" },
-            contentAlignment = Alignment.Center,
-        ) {
-            val ink = if (directory) colors.primary else colors.onSurface
-            Canvas(Modifier.size(24.dp)) {
-                val stroke = 2.dp.toPx()
-                drawRoundRect(ink, cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()), style = Stroke(stroke))
-                drawLine(ink, Offset(6.dp.toPx(), -4.dp.toPx()), Offset(18.dp.toPx(), -4.dp.toPx()), stroke, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun TabCounter(count: UInt, ink: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(13.dp, 2.dp).background(ink, CircleShape))
+        Box(Modifier.padding(top = 3.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(20.dp, 19.dp)) {
+                drawRoundRect(ink, cornerRadius = CornerRadius(5.dp.toPx()), style = Stroke(1.8.dp.toPx()))
             }
-            Text(if (count > 99) "99+" else count.toString(), color = ink, fontWeight = FontWeight.SemiBold,
-                fontSize = if (count > 99) 10.sp else 12.sp, maxLines = 1)
+            Text(
+                if (count > 99u) "99+" else count.toString(),
+                color = ink, fontWeight = FontWeight.SemiBold, fontSize = if (count > 99u) 9.sp else 12.sp,
+                lineHeight = 14.sp, maxLines = 1,
+            )
         }
-        MarkButton(Glyph.More, if (settings) "Settings" else "Page menu", onMenu, Modifier.weight(1f))
     }
 }

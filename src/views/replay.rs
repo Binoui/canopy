@@ -75,7 +75,7 @@ impl Phone {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("forest.sqlite3");
         let mut phone = Self {
-            views: Views::new(Browser::open(&db).unwrap()),
+            views: Views::new(Browser::open(&db).unwrap()).with_tabs(dir.path()),
             db,
             _dir: dir,
             lists: BTreeMap::new(),
@@ -99,7 +99,7 @@ impl Phone {
         } = self;
         drop(views);
         let mut phone = Self {
-            views: Views::new(Browser::open(&db).unwrap()),
+            views: Views::new(Browser::open(&db).unwrap()).with_tabs(_dir.path()),
             db,
             _dir,
             lists: BTreeMap::new(),
@@ -349,6 +349,19 @@ impl Phone {
             .collect()
     }
 
+    fn tab_ids(&mut self) -> Vec<VisitId> {
+        let groups = self.views.open_tabs("").unwrap();
+        let frame = self.frame.as_ref().unwrap();
+        assert_eq!(frame.open_trees, groups.len());
+        let ids: Vec<_> = groups
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .map(|row| row.page.id)
+            .collect();
+        assert_eq!(frame.open_tabs, ids.len());
+        ids
+    }
+
     fn rows(&self) -> Rows {
         Rows {
             pages: self.pages(),
@@ -534,6 +547,7 @@ fn an_http_redirect_makes_one_child_at_the_final_address() {
     phone.at(12_469).title(view, EXAMPLE, "Example Domain");
     phone.at(12_469).finish(view, EXAMPLE);
 
+    assert_eq!(phone.tab_ids(), [phone.id(EXAMPLE)]);
     assert_eq!(
         phone.rows(),
         rows(
@@ -744,6 +758,7 @@ fn a_fragment_spends_the_press_and_moves_the_page_only() {
     phone.at(19_521).history_push(view, SPA);
     phone.at(19_521).title(view, SPA, "SPA detail");
 
+    assert_eq!(phone.tab_ids(), [phone.id(FIXTURE)]);
     assert_eq!(
         phone.rows(),
         rows(
@@ -766,6 +781,7 @@ fn a_pushstate_route_after_a_tap_is_a_child() {
     phone.at(19_521).history_push(view, SPA);
     phone.at(19_521).title(view, SPA, "SPA detail");
 
+    assert_eq!(phone.tab_ids(), [phone.id(SPA)]);
     assert_eq!(
         phone.rows(),
         rows(
@@ -2675,6 +2691,7 @@ mod memory;
 mod phase2;
 mod round2;
 mod sync;
+mod tabs;
 
 #[test]
 fn start_page_keeps_new_paths_in_the_tree_and_obeys_the_selected_pin() {

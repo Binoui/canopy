@@ -198,10 +198,9 @@ impl Views {
         if trimmed.is_empty() {
             return self.empty_omnibox(query, &bookmarks, bookmark_count, now_ms);
         }
-        let effective_scope = if self.shown_page().is_some() {
-            query.scope
-        } else {
-            AddressScope::NewTree
+        let effective_scope = match query.scope {
+            AddressScope::ThisTree if self.shown_page().is_none() => AddressScope::NewTree,
+            scope => scope,
         };
         let all = self.all_forest()?;
         let visits = self.browser.matching_visits(trimmed, GROUP_LIMIT)?;
@@ -691,7 +690,7 @@ impl Views {
     fn open_path(&mut self, first: Url, second: Url, update: &mut Update) -> Result<(), Error> {
         let first = web_url(first.as_str()).map_err(|error| Error::Input(error.to_string()))?;
         let second = web_url(second.as_str()).map_err(|error| Error::Input(error.to_string()))?;
-        let key = self.load(None, update, |browser, navigation| {
+        let key = self.load(None, super::Arrival::Add, update, |browser, navigation| {
             browser.navigate(navigation, first, NavigationTarget::Root)
         })?;
         let view = self.views.get_mut(&key).expect("loaded");

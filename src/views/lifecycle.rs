@@ -13,6 +13,7 @@ use crate::{
 use super::{
     badge,
     sync::{device_map, device_name},
+    tabs::RemovedTabs,
     tree_badge, ChromeEffect, EngineEffect, Error, PageBadge, TreeBadge, Update, ViewKey, Views,
 };
 
@@ -95,6 +96,11 @@ pub(super) enum TreePrior {
 }
 
 pub(super) enum Pending {
+    ClosedTab {
+        at: PageInTree,
+        index: usize,
+        landed: Option<VisitId>,
+    },
     Later {
         page: VisitId,
     },
@@ -104,17 +110,20 @@ pub(super) enum Pending {
     },
     PutAway {
         batch: BranchBatch,
+        tabs: RemovedTabs,
         return_to: Option<ReturnTo>,
     },
     Deleted {
         id: DeleteId,
         record: Deleted,
+        tabs: RemovedTabs,
         return_to: Option<ReturnTo>,
     },
     RemovedBookmarks(RemovedBookmarks),
 }
 
 enum UndoOutcome {
+    ReopenedTab(Option<VisitId>),
     Reconcile(Option<ReturnTo>),
     BookmarksRestored(bool),
 }
@@ -320,7 +329,11 @@ impl Views {
                 return Ok(());
             }
         }
-        let target = self.pick_tree_page(&open, summary, page);
+        let target = self.pick_tree_page(
+            &open,
+            summary,
+            page.or_else(|| (to == Move::Continue).then_some(summary.last_visit)),
+        );
         self.open(target, update)?;
         update.chrome.push(ChromeEffect::Reading(target));
         Ok(())
@@ -346,7 +359,7 @@ impl Views {
         let summary = open
             .tree(tree)
             .ok_or_else(|| Error::Gone("This tree is not open any more.".into()))?;
-        let target = self.tree_target(&open, summary);
+        let target = summary.last_visit;
         self.open(target, update)?;
         update.chrome.push(ChromeEffect::Reading(target));
         Ok(())
@@ -402,6 +415,54 @@ impl Views {
         Ok(())
     }
 
+    pub(super) fn close_tab(&mut self, page: VisitId, update: &mut Update) -> Result<(), Error> {
+        let forest = self.forest()?;
+        let Some((at, index)) = self.tabs.position(&forest, page) else {
+            return Ok(());
+        };
+        let rows = self.tabs.rows(at.tree);
+        if rows.len() == 1 {
+            return self.tree_act(at.tree, TreeAct::Settle, update);
+        }
+        let neighbor = rows
+            .get(index + 1)
+            .copied()
+            .unwrap_or_else(|| rows[index - 1]);
+        let mut landed = None;
+        self.views.retain(|&key, view| {
+            let restore = view.pending_restore();
+            if view.page() != Some(page) && restore != Some(page) {
+                return true;
+            }
+            if self.shown == Some(key) {
+                self.shown = None;
+                landed = Some(
+                    restore
+                        .into_iter()
+                        .chain(view.page())
+                        .find(|&id| id != page && rows.contains(&id))
+                        .unwrap_or(neighbor),
+                );
+            }
+            update.engine.push(EngineEffect::Retire(key));
+            false
+        });
+        self.offer
+            .take_if(|offer| !self.views.contains_key(&offer.from.view));
+        self.tabs.remove(at, index, forest.is_waiting(page));
+        self.touch();
+        if let Some(target) = landed {
+            self.open(target, update)?;
+        }
+        let label = super::badge(forest.visit(page).expect("an open tab")).name;
+        self.leave_undo(
+            Pending::ClosedTab { at, index, landed },
+            format!("Closed ‘{label}’"),
+            update,
+        );
+        Ok(())
+    }
+
     pub(super) fn close_branch(
         &mut self,
         expected: VisitId,
@@ -436,8 +497,10 @@ impl Views {
         } else {
             format!("Closed branch · {} pages", put.pages)
         };
+        let tabs = self.tabs.take_matching(|page| put.affected.contains(&page));
         self.leave_undo(
             Pending::PutAway {
+                tabs,
                 batch: put.batch,
                 return_to: Some(ReturnTo {
                     page: here,
@@ -498,8 +561,10 @@ impl Views {
                     });
                 let mut message = format!("Put away ‘{label}’");
                 append_dot_notice(&mut message, put.dotted);
+                let tabs = self.tabs.take_matching(|page| put.affected.contains(&page));
                 self.leave_undo(
                     Pending::PutAway {
+                        tabs,
                         batch: put.batch,
                         return_to,
                     },
@@ -527,8 +592,10 @@ impl Views {
                     }
                 };
                 emit_forget_pages(&record, update);
+                let tabs = self.tabs.take_matching(|page| record.holds(page));
                 self.leave_undo(
                     Pending::Deleted {
+                        tabs,
                         id,
                         record,
                         return_to,
@@ -598,8 +665,10 @@ impl Views {
                     });
                 let mut message = format!("Put away {}", plural(put.pages, "page"));
                 append_dot_notice(&mut message, put.dotted);
+                let tabs = self.tabs.take_matching(|page| put.affected.contains(&page));
                 self.leave_undo(
                     Pending::PutAway {
+                        tabs,
                         batch: put.batch,
                         return_to,
                     },
@@ -608,37 +677,28 @@ impl Views {
                 );
                 self.reconcile(put.landing, update)?;
             }
-            TreeAct::Shelve => {
-                let shown_in_tree = place
-                    .is_tab()
-                    .then(|| {
-                        self.shown_anchor()
-                            .filter(|&p| open.tree_of(p) == Some(tree))
-                    })
-                    .flatten();
-                let landing = self.browser.place_tree(tree, Move::Shelf(Slot::First))?;
-                if let Some(prior) = prior_for(place, shown_in_tree, landing) {
-                    self.leave_undo(
-                        Pending::Placed { tree, prior },
+            TreeAct::Shelve | TreeAct::Settle => {
+                let shown_in_tree = self
+                    .shown_anchor()
+                    .filter(|&p| open.tree_of(p) == Some(tree));
+                let (to, message) = if act == TreeAct::Shelve {
+                    (
+                        Move::Shelf(Slot::First),
                         format!("Saved ‘{title}’ for later"),
-                        update,
-                    );
-                }
-                self.reconcile(landing, update)?;
-            }
-            TreeAct::Settle => {
-                let shown_in_tree = place
-                    .is_tab()
-                    .then(|| {
-                        self.shown_anchor()
-                            .filter(|&p| open.tree_of(p) == Some(tree))
-                    })
-                    .flatten();
-                let landing = self.browser.place_tree(tree, Move::History)?;
-                let message = if waiting > 0 {
-                    format!("Put away ‘{title}’ · {waiting} waiting kept")
+                    )
+                } else if waiting > 0 {
+                    (
+                        Move::History,
+                        format!("Put away ‘{title}’ · {waiting} waiting kept"),
+                    )
                 } else {
-                    format!("Put away ‘{title}’")
+                    (Move::History, format!("Put away ‘{title}’"))
+                };
+                let landing = match self.browser.place_tree(tree, to)? {
+                    Landing::Restore(page) => {
+                        Landing::Restore(self.tabs.target(&open, page).unwrap_or(page))
+                    }
+                    other => other,
                 };
                 if let Some(prior) = prior_for(place, shown_in_tree, landing) {
                     self.leave_undo(Pending::Placed { tree, prior }, message, update);
@@ -668,8 +728,10 @@ impl Views {
                     landed: landing,
                 });
                 emit_forget_pages(&record, update);
+                let tabs = self.tabs.take_matching(|page| record.holds(page));
                 self.leave_undo(
                     Pending::Deleted {
+                        tabs,
                         id,
                         record,
                         return_to,
@@ -693,6 +755,12 @@ impl Views {
         let outcome = self.apply_pending_undo()?;
         self.undoable = None;
         match outcome {
+            UndoOutcome::ReopenedTab(page) => {
+                if let Some(page) = page {
+                    self.open(page, update)?;
+                    update.chrome.push(ChromeEffect::Reading(page));
+                }
+            }
             UndoOutcome::BookmarksRestored(restored) => {
                 if restored {
                     self.touch();
@@ -716,6 +784,17 @@ impl Views {
             return Ok(UndoOutcome::Reconcile(None));
         };
         Ok(match pending {
+            Pending::ClosedTab { at, index, landed } => {
+                let (at, index, landed) = (*at, *index, *landed);
+                let forest = self.forest()?;
+                let restored = self.tabs.reopen(&forest, at, index);
+                if restored {
+                    self.touch();
+                }
+                let focus =
+                    restored && landed.is_some_and(|id| self.still_at(Landing::Restore(id)));
+                UndoOutcome::ReopenedTab(focus.then_some(at.page))
+            }
             Pending::Later { page } => {
                 if self.browser.contains_visit(*page)?
                     && self.browser.visit(*page)?.state == VisitState::Queued
@@ -738,20 +817,27 @@ impl Views {
                     None
                 }
             }),
-            Pending::PutAway { batch, return_to } => {
+            Pending::PutAway {
+                batch,
+                tabs,
+                return_to,
+            } => {
                 let restored = self.browser.undo_put_away(batch)?;
                 UndoOutcome::Reconcile(if restored.is_empty() {
                     None
                 } else {
+                    self.tabs.restore(tabs, None);
                     *return_to
                 })
             }
             Pending::Deleted {
+                tabs,
                 id,
                 record,
                 return_to,
             } => {
                 let copies = self.browser.undo_delete(*id, record)?;
+                self.tabs.restore(tabs, Some(&copies));
                 UndoOutcome::Reconcile(return_to.and_then(|rt| {
                     copies.get(&rt.page).copied().map(|page| ReturnTo {
                         page,
@@ -818,7 +904,7 @@ impl Views {
                 self.shown = None;
             }
             Landing::Unchanged if shown_gone => {
-                if let Some(current) = open.current().filter(|&p| open.is_drawn(p)) {
+                if let Some(current) = open.current().and_then(|p| self.tabs.target(&open, p)) {
                     self.open(current, update)?;
                 } else {
                     self.shown = None;
@@ -864,8 +950,11 @@ impl Views {
                 .shown
                 .and_then(|key| self.views.get(&key))
                 .is_some_and(|view| {
-                    view.page() == Some(expected)
-                        || view.navigation.pending_anchor() == Some(expected)
+                    if view.navigation.pending_ticket().is_some() {
+                        view.pending_restore() == Some(expected)
+                    } else {
+                        view.page() == Some(expected)
+                    }
                 }),
             Landing::Unchanged => false,
         }

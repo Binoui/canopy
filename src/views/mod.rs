@@ -36,6 +36,7 @@ mod maps;
 mod memory;
 mod outline;
 mod sync;
+mod tabs;
 mod view;
 
 use std::{
@@ -59,6 +60,7 @@ use crate::{
     forest::{self, waiting::Waiting, ForestProjection, TreeSummary},
     naming,
 };
+use tabs::{Arrival, Tabs};
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
 pub use crate::address::{CustomSearchTemplate, SearchPreset};
@@ -85,6 +87,7 @@ pub use outline::OutlinePage;
 #[cfg(feature = "sync")]
 pub use sync::SyncPump;
 pub use sync::{DeviceId, DeviceKind, ElsewhereGroup, ElsewhereTree};
+pub use tabs::{TabGroup, TabRow};
 
 const LIVE_LIMIT: usize = 2;
 
@@ -229,6 +232,8 @@ pub enum Input {
         expected: VisitId,
     },
     OpenPage(VisitId),
+    SelectTab(VisitId),
+    CloseTab(VisitId),
     /// Opens an open tab or reopens a tree from Shelf, History or Elsewhere; prefers `page` when drawn in it.
     OpenTree {
         tree: TreeId,
@@ -525,6 +530,7 @@ pub struct Frame {
     /// Moves whenever the forest changed. The host re-reads its maps when it moves.
     pub revision: u64,
     pub open_trees: usize,
+    pub open_tabs: usize,
     pub theme: ThemeMode,
     pub blocking: BlockingState,
     pub capture_enabled: bool,
@@ -725,6 +731,7 @@ struct PageFacts {
 /// The one owner of the forest and of every web view's navigation state.
 pub struct Views {
     browser: Browser,
+    tabs: Tabs,
     views: BTreeMap<ViewKey, View>,
     shown: Option<ViewKey>,
     live_limit: usize,
@@ -763,6 +770,7 @@ impl Views {
         let capture_enabled = browser.capture_enabled().unwrap_or(true);
         Self {
             browser,
+            tabs: Tabs::default(),
             views: BTreeMap::new(),
             shown: None,
             live_limit: LIVE_LIMIT,
@@ -915,6 +923,14 @@ impl Views {
                 self.open(page, &mut update)?;
                 update.chrome.push(ChromeEffect::Reading(page));
             }
+            Input::SelectTab(page) => {
+                let forest = self.forest()?;
+                if self.tabs.position(&forest, page).is_some() {
+                    self.open(page, &mut update)?;
+                    update.chrome.push(ChromeEffect::Reading(page));
+                }
+            }
+            Input::CloseTab(page) => self.close_tab(page, &mut update)?,
             Input::OpenTree { tree, page } => self.open_tree(tree, page, &mut update)?,
             Input::ContinueTree(tree) => self.continue_tree(tree, &mut update)?,
             Input::PageAct { page, act } => self.page_act(page, act, &mut update)?,
@@ -968,7 +984,12 @@ impl Views {
         if local_mutation && (self.revision != revision_before || should_poke_without_revision) {
             self.poke_sync();
         }
+        self.publish(update)
+    }
+
+    fn publish(&mut self, mut update: Update) -> Result<Update, Error> {
         let frame = self.frame_now()?;
+        self.tabs.save(&mut update);
         if self.frame.as_ref() != Some(&frame) {
             self.frame = Some(frame.clone());
             update.frame = Some(frame);
@@ -996,7 +1017,8 @@ impl Views {
         self.suggested = None;
         self.page_facts = None;
         self.frame = None;
-        if let Some(page) = page {
+        let forest = self.forest()?;
+        if let Some(page) = page.and_then(|id| self.tabs.target(&forest, id)) {
             self.open(page, update)?;
         }
         Ok(())
@@ -1026,9 +1048,10 @@ impl Views {
             (AddressScope::Branch { tree, parent }, shown) => {
                 let forest = self.forest()?;
                 let here = shown.map(|(_, id)| id);
-                if here.and_then(|id| forest.tree_of(id)) != Some(tree)
+                if !forest.tree(tree).is_some_and(|tree| tree.place.is_tab())
                     || parent.is_some_and(|id| {
-                        forest.tree_of(id) != Some(tree)
+                        here.and_then(|id| forest.tree_of(id)) != Some(tree)
+                            || forest.tree_of(id) != Some(tree)
                             || !forest.is_drawn(id)
                             || (Some(id) != here
                                 && forest.standing(id) != Some(crate::browser::Standing::Pinned))
@@ -1040,15 +1063,20 @@ impl Views {
                 }
                 let target =
                     parent.map_or(NavigationTarget::Branch(tree), NavigationTarget::ChildOf);
-                let key = self.load(None, update, |browser, navigation| {
+                let key = self.load(None, Arrival::Add, update, |browser, navigation| {
                     browser.navigate(navigation, url, target)
                 })?;
                 self.show(key, update);
             }
             (AddressScope::ThisTree, Some((view, page))) => {
-                self.load(Some(view), update, |browser, navigation| {
-                    browser.navigate(navigation, url, NavigationTarget::ChildOf(page))
-                })?;
+                self.load(
+                    Some(view),
+                    Arrival::Replace(page),
+                    update,
+                    |browser, navigation| {
+                        browser.navigate(navigation, url, NavigationTarget::ChildOf(page))
+                    },
+                )?;
             }
             _ => self.new_tree(url, update)?,
         }
@@ -1064,7 +1092,7 @@ impl Views {
     }
 
     fn new_tree(&mut self, url: Url, update: &mut Update) -> Result<(), Error> {
-        let key = self.load(None, update, |browser, navigation| {
+        let key = self.load(None, Arrival::Add, update, |browser, navigation| {
             browser.navigate(navigation, url, NavigationTarget::Root)
         })?;
         self.show(key, update);
@@ -1133,19 +1161,22 @@ impl Views {
         self.views
             .values()
             .filter_map(|view| Some((view.shown_at, view.page()?)))
-            .filter(|&(_, page)| forest.tree_of(page) == Some(tree.id))
+            .filter(|&(_, page)| self.tabs.rows(tree.id).contains(&page))
             .max_by_key(|&(shown_at, _)| shown_at)
-            .map_or(tree.last_visit, |(_, page)| page)
+            .map(|(_, page)| page)
+            .or_else(|| self.tabs.target(forest, tree.last_visit))
+            .unwrap_or(tree.last_visit)
     }
 
     fn open(&mut self, page: VisitId, update: &mut Update) -> Result<(), Error> {
-        self.open_with_step(page, BrowserStep::Switch, update)
+        self.open_with_step(page, BrowserStep::Switch, Arrival::Add, update)
     }
 
     fn open_with_step(
         &mut self,
         page: VisitId,
         step: BrowserStep,
+        arrival: Arrival,
         update: &mut Update,
     ) -> Result<(), Error> {
         let forest = self.forest()?;
@@ -1167,6 +1198,7 @@ impl Views {
                 .expect("a warm view has a page");
             self.browser
                 .select_document(&view.navigation, &document, step)?;
+            self.tabs.arrive(&forest, page, arrival);
             self.touch();
             self.show(key, update);
             return Ok(());
@@ -1179,7 +1211,7 @@ impl Views {
             .max_by_key(|(_, view)| view.shown_at)
             .map(|(&key, _)| key);
         let scroll = self.browser.scroll(page)?;
-        let key = self.load(target, update, |browser, navigation| {
+        let key = self.load(target, arrival, update, |browser, navigation| {
             browser.restore_with_step(navigation, page, step)
         })?;
         self.views.get_mut(&key).expect("loaded").scroll_after_load = scroll.map(|y| (page, y));
@@ -1201,7 +1233,7 @@ impl Views {
             .max_by_key(|(_, view)| view.shown_at)
             .map(|(&key, _)| key);
         let scroll = self.browser.scroll(page)?;
-        let key = self.load(target, update, |browser, navigation| {
+        let key = self.load(target, Arrival::Add, update, |browser, navigation| {
             browser.restore(navigation, page)
         })?;
         self.views.get_mut(&key).expect("loaded").scroll_after_load = scroll.map(|y| (page, y));
@@ -1287,15 +1319,20 @@ impl Views {
                 );
             }
             BackTarget::Parent(parent) => {
-                self.load(Some(key), update, |browser, navigation| {
-                    browser.restore_with_step(
-                        navigation,
-                        parent,
-                        BrowserStep::Back {
-                            left: Sound::Silent,
-                        },
-                    )
-                })?;
+                self.load(
+                    Some(key),
+                    Arrival::Replace(page),
+                    update,
+                    |browser, navigation| {
+                        browser.restore_with_step(
+                            navigation,
+                            parent,
+                            BrowserStep::Back {
+                                left: Sound::Silent,
+                            },
+                        )
+                    },
+                )?;
                 let attempt = self.views.get_mut(&key).and_then(View::newest_issued);
                 attempt.expect("Back just issued a load").forget_earlier = true;
             }
@@ -1425,14 +1462,19 @@ impl Views {
                 };
                 match plan {
                     LinkPlan::Navigate(url) => {
-                        self.finish_load(from.view, url, update)?;
+                        self.finish_load(from.view, url, Arrival::Replace(from.page), update)?;
                         self.show(from.view, update);
                     }
                     LinkPlan::Beside(child) => {
+                        let forest = self.forest()?;
+                        if let Some(tree) = forest.tree_of(from.page) {
+                            self.tabs.defer_waiting_tab(tree, child);
+                        }
                         self.touch();
-                        let key = self.load(None, update, |browser, navigation| {
-                            browser.restore(navigation, child)
-                        })?;
+                        let key =
+                            self.load(None, Arrival::Add, update, |browser, navigation| {
+                                browser.restore(navigation, child)
+                            })?;
                         self.show(key, update);
                     }
                 }
@@ -1451,10 +1493,15 @@ impl Views {
         if !self.active_document(from) || web_url(url.as_str()).is_err() {
             return Ok(());
         }
-        self.load(Some(from.view), update, |_, navigation| {
-            navigation.native_request(url.clone());
-            Ok(url)
-        })?;
+        self.load(
+            Some(from.view),
+            Arrival::Replace(from.page),
+            update,
+            |_, navigation| {
+                navigation.native_request(url.clone());
+                Ok(url)
+            },
+        )?;
         self.show(from.view, update);
         Ok(())
     }
@@ -1468,10 +1515,12 @@ impl Views {
             return Ok(());
         }
         self.shown = None;
-        let page = match view.page() {
-            Some(page) => Some(page),
-            None => self.forest()?.current(),
-        };
+        let forest = self.forest()?;
+        let page = view
+            .page()
+            .or_else(|| view.pending_restore())
+            .or(forest.current())
+            .and_then(|id| self.tabs.target(&forest, id));
         match page.map(|page| self.open(page, update)) {
             Some(Err(Error::Gone(_))) | None => Ok(()),
             Some(result) => result,
@@ -1534,7 +1583,11 @@ impl Views {
             self.views.remove(&key);
             self.shown = None;
             update.engine.push(EngineEffect::Retire(key));
-            if let Some(page) = self.forest()?.current() {
+            let forest = self.forest()?;
+            if let Some(page) = forest
+                .current()
+                .and_then(|id| self.tabs.target(&forest, id))
+            {
                 match self.open(page, update) {
                     Ok(()) | Err(Error::Gone(_)) => {}
                     Err(error) => return Err(error),
@@ -1578,7 +1631,7 @@ impl Views {
                 update,
             );
         } else {
-            self.open_with_step(to, BrowserStep::Advance, update)?;
+            self.open_with_step(to, BrowserStep::Advance, Arrival::Replace(page), update)?;
         }
         Ok(())
     }
@@ -1891,7 +1944,10 @@ impl Views {
                 Kind::Traverse {
                     ticket: Some(ticket),
                     ..
-                } => {
+                }
+                | Kind::Load(ticket)
+                    if view.pending_restore().is_some() =>
+                {
                     return self
                         .commit(
                             key,
@@ -1905,7 +1961,7 @@ impl Views {
                         .map(drop);
                 }
                 Kind::Load(ticket) => view.navigation.failed(ticket),
-                Kind::Traverse { ticket: None, .. } | Kind::Page => {}
+                Kind::Traverse { .. } | Kind::Page => {}
             }
         }
         if !view.issued_pending() {
@@ -2059,6 +2115,10 @@ impl Views {
             Visibility::Hidden
         };
         let view = self.views.get_mut(&key).expect("a live view");
+        let arrival = match view.tab_arrival {
+            Some((bound, arrival)) if bound == ticket => arrival,
+            _ => view.page().map_or(Arrival::Add, Arrival::Replace),
+        };
         view.navigation.started(ticket);
         if !self
             .browser
@@ -2067,6 +2127,7 @@ impl Views {
             return Ok(false);
         }
         view.failure = None;
+        view.tab_arrival = None;
         let page = view.page().expect("a commit publishes its page");
         view.slots.bind(page);
         if forget_earlier {
@@ -2087,11 +2148,18 @@ impl Views {
         } else {
             self.touch();
         }
+        let forest = self.forest()?;
+        self.tabs.arrive(&forest, page, arrival);
         if let Some(cont) = continuation {
             if cont.ticket == ticket && self.shown == Some(key) {
-                self.load(Some(key), update, |browser, navigation| {
-                    browser.navigate(navigation, cont.second, NavigationTarget::ChildOf(page))
-                })?;
+                self.load(
+                    Some(key),
+                    Arrival::Replace(page),
+                    update,
+                    |browser, navigation| {
+                        browser.navigate(navigation, cont.second, NavigationTarget::ChildOf(page))
+                    },
+                )?;
             }
         }
         Ok(true)
@@ -2100,6 +2168,7 @@ impl Views {
     fn load(
         &mut self,
         target: Option<ViewKey>,
+        arrival: Arrival,
         update: &mut Update,
         request: impl FnOnce(&mut Browser, &mut Navigation) -> anyhow::Result<Url>,
     ) -> Result<ViewKey, Error> {
@@ -2118,11 +2187,17 @@ impl Views {
                 (key, url)
             }
         };
-        self.finish_load(key, url, update)?;
+        self.finish_load(key, url, arrival, update)?;
         Ok(key)
     }
 
-    fn finish_load(&mut self, key: ViewKey, url: Url, update: &mut Update) -> Result<(), Error> {
+    fn finish_load(
+        &mut self,
+        key: ViewKey,
+        url: Url,
+        arrival: Arrival,
+        update: &mut Update,
+    ) -> Result<(), Error> {
         let forest = self.forest()?;
         let wish = view_tree(&self.views[&key], &forest)
             .is_some_and(|tree| self.desktop_trees.contains(&tree));
@@ -2138,6 +2213,7 @@ impl Views {
             .navigation
             .pending_ticket()
             .expect("a load was requested");
+        view.tab_arrival = Some((ticket, arrival));
         self.issue(key, Kind::Load(ticket), Operation::LoadUrl(url), update);
         Ok(())
     }
@@ -2241,6 +2317,7 @@ impl Views {
             }
         }
         let forest = Arc::new(self.browser.forest(ForestScope::Open)?);
+        self.tabs.reconcile(&forest);
         self.forest = Some((self.revision, forest.clone()));
         Ok(forest)
     }
@@ -2260,10 +2337,16 @@ impl Views {
         let blocking = self.blocking_state();
         let forest = self.forest()?;
         let open_trees = forest.tabs().len();
+        let open_tabs = forest
+            .tabs()
+            .iter()
+            .map(|t| self.tabs.rows(t.id).len())
+            .sum();
         let Some(key) = self.shown else {
             return Ok(Frame {
                 revision: self.revision,
                 open_trees,
+                open_tabs,
                 theme: self.theme,
                 blocking,
                 capture_enabled: self.capture_enabled,
@@ -2336,6 +2419,7 @@ impl Views {
         Ok(Frame {
             revision: self.revision,
             open_trees,
+            open_tabs,
             theme: self.theme,
             blocking,
             capture_enabled: self.capture_enabled,

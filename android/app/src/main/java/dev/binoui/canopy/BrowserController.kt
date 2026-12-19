@@ -50,6 +50,7 @@ import uniffi.canopy_android.SyncRequest
 import uniffi.canopy_android.SyncState
 import uniffi.canopy_android.SyncStatus
 import uniffi.canopy_android.SyncWaker
+import uniffi.canopy_android.TabGroup
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.TreeAct
@@ -106,6 +107,7 @@ internal class OmniboxTracker {
 internal sealed interface Panel {
     data object Start : Panel
     data class Bookmarks(val query: String) : Panel
+    data class OpenTabs(val query: String) : Panel
     data class Navigator(val tree: TreeId?, val query: String = "") : Panel
     data object Trees : Panel
     data class Library(val query: LibraryQuery) : Panel
@@ -115,6 +117,7 @@ internal sealed interface Panel {
 }
 
 internal sealed interface PanelData {
+    data class OpenTabs(val query: String, val groups: List<TabGroup>) : PanelData
     data class Navigator(val request: Panel.Navigator, val trees: List<TreeCard>, val pages: List<OutlinePage>) : PanelData
     data class Start(val data: StartScreenData) : PanelData
     data class Bookmarks(val list: BookmarksList) : PanelData
@@ -293,6 +296,7 @@ internal class BrowserController(application: Application) {
                                     }
                                     else -> withContext(worker) {
                                         when (request) {
+                                            is Panel.OpenTabs -> PanelData.OpenTabs(request.query, store.openTabs(request.query))
                                             is Panel.Navigator -> PanelData.Navigator(
                                                 request, store.trees(), store.outline(request.tree, request.query),
                                             )

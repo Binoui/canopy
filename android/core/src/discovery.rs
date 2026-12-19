@@ -769,6 +769,70 @@ mod tests {
     }
 
     #[test]
+    fn new_tab_targets_another_session_and_its_close_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let browser = open();
+        browser.send(BrowserInput::Resume).unwrap();
+        let navigate = |address: &str, scope, title: &str| {
+            let pick = browser
+                .omnibox(OmniboxQuery {
+                    text: address.into(),
+                    scope,
+                })
+                .unwrap()
+                .default_pick
+                .unwrap();
+            let update = browser.send(BrowserInput::Pick { pick }).unwrap();
+            let (view, issue, url) = first_issue(&update.engine);
+            commit_load(&browser, view, issue, &url, title).0
+        };
+        let first = navigate("garden.example.org", AddressScope::NewTree, "Garden");
+        let tree = first.tree.unwrap().id;
+        navigate("travel.example.org", AddressScope::NewTree, "Travel");
+        let third = navigate(
+            "garden.example.org/tools",
+            AddressScope::Branch {
+                tree: tree.clone(),
+                parent: None,
+            },
+            "Tools",
+        );
+        assert_eq!(third.tree.unwrap().id, tree);
+        let groups = browser.open_tabs(String::new()).unwrap();
+        assert_eq!(groups.len(), 2);
+        let garden = groups.iter().find(|group| group.tree.id == tree).unwrap();
+        assert_eq!(garden.rows.len(), 2);
+        let tools = browser.open_tabs("TOOLS".into()).unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].rows.len(), 1);
+        assert_eq!(tools[0].rows[0].page.id, third.page.unwrap().id);
+
+        let page = first.page.unwrap().id;
+        let closed = browser
+            .send(BrowserInput::CloseTab { page: page.clone() })
+            .unwrap();
+        let frame = closed.frame.unwrap();
+        assert_eq!((frame.open_trees, frame.open_tabs), (2, 2));
+        drop(browser);
+
+        let browser = open();
+        let resume = browser.send(BrowserInput::Resume).unwrap();
+        assert_eq!(resume.frame.unwrap().open_tabs, 2);
+        let groups = browser.open_tabs(String::new()).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().all(|group| group.rows.len() == 1));
+        assert!(groups.iter().all(|group| group.rows[0].page.id != page));
+        assert!(browser
+            .outline(Some(tree), String::new())
+            .unwrap()
+            .iter()
+            .any(|row| row.page.id == page));
+        let stale = browser.send(BrowserInput::SelectTab { page }).unwrap();
+        assert!(stale.engine.is_empty());
+    }
+
+    #[test]
     fn omnibox_start_and_bookmarks_end_to_end() {
         let dir = tempfile::tempdir().unwrap();
         let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
