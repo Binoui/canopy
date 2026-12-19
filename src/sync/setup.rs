@@ -37,15 +37,23 @@ impl SyncServer {
 #[derive(Debug)]
 pub struct SyncCode {
     server: SyncServer,
-    login: String,
+    id: [u8; 16],
     password: Secret,
     text: Secret,
 }
 
 impl SyncCode {
     pub fn generate(server: SyncServer) -> Result<Self> {
+        let mut id = [0; 16];
+        getrandom::fill(&mut id)
+            .map_err(|_| anyhow::anyhow!("Could not generate a sync identifier."))?;
+        Self::issue(server, id)
+    }
+
+    fn issue(server: SyncServer, id: [u8; 16]) -> Result<Self> {
         let mut bytes = Zeroizing::new([0u8; 40]);
-        getrandom::fill(&mut bytes[..36])
+        bytes[..16].copy_from_slice(&id);
+        getrandom::fill(&mut bytes[16..36])
             .map_err(|_| anyhow::anyhow!("Could not generate a sync code."))?;
         let check = server_checksum(&server, &bytes[..36]);
         bytes[36..].copy_from_slice(&check);
@@ -85,7 +93,7 @@ impl SyncCode {
         }
         Self {
             server,
-            login: format!("cs1-{}@sync.invalid", HEXLOWER.encode(&bytes[..16])),
+            id: bytes[..16].try_into().unwrap(),
             password: Secret::new(crockford_base32().encode(&bytes[16..36])),
             text: Secret::new(text),
         }
@@ -95,10 +103,59 @@ impl SyncCode {
         self.text.expose()
     }
 
+    fn login(&self) -> String {
+        format!("cs1-{}@sync.invalid", HEXLOWER.encode(&self.id))
+    }
+
+    pub fn server(&self) -> &SyncServer {
+        &self.server
+    }
+
+    pub fn replacement(&self) -> Result<Self> {
+        Self::issue(self.server.clone(), self.id)
+    }
+
+    pub fn rotate(&self, next: &Self, email: &str) -> Result<Request> {
+        ensure!(
+            self.login() == email && self.id == next.id && self.server == next.server,
+            "Use the sync codes for this profile."
+        );
+        ensure!(self.password != next.password, "Generate a new sync code.");
+        Ok(Request::ChangePassword {
+            current: self.password.clone(),
+            new: next.password.clone(),
+        })
+    }
+
+    pub fn pairing_text(&self) -> Secret {
+        Secret::new(format!(
+            "CANOPY-SYNC-1\n{}\n{}",
+            self.server.url(),
+            self.expose()
+        ))
+    }
+
+    /// Reading a QR only prepares a local draft. Confirm the destination before joining.
+    pub fn from_pairing(input: &str) -> Result<Self> {
+        let invalid = "Scan a Canopy Sync QR code.";
+        ensure!(input.len() <= 4096 && input.is_ascii(), invalid);
+        let mut fields = input.split('\n');
+        let (Some("CANOPY-SYNC-1"), Some(url), Some(code), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            anyhow::bail!(invalid);
+        };
+        let server = SyncServer::parse(url).map_err(|_| anyhow::anyhow!(invalid))?;
+        ensure!(server.url().as_str() == url, invalid);
+        let parsed = Self::parse(server, code)?;
+        ensure!(parsed.expose() == code, invalid);
+        Ok(parsed)
+    }
+
     pub fn create(&self, invite: Option<String>) -> Request {
         Request::SignUp {
             server: self.server.0.clone(),
-            email: self.login.clone(),
+            email: self.login(),
             password: self.password.clone(),
             invite: invite
                 .map(|v| v.trim().to_owned())
@@ -109,13 +166,13 @@ impl SyncCode {
     pub fn join(&self) -> Request {
         Request::SignIn {
             server: self.server.0.clone(),
-            email: self.login.clone(),
+            email: self.login(),
             password: self.password.clone(),
         }
     }
 
     pub fn unlock(&self, email: &str) -> Result<Request> {
-        ensure!(self.login == email, "Use the sync code for this profile.");
+        ensure!(self.login() == email, "Use the sync code for this profile.");
         Ok(Request::Unlock {
             password: self.password.clone(),
         })

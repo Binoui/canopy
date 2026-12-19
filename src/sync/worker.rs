@@ -1247,6 +1247,10 @@ impl Pusher {
         }
         let session = match signed_in {
             Ok(s) => s,
+            Err(ClientError::BadCredentials(_)) if super::SyncCode::is_login(&email) => {
+                self.emit_failed("Check that you have the latest sync code for this server.");
+                return;
+            }
             Err(err) => {
                 self.emit_status(
                     State::Failed {
@@ -1403,7 +1407,11 @@ impl Pusher {
             Err(ClientError::Unauthorized(lost)) => self.lose_session(lost),
             Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),
             Err(ClientError::BadCredentials(_)) => {
-                self.emit_failed("Current password is incorrect.");
+                self.emit_failed(if super::SyncCode::is_login(&email) {
+                    "The current sync code is incorrect. The replacement was not applied."
+                } else {
+                    "Current password is incorrect."
+                });
             }
             Err(err) if err.reply_lost() && landed(&client, &email, &new_salt) == Some(true) => {
                 self.sticky = Some(Notice::PasswordChanged);

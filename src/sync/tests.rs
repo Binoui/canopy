@@ -3776,3 +3776,97 @@ fn sync_code_v1_saved_copy_still_opens_the_same_login() {
     assert!(password.expose() == "208H44RM2MB1E60S38DHR78Y3WG228H3");
     assert_eq!(code.expose(), saved);
 }
+
+#[test]
+fn sync_code_pairing_accepts_only_a_complete_matching_group() {
+    use super::{SyncCode, SyncServer};
+    let server = SyncServer::parse("https://sync.example.test:8443/base/").unwrap();
+    let code = SyncCode::generate(server.clone()).unwrap();
+    let payload = code.pairing_text();
+    let text = payload.expose();
+    let read = SyncCode::from_pairing(text).unwrap();
+    assert!(read.expose() == code.expose());
+    assert_eq!(read.server(), &server);
+    assert!(!format!("{payload:?}").contains(code.expose()));
+    let Request::SignIn { email, .. } = read.join() else {
+        panic!()
+    };
+    let other = SyncCode::generate(server).unwrap();
+    assert!(code.rotate(&other, &email).is_err());
+    assert!(code.rotate(&read, &email).is_err());
+    assert!(code
+        .rotate(&code.replacement().unwrap(), "another@example.test")
+        .is_err());
+    for bad in [
+        code.expose().to_owned(),
+        text.replace("SYNC-1", "SYNC-2"),
+        text.replace("https://", "http://"),
+        text.replace("sync.example", "other.example"),
+        text.replace("/base", "/base/"),
+        text.replace("https://", "https://user@"),
+        format!("{text}\nextra"),
+        format!("{text}{}", "x".repeat(4096)),
+    ] {
+        let err = SyncCode::from_pairing(&bad).unwrap_err();
+        assert!(!format!("{err:?}").contains(code.expose()));
+    }
+}
+
+#[test]
+fn sync_code_rotation_locks_siblings_and_preserves_group_data() {
+    use super::{PasswordReason, SyncCode, SyncServer};
+    let server = TestServer::start(SignupMode::Open);
+    let old = SyncCode::generate(SyncServer::parse(server.url.as_str()).unwrap()).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("a"), "Desktop");
+    let mut b = Profile::open(root.path().join("b"), "Phone");
+    let timeout = Duration::from_secs(20);
+    a.sync.request(old.create(None));
+    wait_until(&mut [&mut a], timeout, |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let owner = a.sync.status().account.unwrap();
+    let tree = a.commit_root("https://example.test/keep", "Keep this tree");
+    b.sync.request(
+        SyncCode::from_pairing(old.pairing_text().expose())
+            .unwrap()
+            .join(),
+    );
+    wait_until(&mut [&mut a, &mut b], timeout, |ps| {
+        ps[1].forest().tree(TreeId(tree)).is_some()
+    });
+    let phone = b.sync.status().account.unwrap();
+    let new = old.replacement().unwrap();
+    a.sync.request(old.rotate(&new, &owner.email).unwrap());
+    wait_until(&mut [&mut a, &mut b], timeout, |ps| {
+        ps[0].sync.status().notice == Some(Notice::PasswordChanged)
+            && ps[1].sync.status().state
+                == State::NeedsPassword {
+                    reason: PasswordReason::PasswordChanged,
+                }
+    });
+    assert_eq!(
+        a.sync.status().account.unwrap().this_device,
+        owner.this_device
+    );
+    let mut c = Profile::open(root.path().join("c"), "New device");
+    c.sync.request(old.join());
+    wait_until(&mut [&mut c], timeout, |ps| {
+        matches!(ps[0].sync.status().state, State::Failed { .. })
+    });
+    assert!(c.sync.status().account.is_none());
+    let after = a.commit_root("https://example.test/after", "After rotation");
+    let scanned = SyncCode::from_pairing(new.pairing_text().expose()).unwrap();
+    b.sync.request(scanned.unlock(&phone.email).unwrap());
+    c.sync.request(scanned.join());
+    wait_until(&mut [&mut a, &mut b, &mut c], timeout, |ps| {
+        ps[1].forest().tree(TreeId(after)).is_some()
+            && ps[2].forest().tree(TreeId(tree)).is_some()
+            && ps[2].forest().tree(TreeId(after)).is_some()
+    });
+    assert_eq!(
+        b.sync.status().account.unwrap().this_device,
+        phone.this_device
+    );
+    assert_eq!(server.store.list_accounts().unwrap().len(), 1);
+}
