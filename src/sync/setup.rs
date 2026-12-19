@@ -20,7 +20,6 @@ impl SyncServer {
             "Use a server URL without credentials, a query or a fragment."
         );
         let url = validate_server_url(&url).map_err(|error| anyhow::anyhow!("{error}"))?;
-        // The v1 client trims trailing slashes before appending each route.
         Ok(Self(Url::parse(url.as_str().trim_end_matches('/'))?))
     }
 
@@ -48,7 +47,7 @@ impl SyncCode {
         let mut bytes = Zeroizing::new([0u8; 40]);
         getrandom::fill(&mut bytes[..36])
             .map_err(|_| anyhow::anyhow!("Could not generate a sync code."))?;
-        let check = checksum(&server, &bytes[..36]);
+        let check = server_checksum(&server, &bytes[..36]);
         bytes[36..].copy_from_slice(&check);
         Ok(Self::from_bytes(server, &bytes))
     }
@@ -69,7 +68,10 @@ impl SyncCode {
         crockford_base32()
             .decode_mut(body.as_bytes(), &mut *bytes)
             .map_err(|_| anyhow::anyhow!(invalid))?;
-        ensure!(bytes[36..] == checksum(&server, &bytes[..36]), invalid);
+        ensure!(
+            bytes[36..] == server_checksum(&server, &bytes[..36]),
+            invalid
+        );
         Ok(Self::from_bytes(server, &bytes))
     }
 
@@ -128,9 +130,7 @@ impl SyncCode {
     }
 }
 
-// Detect mistyping the code or selecting the wrong service before sending a request.
-// The existing v1 password and account-key checks authenticate the user and data.
-fn checksum(server: &SyncServer, payload: &[u8]) -> [u8; 4] {
+fn server_checksum(server: &SyncServer, payload: &[u8]) -> [u8; 4] {
     let digest = Sha256::new()
         .chain_update(b"canopy-sync-code/v1\0")
         .chain_update(server.url().as_str())
