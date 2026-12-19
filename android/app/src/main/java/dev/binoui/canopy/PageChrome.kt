@@ -95,6 +95,11 @@ internal fun PageMenuSheet(
     dismiss: () -> Unit,
     onViewAct: (ViewAct) -> Unit,
     onSiteBlocking: (DocumentKey, Boolean) -> Unit,
+    onPin: (PageId) -> Unit,
+    onCloseTab: (PageId) -> Unit,
+    onNewSession: () -> Unit,
+    onHistory: () -> Unit,
+    onElsewhere: () -> Unit,
     onNewBranch: () -> Unit,
     onCloseBranch: () -> Unit,
     onTree: () -> Unit,
@@ -188,15 +193,22 @@ internal fun PageMenuSheet(
                 )
             }
 
+            showing.page?.let { page ->
+                PageMenuRow(if (showing.pinned) "Unpin page" else "Pin page", true) { onPin(page.id) }
+                PageMenuRow("Close tab", true) { onCloseTab(page.id) }
+            }
+            if (showing.tree != null) PageMenuRow("Session map", true, onMap)
+            PageMenuRow("New session", true, onNewSession)
+            PageMenuRow("Elsewhere", true, onElsewhere)
+            PageMenuRow("History", true, onHistory)
             showing.tree?.let { tree ->
                 PageMenuRow("Pages in ${tree.name}", true, onTree)
                 PageMenuRow("New branch", true, onNewBranch)
                 if (showing.canCloseBranch) PageMenuRow("Close branch", true, onCloseBranch)
                 if (showing.next != null) PageMenuRow("Waiting pages", true, onQueue)
-                PageMenuRow("Flow map", true, onMap)
-                PageMenuRow("Put away tree", true, onPutAway)
+                PageMenuRow("Put away session", true, onPutAway)
             }
-            PageMenuRow("Islands, shelf and history", true, onLibrary)
+            PageMenuRow("Islands and shelf", true, onLibrary)
             PageMenuRow("Bookmarks", true, onBookmarks)
             PageMenuRow(
                 title = "Find in page",
