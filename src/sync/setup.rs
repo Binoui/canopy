@@ -121,7 +121,7 @@ impl SyncCode {
             "Use the sync codes for this profile."
         );
         ensure!(self.password != next.password, "Generate a new sync code.");
-        Ok(Request::ChangePassword {
+        Ok(Request::RotateCode {
             current: self.password.clone(),
             new: next.password.clone(),
         })
@@ -171,8 +171,13 @@ impl SyncCode {
         }
     }
 
-    pub fn unlock(&self, email: &str) -> Result<Request> {
+    pub fn check_login(&self, email: &str) -> Result<()> {
         ensure!(self.login() == email, "Use the sync code for this profile.");
+        Ok(())
+    }
+
+    pub fn unlock(&self, email: &str) -> Result<Request> {
+        self.check_login(email)?;
         Ok(Request::Unlock {
             password: self.password.clone(),
         })

@@ -296,8 +296,9 @@ impl Client {
         &self,
         token: &str,
         req: &PasswordChange,
+        change: canopy_sync_wire::CredentialChange,
     ) -> Result<(), ClientError> {
-        self.send_json(JsonMethod::Post, "/v1/password", Some(token), req, &[204])?;
+        self.send_json(JsonMethod::Post, change.path(), Some(token), req, &[204])?;
         Ok(())
     }
 

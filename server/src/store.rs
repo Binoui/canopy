@@ -751,6 +751,7 @@ impl Store {
 
     pub fn change_password(
         &self,
+        change: canopy_sync_wire::CredentialChange,
         auth: &AuthContext,
         expected_cred_version: i64,
         new_kdf: &ValidatedKdf,
@@ -779,6 +780,16 @@ impl Store {
                     ERROR_CODE_INVALID_CREDENTIALS,
                     "credentials changed",
                 ));
+            }
+            if change == canopy_sync_wire::CredentialChange::SyncCode {
+                tx.execute(
+                    "UPDATE accounts SET recovery_auth_hash = NULL, recovery_wrapped_key = NULL WHERE id = ?1",
+                    params![auth.account_id],
+                ).map_err(db_err)?;
+                tx.execute(
+                    "DELETE FROM reset_tokens WHERE account_id = ?1 AND purpose = ?2",
+                    params![auth.account_id, ResetTokenPurpose::Recovery.as_str()],
+                ).map_err(db_err)?;
             }
             revoke_sessions_tx(
                 tx,

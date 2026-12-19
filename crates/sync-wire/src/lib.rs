@@ -2,6 +2,21 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CredentialChange {
+    Password,
+    SyncCode,
+}
+
+impl CredentialChange {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Password => "/v1/password",
+            Self::SyncCode => "/v1/sync-code",
+        }
+    }
+}
+
 pub const HEADER_EPOCH: &str = "X-Canopy-Epoch";
 pub const HEADER_DIGEST: &str = "X-Canopy-Digest";
 pub const HEADER_COVERS: &str = "X-Canopy-Covers";

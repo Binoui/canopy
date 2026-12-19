@@ -2629,6 +2629,14 @@ mod login_sync_tests {
 
     impl DropReplyProxy {
         fn drop_once(target: std::net::SocketAddr, request_prefix: &'static [u8]) -> Self {
+            Self::drop_responses(target, request_prefix, false)
+        }
+
+        fn drop_responses(
+            target: std::net::SocketAddr,
+            request_prefix: &'static [u8],
+            lose_probe: bool,
+        ) -> Self {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -2705,6 +2713,15 @@ mod login_sync_tests {
                         let mut resp = Vec::new();
                         let _ = upstream.read_to_end(&mut resp);
 
+                        if lose_probe
+                            && req.starts_with(b"POST /v1/prelogin ")
+                            && dropped
+                                .compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                        {
+                            let _ = client.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
                         if req.starts_with(request_prefix)
                             && dropped
                                 .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -3194,6 +3211,43 @@ mod login_sync_tests {
         assert!(urls.iter().any(|u| u == "https://chain.test/r1"));
         assert!(urls.iter().any(|u| u == "https://chain.test/r1-child"));
         assert!(urls.iter().any(|u| u == "https://chain.test/d1"));
+    }
+
+    #[test]
+    fn sync_code_rotation_distinguishes_a_lost_reply_from_a_lost_probe() {
+        use crate::sync::{SyncCode, SyncServer};
+        for lose_probe in [false, true] {
+            let server = TestServer::start(SignupMode::Open);
+            let proxy =
+                DropReplyProxy::drop_responses(server.addr(), b"POST /v1/sync-code ", lose_probe);
+            let dir = tempfile::tempdir().unwrap();
+            let mut profile = Profile::open(dir.path().join("first"), "Laptop");
+            let code = SyncCode::generate(SyncServer::parse(proxy.url.as_str()).unwrap()).unwrap();
+            profile.sync.request(code.create(None));
+            let timeout = Duration::from_secs(20);
+            wait_until(&mut [&mut profile], timeout, |ps| {
+                matches!(ps[0].sync.status().state, State::UpToDate { .. })
+            });
+            let account = profile.sync.status().account.unwrap();
+            let next = code.replacement().unwrap();
+            profile
+                .sync
+                .request(code.rotate(&next, &account.email).unwrap());
+            wait_until(&mut [&mut profile], timeout, |ps| {
+                let status = ps[0].sync.status();
+                if lose_probe {
+                    matches!(status.state, State::Failed { ref message } if message.contains("Keep both codes"))
+                } else {
+                    status.notice == Some(Notice::PasswordChanged)
+                }
+            });
+            assert_eq!(proxy.dropped(), if lose_probe { 2 } else { 1 });
+            let mut fresh = Profile::open(dir.path().join("second"), "Phone");
+            fresh.sync.request(next.join());
+            wait_until(&mut [&mut fresh], timeout, |ps| {
+                matches!(ps[0].sync.status().state, State::UpToDate { .. })
+            });
+        }
     }
 
     #[test]
@@ -3849,11 +3903,29 @@ fn sync_code_rotation_locks_siblings_and_preserves_group_data() {
         a.sync.status().account.unwrap().this_device,
         owner.this_device
     );
+    let abandoned = old.replacement().unwrap();
+    a.sync
+        .request(old.rotate(&abandoned, &owner.email).unwrap());
+    wait_until(
+        &mut [&mut a],
+        timeout,
+        |ps| matches!(ps[0].sync.status().state, State::Failed { ref message } if message.contains("current sync code")),
+    );
+    assert_eq!(
+        a.sync.status().account.unwrap().this_device,
+        owner.this_device
+    );
     let mut c = Profile::open(root.path().join("c"), "New device");
-    c.sync.request(old.join());
-    wait_until(&mut [&mut c], timeout, |ps| {
-        matches!(ps[0].sync.status().state, State::Failed { .. })
-    });
+    c.sync.request(
+        SyncCode::from_pairing(old.pairing_text().expose())
+            .unwrap()
+            .join(),
+    );
+    wait_until(
+        &mut [&mut c],
+        timeout,
+        |ps| matches!(ps[0].sync.status().state, State::Failed { ref message } if message.contains("latest sync code")),
+    );
     assert!(c.sync.status().account.is_none());
     let after = a.commit_root("https://example.test/after", "After rotation");
     let scanned = SyncCode::from_pairing(new.pairing_text().expose()).unwrap();

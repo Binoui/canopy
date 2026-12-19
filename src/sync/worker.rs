@@ -3,9 +3,9 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use canopy_sync_wire::{
-    Credentials, DeviceHello, DeviceView, KdfInfo, PasswordChange, Rebind, RecoveryBegin,
-    RecoveryReset, RecoverySet, Reset, ResetBegin, SignIn, SignUp, KDF_ALG_ARGON2ID, KIND_BATCH,
-    KIND_SNAPSHOT,
+    CredentialChange, Credentials, DeviceHello, DeviceView, KdfInfo, PasswordChange, Rebind,
+    RecoveryBegin, RecoveryReset, RecoverySet, Reset, ResetBegin, SignIn, SignUp, KDF_ALG_ARGON2ID,
+    KIND_BATCH, KIND_SNAPSHOT,
 };
 use data_encoding::BASE64URL_NOPAD;
 use zeroize::{Zeroize, Zeroizing};
@@ -966,7 +966,10 @@ impl Pusher {
                 }
             }
             Request::ChangePassword { current, new } => {
-                self.handle_change_password(current, new);
+                self.handle_change_password(current, new, CredentialChange::Password);
+            }
+            Request::RotateCode { current, new } => {
+                self.handle_change_password(current, new, CredentialChange::SyncCode);
             }
             Request::MakeRecoveryKey { password } => {
                 self.handle_make_recovery_key(password);
@@ -1361,7 +1364,7 @@ impl Pusher {
         })
     }
 
-    fn handle_change_password(&mut self, current: Secret, new: Secret) {
+    fn handle_change_password(&mut self, current: Secret, new: Secret, change: CredentialChange) {
         self.sticky = None;
         if current.expose().is_empty() || new.expose().is_empty() {
             self.emit_failed("Password cannot be empty.");
@@ -1393,11 +1396,28 @@ impl Pusher {
             auth_key: (*current_auth_b64).clone(),
             new: new_creds,
         };
-        let res = client.change_password(&token, &req);
+        let res = client.change_password(&token, &req, change);
         req.auth_key.zeroize();
         req.new.auth_key.zeroize();
-        match res {
+        let rotating = change == CredentialChange::SyncCode;
+        let result = match res {
+            Err(err) if err.reply_lost() => match landed(&client, &email, &new_salt) {
+                Some(true) => Ok(()),
+                _ if rotating => {
+                    self.emit_failed("Couldn’t confirm the replacement. Keep both codes. Try joining with the new one before discarding either.");
+                    return;
+                }
+                _ => Err(err),
+            },
+            result => result,
+        };
+        match result {
             Ok(()) => {
+                if rotating {
+                    if let Some(session) = self.session.as_mut() {
+                        session.has_recovery = false;
+                    }
+                }
                 self.sticky = Some(Notice::PasswordChanged);
                 self.emit_status(
                     State::UpToDate { at_ms: now_ms() },
@@ -1407,17 +1427,17 @@ impl Pusher {
             Err(ClientError::Unauthorized(lost)) => self.lose_session(lost),
             Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),
             Err(ClientError::BadCredentials(_)) => {
-                self.emit_failed(if super::SyncCode::is_login(&email) {
-                    "The current sync code is incorrect. The replacement was not applied."
+                self.emit_failed(if rotating {
+                    "Check your current sync code. If a previous change was interrupted, try the new code."
                 } else {
                     "Current password is incorrect."
                 });
             }
-            Err(err) if err.reply_lost() && landed(&client, &email, &new_salt) == Some(true) => {
-                self.sticky = Some(Notice::PasswordChanged);
-                self.emit_status(
-                    State::UpToDate { at_ms: now_ms() },
-                    Some(Notice::PasswordChanged),
+            Err(ClientError::Rejected {
+                status: 404 | 405, ..
+            }) if rotating => {
+                self.emit_failed(
+                    "Update the sync server to support code replacement. Keep your current code.",
                 );
             }
             Err(err) => self.emit_failed(err.to_string()),

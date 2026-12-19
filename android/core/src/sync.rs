@@ -121,7 +121,7 @@ fn preview_code(
     let saved_code = || {
         let (server, login) = profile.as_ref().ok_or_else(mismatch)?;
         let code = parse_sync_code(server.as_str(), input)?;
-        code.unlock(login).map_err(|_| mismatch())?;
+        code.check_login(login).map_err(|_| mismatch())?;
         Ok::<_, BrowserError>(code)
     };
     Ok(match action {
@@ -133,7 +133,7 @@ fn preview_code(
                 if code.server() != &bound {
                     return Err(mismatch());
                 }
-                code.unlock(&login).map_err(|_| mismatch())?;
+                code.check_login(&login).map_err(|_| mismatch())?;
             }
             SyncCodePreview::Pairing {
                 server: code.server().url().to_string(),
@@ -1153,7 +1153,7 @@ mod tests {
         assert!(!debug.contains(code.expose()) && !debug.contains(&replacement));
         assert!(matches!(
             request.parse(|| Some(account.clone())),
-            Ok(sync::Request::ChangePassword { current, new })
+            Ok(sync::Request::RotateCode { current, new })
                 if current.expose() == password.expose() && new.expose() == expected.expose()
         ));
         assert!(rotate(&replacement).parse(|| None).is_err());

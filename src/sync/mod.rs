@@ -112,6 +112,10 @@ pub enum Request {
     Unlock {
         password: Secret,
     },
+    RotateCode {
+        current: Secret,
+        new: Secret,
+    },
     ChangePassword {
         current: Secret,
         new: Secret,

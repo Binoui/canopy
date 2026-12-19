@@ -2483,6 +2483,72 @@ fn admin_cli_commands_work_end_to_end() {
 }
 
 #[test]
+fn sync_code_rotation_revokes_recovery_secrets_and_issued_grants_only_for_that_group() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    for (email, route, expected) in [
+        (
+            "cs1-0123456789abcdef0123456789abcdef@sync.invalid",
+            "/v1/sync-code",
+            401,
+        ),
+        ("legacy@example.test", "/v1/password", 200),
+    ] {
+        let user = sign_up_user(&server, &agent, email, "current", None);
+        let auth = format!("Bearer {}", user.token);
+        let begin = RecoveryBegin {
+            email: email.to_owned(),
+            recovery_auth: BASE64URL_NOPAD.encode(&rand_bytes::<32>()),
+        };
+        let response = agent
+            .put(&server.url("/v1/recovery"))
+            .header("authorization", &auth)
+            .send_json(&RecoverySet {
+                auth_key: user.auth_key_b64.clone(),
+                recovery_auth: begin.recovery_auth.clone(),
+                recovery_wrapped_key: BASE64URL_NOPAD.encode(&rand_bytes::<72>()),
+            })
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 204);
+        let grant: RecoveryBegun = agent
+            .post(&server.url("/v1/recovery/begin"))
+            .send_json(&begin)
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+        let new = Credentials {
+            kdf: fast_kdf(),
+            auth_key: BASE64URL_NOPAD.encode(&rand_bytes::<32>()),
+            wrapped_key: BASE64URL_NOPAD.encode(&rand_bytes::<72>()),
+        };
+        let response = agent
+            .post(&server.url(route))
+            .header("authorization", &auth)
+            .send_json(&PasswordChange {
+                auth_key: user.auth_key_b64,
+                new: new.clone(),
+            })
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 204);
+        let response = agent
+            .post(&server.url("/v1/recovery/begin"))
+            .send_json(&begin)
+            .unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+        let response = agent
+            .post(&server.url("/v1/recovery/reset"))
+            .send_json(&RecoveryReset {
+                reset_token: grant.reset_token,
+                new,
+                device_id: new_ulid(),
+            })
+            .unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+    }
+}
+
+#[test]
 fn recovery_wrapping_consume_and_replace_invalidates_all_grants() {
     let server = TestServer::start_open();
     let agent = http_agent();
@@ -2705,6 +2771,7 @@ fn stale_credential_version_rejected_after_concurrent_rotation() {
     let pw_err = server
         .store
         .change_password(
+            canopy_sync_wire::CredentialChange::Password,
             &auth,
             auth_lookup.cred_version,
             &validated_kdf,

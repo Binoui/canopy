@@ -8,12 +8,12 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use canopy_sync_wire::{
-    AccountView, DeviceMetaPut, HealthView, KdfInfo, PasswordChange, Prelogin, Rebind, Rebound,
-    RecoveryBegin, RecoveryBegun, RecoveryReset, RecoverySet, Reset, ResetBegin, ResetBegun,
-    ResetRequest, Session, SignIn, SignUp, SignedUp, StreamsPage, ERROR_CODE_INVALID_CREDENTIALS,
-    HEADER_COVERS, HEADER_DIGEST, HEADER_EPOCH,
+    AccountView, CredentialChange, DeviceMetaPut, HealthView, KdfInfo, PasswordChange, Prelogin,
+    Rebind, Rebound, RecoveryBegin, RecoveryBegun, RecoveryReset, RecoverySet, Reset, ResetBegin,
+    ResetBegun, ResetRequest, Session, SignIn, SignUp, SignedUp, StreamsPage,
+    ERROR_CODE_INVALID_CREDENTIALS, HEADER_COVERS, HEADER_DIGEST, HEADER_EPOCH,
 };
 use serde::Deserialize;
 use tokio::sync::{watch, Semaphore};
@@ -350,7 +350,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/account", get(get_account))
         .route("/v1/devices/{id}/meta", put(put_device_meta))
         .route("/v1/devices/{id}", delete(delete_device))
-        .route("/v1/password", post(change_password))
+        .route(
+            CredentialChange::Password.path(),
+            post(change_password).layer(Extension(CredentialChange::Password)),
+        )
+        .route(
+            CredentialChange::SyncCode.path(),
+            post(change_password).layer(Extension(CredentialChange::SyncCode)),
+        )
         .route("/v1/recovery", put(set_recovery))
         .route("/v1/recovery/begin", post(recovery_begin))
         .route("/v1/recovery/reset", post(recovery_reset))
@@ -604,6 +611,7 @@ async fn delete_device(
 }
 
 async fn change_password(
+    Extension(change): Extension<CredentialChange>,
     State(state): State<AppState>,
     BearerAuth(auth): BearerAuth,
     Json(req): Json<PasswordChange>,
@@ -634,6 +642,7 @@ async fn change_password(
     let account_for_notify = auth.account_id.clone();
     run_blocking(move || {
         store.change_password(
+            change,
             &auth,
             expected_cred_version,
             &new_kdf,
