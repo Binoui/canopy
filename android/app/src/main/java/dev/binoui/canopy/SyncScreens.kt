@@ -592,7 +592,7 @@ internal fun SyncSheet(
                             enabled = !working,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Change sync code")
+                            Text("Replace sync code")
                         }
                     }
 

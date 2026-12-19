@@ -4,6 +4,7 @@ use canopy::sync::{
     Account, DeviceId, Notice, PasswordReason, Request as SyncRequest, State, Status, SyncCode,
     SyncServer, Zeroizing,
 };
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
@@ -19,7 +20,20 @@ enum Access {
     Save(SyncCode),
 }
 
+#[derive(Clone, Copy)]
+enum CodeAction {
+    Pair,
+    Replace,
+}
+
 enum Prompt {
+    EnterCode(CodeAction),
+    Pair(qrcode::QrCode, Instant),
+    Submitted(SyncCode),
+    Replace {
+        current: Box<SyncCode>,
+        next: SyncCode,
+    },
     Rename(Address),
     Remove(DeviceId),
     SignOut,
@@ -92,6 +106,17 @@ impl Form {
             password: Zeroizing::default(),
             prompt: None,
         }
+    }
+
+    pub(crate) fn hide_pairing(&mut self) -> bool {
+        self.prompt
+            .take_if(|prompt| matches!(prompt, Prompt::Pair(..)))
+            .is_some()
+    }
+
+    pub(crate) fn finish_rotation(&mut self) {
+        self.prompt
+            .take_if(|prompt| matches!(prompt, Prompt::Submitted(_)));
     }
 
     pub(crate) fn update_tab_count(&mut self, count: usize) {
@@ -196,6 +221,28 @@ impl Form {
     }
 }
 
+impl CodeAction {
+    fn prepare(self, server: &Url, email: &str, input: &str) -> anyhow::Result<Prompt> {
+        let current = SyncCode::parse(SyncServer::parse(server.as_str())?, input)?;
+        current.check_login(email)?;
+        Ok(match self {
+            Self::Pair => {
+                let payload = current.pairing_text();
+                let qr = qrcode::QrCode::new(payload.expose().as_bytes()).map_err(|_| {
+                    anyhow::anyhow!(
+                        "The server address is too long for QR pairing. Enter the code manually."
+                    )
+                })?;
+                Prompt::Pair(qr, Instant::now() + Duration::from_secs(60))
+            }
+            Self::Replace => Prompt::Replace {
+                next: current.replacement()?,
+                current: Box::new(current),
+            },
+        })
+    }
+}
+
 impl Shell {
     pub(crate) fn account_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let Mode::Sync(form) = &mut self.mode else {
@@ -208,7 +255,12 @@ impl Shell {
         cx.notify();
         let enter = k.key == "enter" && !event.is_held;
         if connected(&self.sync_status).is_some() {
-            if let Some(Prompt::Rename(name)) = &mut form.prompt {
+            if matches!(form.prompt, Some(Prompt::EnterCode(_))) {
+                if enter {
+                    return self.confirm_prompt(cx);
+                }
+                edit(&mut form.mask, Some(&mut form.password), event, cx);
+            } else if let Some(Prompt::Rename(name)) = &mut form.prompt {
                 if enter {
                     return self.confirm_prompt(cx);
                 }
@@ -284,7 +336,25 @@ impl Shell {
 
     fn prompt(&mut self, prompt: Option<Prompt>, cx: &mut Context<Self>) {
         if let Mode::Sync(form) = &mut self.mode {
+            form.password = Zeroizing::default();
+            form.mask = Address::selected(String::new());
+            if let Some(Prompt::Pair(_, until)) = &prompt {
+                let deadline = *until;
+                cx.spawn(async move |this, cx| {
+                    async_io::Timer::at(deadline).await;
+                    let _ = this.update(cx, |shell, cx| {
+                        if let Mode::Sync(form) = &mut shell.mode
+                            && matches!(form.prompt, Some(Prompt::Pair(_, end)) if end <= deadline)
+                        {
+                            form.hide_pairing();
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
             form.prompt = prompt;
+            self.sync_message = None;
             cx.notify();
         }
     }
@@ -296,7 +366,28 @@ impl Shell {
         let Some(account) = connected(&self.sync_status) else {
             return;
         };
+        if matches!(self.sync_status.state, State::Working) {
+            return;
+        }
         let request = match &form.prompt {
+            Some(Prompt::EnterCode(action)) => {
+                match action.prepare(&account.server, &account.email, &form.password) {
+                    Ok(prompt) => self.prompt(Some(prompt), cx),
+                    Err(error) => {
+                        self.sync_message = Some(error.to_string());
+                        cx.notify();
+                    }
+                }
+                return;
+            }
+            Some(Prompt::Replace { current, next }) => match current.rotate(next, &account.email) {
+                Ok(request) => request,
+                Err(error) => {
+                    self.sync_message = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            },
             Some(Prompt::Rename(name)) => {
                 let name = name.text().trim();
                 if name.is_empty() {
@@ -319,7 +410,10 @@ impl Shell {
             }
             _ => return self.prompt(None, cx),
         };
-        form.prompt = None;
+        form.prompt = match form.prompt.take() {
+            Some(Prompt::Replace { next, .. }) => Some(Prompt::Submitted(next)),
+            _ => None,
+        };
         self.submit_sync(request, false, cx);
     }
 
@@ -344,7 +438,17 @@ impl Shell {
             .child(row().justify_between().child(title).child(close))
             .child(div().text_color(rgb(color)).child(summary(status)));
         if let Some(notice) = &status.notice {
-            pane = pane.child(div().text_color(rgb(c.muted)).child(notice_text(notice)));
+            let message = if matches!(notice, Notice::PasswordChanged)
+                && status
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| SyncCode::is_login(&a.email))
+            {
+                "Sync code replaced. Reconnect your other devices with the new code.".into()
+            } else {
+                notice_text(notice)
+            };
+            pane = pane.child(div().text_color(rgb(c.muted)).child(message));
             if matches!(
                 notice,
                 Notice::CredentialsNotSaved(_) | Notice::PasswordChanged | Notice::RecoveryKey(_)
@@ -356,12 +460,6 @@ impl Shell {
         }
         if let Some(account) = connected(status) {
             pane = pane.child(label(identity(&account.email, account.server.as_str())));
-            if SyncCode::is_login(&account.email) {
-                pane =
-                    pane.child(div().text_color(rgb(c.muted)).child(
-                        "To add a device, enter this server and your saved sync code there.",
-                    ));
-            }
             if !matches!(status.state, State::Working) {
                 pane = pane.child(devices(account, form, cx));
             }
@@ -435,7 +533,7 @@ fn identity(email: &str, server: &str) -> String {
     }
 }
 
-fn save_code(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
+fn code_card(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
     let c = colors(cx);
     let details = stack()
         .gap(px(6.))
@@ -445,15 +543,23 @@ fn save_code(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
         .child(div().child(form.server.text().to_owned()))
         .child(div().child(code.expose().replace('-', " ")));
     let copy = action("copy-code", "Copy code", cx, |s, cx| {
-        if let Mode::Sync(form) = &s.mode
-            && let Access::Save(code) = &form.access
-        {
+        if let Mode::Sync(form) = &s.mode {
+            let code = match (&form.access, &form.prompt) {
+                (Access::Save(code), _) => code,
+                (_, Some(Prompt::Replace { next, .. } | Prompt::Submitted(next))) => next,
+                _ => return,
+            };
             super::vault::copy_secret(Secret::new(code.expose().to_owned()), cx);
             s.sync_message =
                 Some("Code copied. Canopy clears the clipboard after 30 seconds.".into());
             cx.notify();
         }
     });
+    stack().gap(px(12.)).child(details).child(copy)
+}
+
+fn save_code(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
+    let c = colors(cx);
     let confirm = action(
         "confirm-create",
         "I saved my code. Start sync",
@@ -471,8 +577,7 @@ fn save_code(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
             "Anyone with both can access your synced data. ",
             "Canopy cannot show this code again."
         )))
-        .child(details)
-        .child(copy)
+        .child(code_card(form, code, cx))
         .child(field(
             &form.mask,
             "Invite code (if required)",
@@ -579,6 +684,34 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
     let mut pane = stack().gap(px(12.));
     if let Some(prompt) = &form.prompt {
         let (body, title) = match prompt {
+            Prompt::EnterCode(action) => {
+                let (hint, title) = match action {
+                    CodeAction::Pair => ("Enter your saved sync code to show a QR code. Only scan it with your own device.", "Show QR code"),
+                    CodeAction::Replace => ("Enter your current sync code. You’ll save a new one before the change takes effect.", "Generate replacement"),
+                };
+                (stack().gap(px(12.)).child(div().child(hint)).child(field(&form.mask, "Current sync code", None, form, cx)), title)
+            }
+            Prompt::Submitted(next) => {
+                return pane
+                    .child(div().child("Proposed replacement. Keep both codes until you confirm which one works."))
+                    .child(code_card(form, next, cx))
+                    .child(action("close-replacement", "Done", cx, |s, cx| s.prompt(None, cx)));
+            }
+            Prompt::Pair(qr, _) => {
+                return pane
+                    .child(div().child("In Canopy on Android, open Settings → Sync → Join and scan this QR code."))
+                    .child(row().justify_center().child(qr_image(qr.clone(), 288.)))
+                    .child(div().child("This QR hides after one minute. Anyone with a copy can read your synced data, including passwords, until you replace the code."))
+                    .child(action("hide-qr", "Hide QR code", cx, |s,cx| s.prompt(None,cx)));
+            }
+            Prompt::Replace { next, .. } => (
+                stack().gap(px(12.))
+                    .child(label("Save your new sync code").font_weight(FontWeight::SEMIBOLD))
+                    .child(div().child("Save this code and server outside Canopy. Keep the old code until the change succeeds."))
+                    .child(code_card(form, next, cx))
+                    .child(div().child("Replacing the code signs out all other devices. Your synced data stays intact. The old code and its QR will stop working.")),
+                "I saved it. Replace code",
+            ),
             Prompt::Rename(name) => (field(name, "Device name", None, form, cx), "Save"),
             Prompt::SignOut => (
                 div().child("Sign out on this device? Your local sessions will stay here."),
@@ -615,9 +748,20 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
     let out = action("sign-out", "Sign out", cx, |s, cx| {
         s.prompt(Some(Prompt::SignOut), cx)
     });
-    pane = pane
-        .child(row().gap(px(8.)).child(sync).child(out))
-        .child(c.muted().child("Devices"));
+    pane = pane.child(row().gap(px(8.)).child(sync).child(out));
+    if SyncCode::is_login(&account.email) {
+        pane = pane.child(
+            row()
+                .gap(px(8.))
+                .child(action("pair-device", "Pair with QR code", cx, |s, cx| {
+                    s.prompt(Some(Prompt::EnterCode(CodeAction::Pair)), cx)
+                }))
+                .child(action("replace-code", "Replace sync code", cx, |s, cx| {
+                    s.prompt(Some(Prompt::EnterCode(CodeAction::Replace)), cx)
+                })),
+        );
+    }
+    pane = pane.child(c.muted().child("Devices"));
     for (i, device) in account
         .devices
         .iter()
@@ -693,6 +837,38 @@ fn notice_text(notice: &Notice) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairing_and_replacement_require_a_saved_code_for_the_connected_group() {
+        let server = SyncServer::parse("https://sync.example.test").unwrap();
+        let code = SyncCode::generate(server.clone()).unwrap();
+        let SyncRequest::SignIn { email, .. } = code.join() else {
+            panic!()
+        };
+        let other = SyncCode::generate(server.clone()).unwrap();
+        for action in [CodeAction::Pair, CodeAction::Replace] {
+            assert!(
+                action
+                    .prepare(server.url(), &email, other.expose())
+                    .is_err()
+            );
+            assert!(action.prepare(server.url(), &email, "").is_err());
+        }
+        assert!(matches!(
+            CodeAction::Pair.prepare(server.url(), &email, code.expose()),
+            Ok(Prompt::Pair(..))
+        ));
+        let Ok(Prompt::Replace { current, next }) =
+            CodeAction::Replace.prepare(server.url(), &email, code.expose())
+        else {
+            panic!()
+        };
+        assert!(current.expose() == code.expose());
+        assert!(matches!(
+            current.rotate(&next, &email),
+            Ok(SyncRequest::RotateCode { .. })
+        ));
+    }
 
     #[test]
     fn changing_method_discards_secrets_and_keeps_the_custom_destination() {

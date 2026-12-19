@@ -683,6 +683,11 @@ impl Shell {
             cx.notify();
         }
         if !window.is_window_active() {
+            if let Mode::Sync(form) = &mut self.mode
+                && form.hide_pairing()
+            {
+                cx.notify();
+            }
             self.blur_keyboard();
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();

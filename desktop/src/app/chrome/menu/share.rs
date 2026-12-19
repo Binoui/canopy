@@ -1,6 +1,5 @@
 use super::*;
-use gpui::{canvas, fill, point, size};
-use qrcode::{Color, QrCode};
+use qrcode::QrCode;
 
 pub(super) struct Share {
     address: String,
@@ -58,29 +57,7 @@ impl Share {
         let Some(code) = self.code.clone() else {
             return header.child("This address is too long for a QR code.");
         };
-        let qr = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let width = code.width();
-                let scale = (f32::from(bounds.size.width) / (width + 8) as f32).floor();
-                let pad = ((f32::from(bounds.size.width) - scale * width as f32) / 2.).floor();
-                window.paint_quad(fill(bounds, rgb(0xffffff)));
-                let origin = bounds.origin + point(px(pad), px(pad));
-                for y in 0..width {
-                    for x in 0..width {
-                        if code[(x, y)] == Color::Dark {
-                            let at = origin + point(px(x as f32 * scale), px(y as f32 * scale));
-                            window.paint_quad(fill(
-                                Bounds::new(at, size(px(scale), px(scale))),
-                                rgb(0),
-                            ));
-                        }
-                    }
-                }
-            },
-        )
-        .size(px(208.));
-        header = header.child(row().justify_center().child(qr));
+        header = header.child(row().justify_center().child(qr_image(code, 208.)));
         header.child(
             row()
                 .justify_center()

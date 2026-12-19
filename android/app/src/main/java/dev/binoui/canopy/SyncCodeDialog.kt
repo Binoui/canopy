@@ -41,6 +41,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.CameraPreview
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.SyncCodeAction
@@ -82,7 +83,7 @@ internal fun SyncCodeDialog(
     val title = when (action) {
         SyncCodeAction.SCAN -> "Scan QR code"
         SyncCodeAction.SHOW_QR -> "Show pairing QR code"
-        SyncCodeAction.REPLACE -> "Change sync code"
+        SyncCodeAction.REPLACE -> "Replace sync code"
     }
 
     fun check(input: String) {
@@ -92,6 +93,7 @@ internal fun SyncCodeDialog(
         scope.launch {
             try {
                 preview = previewCode(action, input)
+                if (action == SyncCodeAction.SHOW_QR) current = ""
             } catch (failure: BrowserException) {
                 error = failure.message ?: "Check your sync code."
             } finally {
@@ -102,6 +104,16 @@ internal fun SyncCodeDialog(
 
     LaunchedEffect(status.notice, submitted) {
         if (submitted && status.notice == SyncNotice.PasswordChanged) onDismiss()
+    }
+
+    if (preview is SyncCodePreview.Qr) {
+        LaunchedEffect(Unit) {
+            delay(60_000)
+            onDismiss()
+        }
+        LifecycleResumeEffect(Unit) {
+            onPauseOrDispose { preview = null }
+        }
     }
 
     AlertDialog(
@@ -138,14 +150,14 @@ internal fun SyncCodeDialog(
                         Text("Only continue if this is your server and you scanned your own device. Sync includes saved logins and browsing data.")
                     }
                     is SyncCodePreview.Qr -> {
-                        Text("Scan with Canopy on your other device. Anyone with this QR code can join your sync group.")
+                        Text("Scan with Canopy on your other device. This screen closes after one minute. Anyone with a copy can join until you replace the code.")
                         PairingQr(result.text)
                     }
                     is SyncCodePreview.Replacement -> {
-                        Text("Save the new code with ${status.account?.server}. Your other devices will need this code to resume sync.")
+                        Text("Save the new code with ${status.account?.server}. Keep both codes until Canopy confirms the change.")
                         SyncSecretCard(
                             title = "New sync code",
-                            description = "The old code stops working when you confirm the change.",
+                            description = "Replacing the code signs out all other devices. Your synced data stays intact.",
                             secret = result.code,
                             copyLabel = "Copy code",
                             actionLabel = "Cancel",
@@ -201,7 +213,7 @@ internal fun SyncCodeDialog(
                         },
                         enabled = request != null && !working && !pending && status.notice != SyncNotice.PasswordChanged,
                     ) {
-                        Text(if (working) "Changing…" else "Change sync code")
+                        Text(if (working) "Changing…" else "Replace sync code")
                     }
                 }
                 is SyncCodePreview.Qr -> Unit

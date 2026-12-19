@@ -151,8 +151,15 @@ impl Shell {
             let signed_in = self.sync_status.account.is_none() && status.account.is_some();
             let signed_out = self.sync_status.account.is_some()
                 && matches!(status.state, State::Off | State::Removed);
+            let locked = matches!(status.state, State::NeedsPassword { .. })
+                && !matches!(self.sync_status.state, State::NeedsPassword { .. });
+            if matches!(status.notice, Some(canopy::sync::Notice::PasswordChanged))
+                && let Mode::Sync(form) = &mut self.mode
+            {
+                form.finish_rotation();
+            }
             self.sync_status = status;
-            if (signed_in || signed_out) && matches!(self.mode, Mode::Sync(_)) {
+            if (signed_in || signed_out || locked) && matches!(self.mode, Mode::Sync(_)) {
                 self.open_sync(cx);
             }
         }
