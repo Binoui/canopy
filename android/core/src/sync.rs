@@ -4,7 +4,8 @@ use canopy::{
     browser::Browser,
     secret::Secret,
     sync::{
-        self, DeviceKind, DeviceLabel, Installation, SecretError, SecretStore, Start, Zeroizing,
+        self, DeviceKind, DeviceLabel, Installation, SecretError, SecretStore, Start, SyncCode,
+        SyncServer, Zeroizing,
     },
     views,
 };
@@ -78,8 +79,33 @@ impl SecretStore for BridgeSecretStore {
     }
 }
 
+#[uniffi::export]
+pub fn sync_server_preset() -> Option<String> {
+    SyncServer::preset().map(|server| server.url().to_string())
+}
+
+#[uniffi::export]
+pub fn generate_sync_code(server: String) -> Result<String, BrowserError> {
+    SyncServer::parse(&server)
+        .and_then(SyncCode::generate)
+        .map(|code| code.expose().to_owned())
+        .map_err(|error| BrowserError::Input(error.to_string()))
+}
+
 #[derive(Clone, Eq, PartialEq, uniffi::Enum)]
 pub enum SyncRequest {
+    CreateWithCode {
+        server: String,
+        code: String,
+        invite: Option<String>,
+    },
+    JoinWithCode {
+        server: String,
+        code: String,
+    },
+    UnlockWithCode {
+        code: String,
+    },
     SignIn {
         server: String,
         email: String,
@@ -131,6 +157,9 @@ pub enum SyncRequest {
 impl std::fmt::Debug for SyncRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::CreateWithCode { .. } => f.write_str("CreateWithCode([REDACTED])"),
+            Self::JoinWithCode { .. } => f.write_str("JoinWithCode([REDACTED])"),
+            Self::UnlockWithCode { .. } => f.write_str("UnlockWithCode([REDACTED])"),
             Self::SignIn { server, email, .. } => f
                 .debug_struct("SignIn")
                 .field("server", server)
@@ -249,7 +278,7 @@ pub struct SyncDevice {
 pub struct SyncAccount {
     pub server: String,
     pub host: String,
-    pub email: String,
+    pub email: Option<String>,
     pub this_device: String,
     pub devices: Vec<SyncDevice>,
     pub has_recovery_key: bool,
@@ -397,8 +426,8 @@ impl MobileBrowser {
     }
 
     pub fn sync_request(&self, request: SyncRequest) -> Result<(), BrowserError> {
-        let parsed = request.parse()?;
         let views = self.lock()?;
+        let parsed = request.parse(|| views.sync_status().account)?;
         views.sync_request(parsed);
         Ok(())
     }
@@ -420,7 +449,16 @@ impl MobileBrowser {
 }
 
 impl SyncRequest {
-    fn parse(self) -> Result<sync::Request, BrowserError> {
+    fn parse(
+        self,
+        account: impl FnOnce() -> Option<sync::Account>,
+    ) -> Result<sync::Request, BrowserError> {
+        let parse_code = |server: &str, code: String| {
+            let code = Zeroizing::new(code);
+            SyncServer::parse(server)
+                .and_then(|server| SyncCode::parse(server, &code))
+                .map_err(|error| BrowserError::Input(error.to_string()))
+        };
         let parse_server = |raw: String| -> Result<Url, BrowserError> {
             let trimmed = raw.trim();
             Url::parse(trimmed).map_err(|_| {
@@ -450,6 +488,20 @@ impl SyncRequest {
             Ok(trimmed.to_owned())
         };
         Ok(match self {
+            Self::CreateWithCode {
+                server,
+                code,
+                invite,
+            } => parse_code(&server, code)?.create(invite),
+            Self::JoinWithCode { server, code } => parse_code(&server, code)?.join(),
+            Self::UnlockWithCode { code } => {
+                let account = account().ok_or_else(|| {
+                    BrowserError::Input("Join sync with your server and code.".into())
+                })?;
+                parse_code(account.server.as_str(), code)?
+                    .unlock(&account.email)
+                    .map_err(|error| BrowserError::Input(error.to_string()))?
+            }
             Self::SignIn {
                 server,
                 email,
@@ -595,7 +647,7 @@ impl From<sync::Account> for SyncAccount {
         Self {
             server: server.into(),
             host,
-            email,
+            email: (!SyncCode::is_login(&email)).then_some(email),
             this_device: this_device.to_string(),
             devices,
             has_recovery_key,
@@ -863,7 +915,7 @@ mod tests {
                 email: "a@b.c".into(),
                 password: "secret".into(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
@@ -873,14 +925,14 @@ mod tests {
                 password: "secret".into(),
                 invite: None,
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
             SyncRequest::Unlock {
                 password: String::new(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(SyncRequest::SignUp {
@@ -889,10 +941,73 @@ mod tests {
             password: "correct horse".into(),
             invite: Some("  INVITE-1  ".into()),
         }
-        .parse()
+        .parse(|| None)
         .is_ok());
-        assert!(SyncRequest::Foreground { foreground: true }.parse().is_ok());
-        assert!(SyncRequest::Background.parse().is_ok());
+        assert!(SyncRequest::Foreground { foreground: true }
+            .parse(|| None)
+            .is_ok());
+        assert!(SyncRequest::Background.parse(|| None).is_ok());
+    }
+
+    #[test]
+    fn code_setup_joins_and_unlocks_only_the_matching_profile_without_exposing_the_alias() {
+        let server = "https://sync.example.org/group".to_string();
+        let code = generate_sync_code(server.clone()).unwrap();
+        let create = SyncRequest::CreateWithCode {
+            server: server.clone(),
+            code: code.clone(),
+            invite: Some("  invitation  ".into()),
+        };
+        let join = SyncRequest::JoinWithCode {
+            server: server.clone(),
+            code: code.clone(),
+        };
+        let unlock = SyncRequest::UnlockWithCode { code: code.clone() };
+        for request in [&create, &join, &unlock] {
+            let debug = format!("{request:?}");
+            assert!(!debug.contains(&code));
+            assert!(!debug.contains("invitation"));
+        }
+        let sync::Request::SignUp {
+            email,
+            password,
+            invite,
+            server: url,
+        } = create.parse(|| None).unwrap()
+        else {
+            panic!("expected registration");
+        };
+        assert_eq!(invite.as_deref(), Some("invitation"));
+        assert_eq!(url.as_str(), server);
+        assert!(matches!(
+            join.parse(|| None),
+            Ok(sync::Request::SignIn { email: login, password: secret, server: target })
+                if email == login && password.expose() == secret.expose() && url == target
+        ));
+        let account = sync::Account {
+            server: url,
+            email,
+            this_device: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            devices: Vec::new(),
+            has_recovery_key: false,
+            used_bytes: 0,
+            quota_bytes: 0,
+        };
+        assert!(SyncAccount::from(account.clone()).email.is_none());
+        assert!(matches!(
+            unlock.parse(|| Some(account.clone())),
+            Ok(sync::Request::Unlock { password: secret }) if password.expose() == secret.expose()
+        ));
+        let other = generate_sync_code(server).unwrap();
+        assert!(SyncRequest::UnlockWithCode { code: other }
+            .parse(|| Some(account))
+            .is_err());
+        assert!(SyncRequest::JoinWithCode {
+            server: "https://other.example.org".into(),
+            code,
+        }
+        .parse(|| None)
+        .is_err());
     }
 
     #[test]
@@ -957,6 +1072,7 @@ mod tests {
         );
         let acct = converted.account.unwrap();
         assert_eq!(acct.host, "sync.canopy.test");
+        assert_eq!(acct.email.as_deref(), Some("alice@canopy.test"));
         assert_eq!(acct.used_bytes, 2048);
         assert_eq!(acct.quota_bytes, 1024 * 1024);
         assert!(acct.devices[0].current);
@@ -973,14 +1089,14 @@ mod tests {
     fn sync_request_parses_and_validates_account_lifecycle_requests() {
         let device_ulid = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
         assert!(matches!(
-            SyncRequest::RenameDevice { name: "   ".into() }.parse(),
+            SyncRequest::RenameDevice { name: "   ".into() }.parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
             SyncRequest::RenameDevice {
                 name: "  Work Phone  ".into(),
             }
-            .parse(),
+            .parse(|| None),
             Ok(sync::Request::RenameDevice(name)) if name == "Work Phone"
         ));
 
@@ -988,14 +1104,14 @@ mod tests {
             SyncRequest::RemoveDevice {
                 device_id: "not-a-ulid".into(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
             SyncRequest::RemoveDevice {
                 device_id: format!(" {device_ulid} "),
             }
-            .parse(),
+            .parse(|| None),
             Ok(sync::Request::RemoveDevice(id)) if id.to_string() == device_ulid
         ));
 
@@ -1004,7 +1120,7 @@ mod tests {
                 current: String::new(),
                 new_password: "next".into(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
@@ -1012,7 +1128,7 @@ mod tests {
                 current: "old".into(),
                 new_password: String::new(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
@@ -1020,7 +1136,7 @@ mod tests {
                 current: "old-pass".into(),
                 new_password: "new-pass".into(),
             }
-            .parse(),
+            .parse(|| None),
             Ok(sync::Request::ChangePassword { current, new })
                 if current.expose() == "old-pass" && new.expose() == "new-pass"
         ));
@@ -1029,14 +1145,14 @@ mod tests {
             SyncRequest::MakeRecoveryKey {
                 password: String::new(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
             SyncRequest::MakeRecoveryKey {
                 password: "pw".into(),
             }
-            .parse(),
+            .parse(|| None),
             Ok(sync::Request::MakeRecoveryKey { password }) if password.expose() == "pw"
         ));
 
@@ -1047,7 +1163,7 @@ mod tests {
                 recovery_key: "ABCD-EFGH".into(),
                 new_password: "next".into(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
@@ -1057,7 +1173,7 @@ mod tests {
                 recovery_key: "   ".into(),
                 new_password: "next".into(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
@@ -1067,7 +1183,7 @@ mod tests {
                 recovery_key: "  ABCD-EFGH  ".into(),
                 new_password: String::new(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
@@ -1077,7 +1193,7 @@ mod tests {
                 recovery_key: "  ABCD-EFGH  ".into(),
                 new_password: "fresh-password".into(),
             }
-            .parse(),
+            .parse(|| None),
             Ok(sync::Request::Recover {
                 server,
                 email,
@@ -1096,7 +1212,7 @@ mod tests {
                 code: "   ".into(),
                 new_password: "next".into(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
@@ -1106,7 +1222,7 @@ mod tests {
                 code: "RESET-42".into(),
                 new_password: String::new(),
             }
-            .parse(),
+            .parse(|| None),
             Err(BrowserError::Input(_))
         ));
         assert!(matches!(
@@ -1116,7 +1232,7 @@ mod tests {
                 code: "  RESET-42  ".into(),
                 new_password: "brand-new".into(),
             }
-            .parse(),
+            .parse(|| None),
             Ok(sync::Request::ResetAccount {
                 server,
                 email,

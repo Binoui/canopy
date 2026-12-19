@@ -105,6 +105,7 @@ import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Undo
 import uniffi.canopy_android.ViewAct
+import uniffi.canopy_android.syncServerPreset
 
 private const val LIBRARY_PAGE_SIZE = 50
 
@@ -233,9 +234,9 @@ internal fun CanopyScreen(
     var shelfLimit by rememberSaveable { mutableIntStateOf(LIBRARY_PAGE_SIZE) }
     var historyLimit by rememberSaveable { mutableIntStateOf(LIBRARY_PAGE_SIZE) }
     var libraryFromStart by rememberSaveable { mutableStateOf(false) }
-    var syncServer by rememberSaveable { mutableStateOf("") }
+    var syncServer by remember { mutableStateOf(syncServerPreset().orEmpty()) }
     var syncEmail by rememberSaveable { mutableStateOf("") }
-    var syncAuthMode by rememberSaveable { mutableStateOf(SyncAuthMode.SignIn) }
+    var syncAuthMode by rememberSaveable { mutableStateOf<SyncAuthMode>(SyncAuthMode.Code.Create) }
     var selection by remember { mutableStateOf<IslandSelection?>(null) }
     var openingPage by remember { mutableStateOf<OpeningPage?>(null) }
     var islandPan by remember { mutableStateOf(0f) }
@@ -1323,6 +1324,7 @@ internal fun CanopyScreen(
                     }
                     ChromeSheet.Sync -> SyncSheet(
                         status = syncStatus,
+                        requestError = error,
                         server = syncServer,
                         email = syncEmail,
                         authMode = syncAuthMode,

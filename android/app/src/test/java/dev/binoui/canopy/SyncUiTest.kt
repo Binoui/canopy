@@ -103,6 +103,35 @@ class SyncUiTest {
     }
 
     @Test
+    fun registrationRequiresConfirmationAndAcceptsAnOptionalInvite() {
+        val server = "https://sync.example.org"
+        assertNull(createSyncRequest(server, "code", "invite", saved = false))
+        assertEquals(
+            SyncRequest.CreateWithCode(server, "code", "invite"),
+            createSyncRequest(" $server ", "code", " invite ", saved = true),
+        )
+        assertEquals(
+            SyncRequest.CreateWithCode(server, "code", null),
+            createSyncRequest(server, "code", "  ", saved = true),
+        )
+    }
+
+    @Test
+    fun codeAccountsShowTheServerAndProtectSetupAndUnlock() {
+        val account = sampleAccount.copy(email = null)
+        val connected = SyncStatus(SyncState.UpToDate(1L), account, null)
+        assertEquals("Up to date · sync.canopy.test", syncSummaryLine(connected))
+        assertEquals("Syncing… · sync.canopy.test", syncSummaryLine(connected.copy(state = SyncState.Working)))
+        assertEquals("Offline · sync.canopy.test", syncSummaryLine(connected.copy(state = SyncState.Offline(1L, 0u))))
+        val off = SyncStatus(SyncState.Off, null, null)
+        assertTrue(syncWindowNeedsFlagSecure(off, SyncAuthMode.Code.Create))
+        assertTrue(syncWindowNeedsFlagSecure(off, SyncAuthMode.Code.Join))
+        assertFalse(syncWindowNeedsFlagSecure(connected, SyncAuthMode.Code.Create, signedIn = true))
+        val locked = connected.copy(state = SyncState.NeedsPassword(SyncPasswordReason.KEYRING_UNAVAILABLE))
+        assertTrue(syncWindowNeedsFlagSecure(locked, SyncAuthMode.Email.SignIn))
+    }
+
+    @Test
     fun noticesDescribeTextAndDismissibility() {
         val unsaved = describeSyncNotice(SyncNotice.CredentialsNotSaved("keystore locked"))
         assertTrue(unsaved.dismissible)
@@ -236,13 +265,13 @@ class SyncUiTest {
         val dismissed = withKey.copy(notice = null)
         val passwordNotice = withKey.copy(notice = SyncNotice.PasswordChanged)
 
-        assertTrue(syncWindowNeedsFlagSecure(withKey, SyncAuthMode.SignIn, signedIn = true))
-        assertFalse(syncWindowNeedsFlagSecure(dismissed, SyncAuthMode.SignIn, signedIn = true))
-        assertFalse(syncWindowNeedsFlagSecure(passwordNotice, SyncAuthMode.SignIn, signedIn = true))
-        assertTrue(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.Recover, signedIn = false))
-        assertTrue(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.ResetAccount, signedIn = false))
-        assertFalse(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.SignIn, signedIn = false))
-        assertFalse(syncWindowNeedsFlagSecure(dismissed, SyncAuthMode.Recover, signedIn = true))
+        assertTrue(syncWindowNeedsFlagSecure(withKey, SyncAuthMode.Email.SignIn, signedIn = true))
+        assertFalse(syncWindowNeedsFlagSecure(dismissed, SyncAuthMode.Email.SignIn, signedIn = true))
+        assertFalse(syncWindowNeedsFlagSecure(passwordNotice, SyncAuthMode.Email.SignIn, signedIn = true))
+        assertTrue(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.Email.Recover, signedIn = false))
+        assertTrue(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.Email.ResetAccount, signedIn = false))
+        assertFalse(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.Email.SignIn, signedIn = false))
+        assertFalse(syncWindowNeedsFlagSecure(dismissed, SyncAuthMode.Email.Recover, signedIn = true))
 
         val sheetWindow = FakeFlagSecureTarget(secured = false)
         val activityWindow = FakeFlagSecureTarget(secured = false)
