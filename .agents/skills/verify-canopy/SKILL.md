@@ -5,7 +5,7 @@ description: Drive a private Canopy desktop on Xvfb. Verify GPUI and CEF session
 
 # Verify Canopy
 
-Use **GPUI + CEF** for the default desktop. Choose **GTK + WebKitGTK** explicitly for HTML chrome, the session CLI or a GTK regression. Both read the same forest format, but they have different controls. Use `verify-canopy-android` for Android.
+Use **GPUI + CEF** for desktop verification and routine feature map maintenance. Include the **GTK + WebKitGTK** fallback only when explicitly requested. Both read the same forest format, but they have different controls. Use `verify-canopy-android` for Android.
 
 ## Launch
 

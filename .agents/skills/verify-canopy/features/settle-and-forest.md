@@ -1,6 +1,6 @@
 # GTK settle and forest
 
-A tree is in Tabs, Saved for later or History. Pins belong only to Tabs. Leaving Tabs retires its pages and clears its pin. Closing a branch leaves the tree in Tabs. Putting away the whole tree moves it to History, even if it was pinned.
+A tree is in Tabs, Saved for later or History. Pins belong only to Tabs. Leaving Tabs retires its pages and clears its pin. Ctrl+W settles even pinned tabs. Settle keeps its existing toast Undo and Ctrl+Shift+T recovery.
 
 ## Sub-features
 
@@ -8,17 +8,11 @@ Settle and undo, forest layouts, History and moving a branch.
 
 ## How to get to it (user POV)
 
-While reading, Ctrl+W closes the current trail when possible and gives priority to the next waiting page. Ctrl+Shift+W puts away the whole tree. Use the Undo toast or Ctrl+Shift+T to undo either action. Ctrl+E opens the forest and Ctrl+H opens History.
+Use Ctrl+W to settle a tree, Ctrl+Shift+T to undo, Ctrl+E to open the forest and Ctrl+H for History.
 
 ## Driving it with canopy-verify
 
 Preconditions: Run `$V launch --gtk` with the stress seed, then `$V doctor`. Choose **Layout → Top** for tab gestures.
-
-### Branch or whole tree
-
-1. From Tokio, follow the [waiting link recipe](tabs-and-strip.md) through opening the queued child. Press Ctrl+W. Capture the **Closed branch** notice and check that Tokio stays open. Press Ctrl+Shift+T and compare `session.current_id` with the child ID.
-2. Press Ctrl+1 for the pinned Ask HN tree. Run `$V db "SELECT root_id,title,place,pinned FROM tree_state JOIN visits ON root_id=id WHERE title LIKE 'Ask HN%'" before-close`. Expect `tab` and 1.
-3. Press Ctrl+Shift+W and repeat the query as `closed`. Expect `history` and 0. Press Ctrl+H and take `$V shot history`. Press Escape and Ctrl+Shift+T. Repeat the query as `reopened`. The same root returns to `tab` with its pin cleared.
 
 ### Canopy
 

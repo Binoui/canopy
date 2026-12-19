@@ -4,7 +4,7 @@ Start with [Launch and Doctor](../SKILL.md#launch). Use `V=.agents/skills/verify
 
 Save a screenshot and a named `$V db` query for the action. Capture local profile files when they hold the result. Record the entry point you drove and any missing prerequisite. A shortcut does not prove a pointer action. Run `$V cleanup` and confirm the evidence survived.
 
-## GPUI and CEF
+## GPUI and CEF (default)
 
 Use `$V launch`. The sidebar lists sessions and tabs. Map contains the full visit tree.
 
@@ -24,14 +24,14 @@ For keyboard routing, try Ctrl+E, Escape, then Ctrl+J on a fixture with no downl
 
 For specialized desktop checks, run the matching script from the checkout root. `desktop/check-themes` covers the theme editor, `desktop/check-everyday` includes downloads, `desktop/check-background-audio` covers background players, `desktop/check-desktop` covers permissions and notifications, and `desktop/check-logins` covers saved logins.
 
-## GTK and WebKitGTK
+## GTK and WebKitGTK (optional fallback)
 
-Use `$V launch --gtk`. The default **Left** layout and the optional **Top** layout have different controls. Use the gear to change Layout.
+Use these recipes only for explicit GTK requests. Launch with `$V launch --gtk`. The default **Left** layout and the optional **Top** layout have different controls. Use the gear to change Layout.
 
 - [Sidebar](./column.md) covers Left with Open, Rail or Hidden.
 - [Tabs and strip](./tabs-and-strip.md) covers Top and waiting pages.
 - [Tab preview](./tab-preview.md) covers Top hover cards and row selection.
-- [Settle and forest](./settle-and-forest.md) covers closing a branch, putting away a whole tree, History and moves.
+- [Settle and forest](./settle-and-forest.md) covers GTK tree placement, History and moves.
 - [Shortcut editor](./shortcuts.md) covers recording, conflicts, reset and persistence.
 
 ## Adding a recipe
