@@ -82,6 +82,8 @@ Choose **Find** beside **Sessions** to edit a session note or to continue a sess
 
 **Sync** works with Android. Enter the server URL or check the preset. Choose **Create a new sync code** on your first device. Save the code and server address outside Canopy before starting sync. On another device, enter both and choose **Connect this device**. Existing email accounts can use **Sign in with email**. See [setup and recovery](../docs/guide.md#sync-across-devices).
 
+To add an Android device, choose **Pair with QR code** and enter your saved code. Scan the QR in Canopy on the other device. Choose **Hide QR code** when done. If the code or QR was exposed, choose **Replace sync code** and save the new code before confirming. Other devices will need it to reconnect.
+
 On a copied profile, check the server and enter the original sync code or account password. The choice applies to every open session, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred sessions under Elsewhere after sync. Canopy skips sessions that another device has closed or moved. Use **Continue here** on a remote session to move it individually.
 
 ### Arrange pages

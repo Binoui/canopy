@@ -10,6 +10,10 @@ Set `CANOPY_SYNC_SERVER` to your public HTTPS base URL **when building the clien
 
 Code-based setup uses the existing v1 protocol. Administrators see a random login such as `cs1-<32 hex digits>@sync.invalid` in the email column. Use this identifier for quota and account administration. It cannot receive email. The server never receives the reusable sync code. An administrator reset cannot recover the code or its encrypted data. The same invite, signup and storage policies apply to both kinds of login.
 
+Clients generate and read pairing QR codes locally. Pairing uses ordinary v1 sign-in. To enable **Replace sync code**, update the server binary and allow `POST /v1/sync-code` through your reverse proxy. No database migration is needed. Older servers can still pair devices but cannot replace codes.
+
+Rotation changes the sign-in secret, rewraps the same account key and revokes other sessions. In the same transaction it removes any recovery key and outstanding recovery tokens for that account. The email password route preserves recovery keys. Clients never fall back to that route for rotation. Rotation does not re-encrypt old items or erase downloaded copies.
+
 ## Operator visibility and threat model
 
 An operator who reads the database or watches traffic can see:

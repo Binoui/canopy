@@ -408,7 +408,19 @@ For both sync codes and email accounts, use the final HTTPS address. Canopy no l
 
 Keep the code. Canopy cannot show it again after setup. If setup was interrupted, try connecting with the saved code before creating another group. A new code starts a separate group. It cannot recover an old one.
 
-Removing a device ends its current access to the server. It keeps its local data. Anyone who saved the code can use it again, even after removal. This version cannot replace a compromised code. Signing out leaves local trees on the device.
+### Pair an Android device by QR
+
+On a connected device, open **Sync**. Choose **Pair with QR code** on Linux or **Show pairing QR code** on Android and enter your saved sync code. Canopy generates the QR on that device. On the new Android device, open **Settings → Sync → Join**, scan the QR with Canopy, check the server address and confirm. Only scan a QR from your own device. Joining shares your synced data, including saved passwords, with the group.
+
+The QR contains the server address and the reusable sync code. Anyone who photographs it can join until you replace the code. Hide it when you finish. The QR disappears after a minute, but saved copies remain usable. You can always enter the address and code manually, including when adding a Linux device.
+
+### Replace a sync code
+
+On a connected device, open **Sync** and choose **Replace sync code**. If Canopy asks for a server update, your server operator needs to install the [current server](../server/README.md). Enter the current code and save the proposed replacement outside Canopy. Keep the old one until Canopy confirms the change. Canceling before you confirm leaves the original code active. If the connection drops during confirmation, keep both codes. Try the new one on another device before discarding either.
+
+After a successful replacement, the old code and its QR stop working. This device stays connected. Reconnect your other devices with the new code. Your synced data stays in the same group.
+
+Removing a device stops its current server access. If someone else has the code, replace it too. Neither action erases data already downloaded to another device. Replacing a code changes access to the server. It keeps the same encryption key, so a device that retained the key could still read encrypted items if it obtained them elsewhere.
 
 ### Use an existing email account
 
