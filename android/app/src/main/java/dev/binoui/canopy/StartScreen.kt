@@ -1,6 +1,7 @@
 package dev.binoui.canopy
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,18 +69,60 @@ import uniffi.canopy_android.SuggestionCard
 import uniffi.canopy_android.SuggestionKeep
 import uniffi.canopy_android.SuggestionKey
 import uniffi.canopy_android.TreeAct
+import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.TreeId
 
-internal enum class StartMode { Branch, NewTree, Edit }
+private data class Shortcut(val url: String, val site: String, val title: String)
+
+internal enum class StartMode { NewTab, NewTree, Branch, Edit }
+
+internal data class StartRequest(
+    val mode: StartMode,
+    val target: TreeBadge?,
+    val returnLevel: ZoomLevel,
+    val returnToTabs: Boolean,
+) {
+    companion object {
+        val saver = listSaver<StartRequest?, Any>(
+            save = { request ->
+                if (request == null) emptyList() else buildList {
+                    add(request.mode.name)
+                    add(request.returnLevel.name)
+                    add(request.returnToTabs)
+                    request.target?.let { add(it.id.rootUlid); add(it.name); add(it.site) }
+                }
+            },
+            restore = { values ->
+                StartRequest(
+                    StartMode.valueOf(values[0] as String),
+                    if (values.size > 3) TreeBadge(TreeId(values[3] as String), values[4] as String, values[5] as String) else null,
+                    ZoomLevel.valueOf(values[1] as String),
+                    values[2] as Boolean,
+                )
+            },
+        )
+    }
+}
+
+internal fun StartRequest?.addressScope(newSession: Boolean, from: String?): AddressScope {
+    val tree = this?.target ?: return AddressScope.NewTree
+    return when {
+        newSession -> AddressScope.NewTree
+        mode == StartMode.Edit -> AddressScope.ThisTree
+        mode == StartMode.Branch -> AddressScope.Branch(tree.id, from?.let(::PageId))
+        else -> AddressScope.Branch(tree.id, null)
+    }
+}
 
 @Composable
 internal fun StartScreen(
     data: StartScreenData?,
     browser: BrowserController,
-    mode: StartMode,
+    request: StartRequest?,
     showing: Showing?,
     revision: ULong,
     onCancel: () -> Unit,
+    onSettings: () -> Unit,
     onSubmit: (OmniboxQuery) -> Unit,
     onPick: (OmniboxPick) -> Unit,
     onOpenShelfTree: (TreeId) -> Unit,
@@ -96,14 +140,16 @@ internal fun StartScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
     val page = showing?.page
-    val tree = showing?.tree
+    val mode = request?.mode
+    val launcher = mode == StartMode.NewTab || mode == StartMode.NewTree
+    val tree = request?.target
     val url = remember { if (mode == StartMode.Edit) activePageUrl(showing) else "" }
     var address by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(url, TextRange(0, url.length)))
     }
     var edited by rememberSaveable { mutableStateOf(url.isEmpty()) }
-    var newTree by rememberSaveable { mutableStateOf(mode == StartMode.NewTree) }
-    var from by rememberSaveable { mutableStateOf(if (mode == StartMode.Edit) page?.id?.ulid else null) }
+    var newTree by rememberSaveable { mutableStateOf(mode == StartMode.NewTree || tree == null) }
+    var from by rememberSaveable { mutableStateOf<String?>(null) }
     var choosing by rememberSaveable { mutableStateOf(false) }
     // A sheet may temporarily borrow the shared panel while the draft remains open.
     var lastStart by remember { mutableStateOf<StartScreenData?>(null) }
@@ -111,11 +157,7 @@ internal fun StartScreen(
     val start = data ?: lastStart
     val pins = start?.pins.orEmpty().filter { it.id != page?.id }
     val source = if (from == page?.id?.ulid) page else pins.find { it.id.ulid == from }
-    val scope = when {
-        tree == null || newTree -> AddressScope.NewTree
-        mode == StartMode.Edit && from != null && from == page?.id?.ulid -> AddressScope.ThisTree
-        else -> AddressScope.Branch(tree.id, from?.let(::PageId))
-    }
+    val scope = request.addressScope(newTree, from)
     val query = OmniboxQuery(omniboxQueryText(url, edited, address.text), scope)
     val published by browser.omnibox.collectAsState()
     val result = published?.takeIf { it.query == query }?.result
@@ -142,27 +184,46 @@ internal fun StartScreen(
 
     LazyColumn(
         state = list,
-        modifier = Modifier.fillMaxSize().background(colors.surface),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxSize().background(if (launcher) colors.surfaceContainerLow else colors.surface),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item(key = "address") {
             Column(Modifier.widthIn(max = 540.dp).fillMaxWidth()) {
-                if (showing != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (request != null) {
+                        MarkButton(Glyph.Back, "Back", onCancel)
+                        val title = when (mode) {
+                            StartMode.Edit -> "Edit address"
+                            StartMode.Branch -> "New branch"
+                            else -> if (newTree) "New session" else "New tab"
+                        }
+                        Text(title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    MarkButton(Glyph.More, "Settings", onSettings)
+                }
+                if (launcher && tree != null) {
                     Row(
-                        Modifier.heightIn(min = 48.dp).clickable(onClick = onCancel),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp).background(colors.surface, RoundedCornerShape(12.dp))
+                            .padding(3.dp),
                     ) {
-                        Mark(Glyph.Back, 20.dp, colors.onSurfaceVariant)
-                        Text(page?.displayName ?: "Back", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        ScopeButton("New tab", Glyph.Plus, !newTree, Modifier.weight(1f)) {
+                            newTree = false
+                            focus.requestFocus()
+                            keyboard?.show()
+                        }
+                        ScopeButton("New session", Glyph.Session, newTree, Modifier.weight(1f)) {
+                            newTree = true
+                            focus.requestFocus()
+                            keyboard?.show()
+                        }
                     }
                 }
-                if (mode != StartMode.Edit || showing == null) {
+                if (request == null) {
                     Row(
-                        Modifier.fillMaxWidth().padding(top = if (showing == null) 60.dp else 22.dp, bottom = 26.dp),
+                        Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 26.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -170,9 +231,12 @@ internal fun StartScreen(
                         Text("Canopy", fontSize = 36.sp, letterSpacing = (-1.5).sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
+                val fieldShape = if (launcher) RoundedCornerShape(13.dp) else CircleShape
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(CircleShape)
-                        .background(colors.surfaceContainerHigh).padding(start = 16.dp, end = 4.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(fieldShape)
+                        .then(if (launcher) Modifier.border(1.dp, colors.primary, fieldShape) else Modifier)
+                        .background(if (launcher) colors.surface else colors.surfaceContainerHigh)
+                        .padding(start = 14.dp, end = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -203,10 +267,17 @@ internal fun StartScreen(
                         edited = true
                         focus.requestFocus()
                     })
-                    MarkButton(Glyph.Arrow, "Go", ::submit, selected = address.text.isNotBlank())
+                    if (address.text.isNotBlank()) MarkButton(Glyph.Arrow, "Go", ::submit, selected = true)
                 }
-                if (mode == StartMode.Edit) LaunchedEffect(Unit) { focus.requestFocus() }
-                if (tree != null && page != null) {
+                if (launcher || mode == StartMode.Edit) LaunchedEffect(Unit) { focus.requestFocus() }
+                if (launcher) {
+                    Text(
+                        if (tree == null || newTree) "Start a separate session" else "In ${tree.name}",
+                        Modifier.padding(start = 5.dp, top = 10.dp), style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (mode == StartMode.Branch && tree != null && page != null) {
                     Row(Modifier.fillMaxWidth().padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ScopeButton(
                             source?.displayName ?: "New branch", Glyph.Branch, !newTree, Modifier.weight(1.3f),
@@ -216,7 +287,7 @@ internal fun StartScreen(
                             newTree = false
                             if (choosing) keyboard?.hide()
                         }
-                        ScopeButton("New tree", Glyph.Tree, newTree, Modifier.weight(1f)) {
+                        ScopeButton("New session", Glyph.Session, newTree, Modifier.weight(1f)) {
                             newTree = true
                             choosing = false
                         }
@@ -249,6 +320,47 @@ internal fun StartScreen(
             }
             return@LazyColumn
         }
+        val bookmarks = start?.bookmarks.orEmpty()
+        val recent = start?.recent.orEmpty()
+        if (launcher) {
+            val shortcuts = (recent.map { Shortcut(it.url, it.site, it.displayName) } +
+                bookmarks.map { Shortcut(it.url, it.site, it.label) }).distinctBy { it.url }.take(6)
+            if (shortcuts.isNotEmpty()) {
+                item { StartSectionHeading("Shortcuts") }
+                items(shortcuts.chunked(3)) { row ->
+                    Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { shortcut ->
+                            Surface(
+                                onClick = { navigate(shortcut.url) }, modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(11.dp), color = colors.surface,
+                            ) {
+                                Column(
+                                    Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    SiteIcon(pictures, shortcut.site, 28.dp)
+                                    Text(shortcut.title, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if (row.size < 3) Spacer(Modifier.weight((3 - row.size).toFloat()))
+                    }
+                }
+            }
+            item {
+                Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Bookmarks", Modifier.weight(1f).padding(start = 4.dp),
+                        style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    TextButton(onClick = { onOpenBookmarks(scope) }) { Text("All (${bookmarks.size})") }
+                }
+            }
+            items(bookmarks, key = { "bookmark:${it.id.value}" }) { bookmark ->
+                StartLink(bookmark.label, bookmark.site, leading = { SiteIcon(pictures, bookmark.site, 28.dp) }) {
+                    navigate(bookmark.url)
+                }
+            }
+            return@LazyColumn
+        }
         val continuations = start?.continuations.orEmpty()
         if (continuations.isNotEmpty()) {
             item(key = "continue") {
@@ -263,7 +375,6 @@ internal fun StartScreen(
                 )
             }
         }
-        val bookmarks = start?.bookmarks.orEmpty()
         if (bookmarks.isNotEmpty()) {
             item {
                 Column(Modifier.widthIn(max = 540.dp).padding(top = 12.dp)) {
@@ -292,7 +403,6 @@ internal fun StartScreen(
                 }
             }
         }
-        val recent = start?.recent.orEmpty()
         if (recent.isNotEmpty()) {
             item { StartSectionHeading("Recently visited") }
             items(recent, key = { "recent:${it.id.ulid}" }) { row ->
@@ -367,8 +477,8 @@ private fun ScopeButton(
     val colors = MaterialTheme.colorScheme
     val ink = if (active) colors.primary else colors.onSurface
     Row(
-        modifier.heightIn(min = 48.dp).clip(CircleShape)
-            .background(if (active) colors.primaryContainer else colors.surfaceContainerHigh)
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(9.dp))
+            .background(if (active) colors.primaryContainer else colors.surface)
             .clickable(onClick = click).semantics { selected = active }.padding(horizontal = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,

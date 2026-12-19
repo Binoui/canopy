@@ -92,6 +92,7 @@ internal class FlowPlacement(val layout: FlowMap, val room: MapRoom) {
 @Composable
 internal fun FlowBoard(
     placement: FlowPlacement,
+    openPages: Set<PageId>?,
     pan: Offset,
     pictures: MapPictures,
     onPan: (Offset) -> Unit,
@@ -136,13 +137,25 @@ internal fun FlowBoard(
             val top = placement.point(card.rect.origin, pan)
             val width = (card.rect.width * placement.scale).dp
             val height = (card.rect.height * placement.scale).dp
-            if (card.here) {
+            val status = when {
+                card.here -> "Current"
+                card.dot is MapDot.Queued -> "Waiting"
+                openPages == null -> null
+                card.visit in openPages -> "Open"
+                else -> "Visited"
+            }
+            if (status != null) {
                 Text(
-                    "You are here",
+                    status,
                     Modifier.offset(top.x.dp, (top.y - 26f).dp)
-                        .background(colors.primaryContainer, RoundedCornerShape(8.dp))
+                        .background(if (card.here) colors.primaryContainer else colors.surface, RoundedCornerShape(8.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
-                    color = colors.onPrimaryContainer,
+                    color = when {
+                        card.here -> colors.onPrimaryContainer
+                        card.dot is MapDot.Queued -> waitingColor()
+                        openPages?.contains(card.visit) == true -> colors.primary
+                        else -> colors.onSurfaceVariant
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                 )
@@ -285,11 +298,14 @@ private fun IslandCard(
 }
 
 @Composable
+internal fun waitingColor() = if (LocalCanopyDarkTheme.current) Color(0xFFFFC56C) else Color(0xFFA26000)
+
+@Composable
 private fun WaitingDot(dot: MapDot, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     Box(
         modifier.size(9.dp).background(
-            if (dot is MapDot.Queued) colors.primary else colors.tertiary,
+            if (dot is MapDot.Queued) waitingColor() else colors.tertiary,
             CircleShape,
         ),
     )
