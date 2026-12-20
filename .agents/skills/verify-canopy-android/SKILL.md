@@ -13,7 +13,11 @@ Every build, install and read goes through one script. Run it from the checkout 
 A=.agents/skills/verify-canopy-android/scripts/canopy-android-verify
 ```
 
-Repeat the `A=` assignment in each tool call, since shell variables do not survive between calls.
+Repeat the `A=` assignment in each new shell. The app uses Groovy in `android/app/build.gradle`.
+
+## Run unit tests
+
+Run `$A test` without a device. For a single class, use `$A test --tests '*ExampleTest'`. Use `$A test --rerun` to repeat cached tests. Build and test commands select the JDK, SDK and NDK. They use single-use Gradle processes and need no device cleanup.
 
 ## Pick the device
 
@@ -25,14 +29,17 @@ Repeat the `A=` assignment in each tool call, since shell variables do not survi
 
 Serials follow boot order, so always address an emulator by its AVD name. `$A target AVD` finds the running emulator with that name, or takes a serial as is, and records it with a new evidence folder in `.cache/verify-android/`. Never drive an emulator that runs another AVD; another session owns it.
 
+For parallel device checks in one checkout, give each job a distinct `CANOPY_ANDROID_RUN` before targeting. Keep that value through cleanup. For example, `export CANOPY_ANDROID_RUN=second` puts its pointer in `.cache/verify-android/jobs/second/current`. Use a separate device for each job.
+
 The phone's `dev.binoui.canopy` is the owner's own browser with their trees. Install and read only `dev.binoui.canopy.debug` there, never clear or uninstall `dev.binoui.canopy`, and never change phone settings. The script refuses a release install on a phone.
 
 ## Boot
 
-1. Call T3’s `device_list` to check availability. Use an unclaimed AVD. For an already running test AVD, run `$A target Pixel_8_API_36` and `$A wait`.
-2. For a cold AVD run `$A boot Pixel_8_API_36` (or use `Pixel_8_API_36_b`). The script supplies the JDK and boots without a separate Qt window. This also handles a cold `device_open` reporting a missing `JAVA_HOME`. On runners that reap background processes, keep the shell that starts the emulator and fixture alive through cleanup.
-3. Refresh `device_list`. Call `device_open` with the local host and the running serial printed by the verifier. Check the AVD name in the result. Save the returned `agent-device` command as `D` for this session. Use `device_screenshot` to inspect the screen.
-4. For a connected phone, skip boot, confirm the serial in `device_list`, run `$A target 55784a39` and open that device in T3. Never change phone settings.
+1. Call T3's `device_list` and choose an unclaimed device. Call `device_open` with the returned host and device IDs. Check the AVD name or phone serial.
+2. Save the returned `agent-device` command as `D` for this session. Use `device_screenshot` to inspect the screen.
+3. Run `$A target Pixel_8_API_36` for that AVD, or substitute the actual AVD name or phone serial. Run `$A wait`. Keep the shell that starts the fixture alive through cleanup.
+
+Cold starts need Java in the T3 service environment. A shell export only affects that shell. If a device tool fails, follow its recovery instructions. For an explicitly requested headless boot, `$A boot Pixel_8_API_36` supplies the JDK, starts the AVD and prints its serial.
 
 An idle emulator burns CPU, and the owner's stuck-watch alert fires at 30 minutes. Keep one stretch under 25 minutes. `$A doctor` fails past that. Shut it down between batches with `device_close` and `shutdown: true`.
 
@@ -43,12 +50,12 @@ $A build                 # debug APK, prints its path
 $A install               # debug, preserves the existing test profile
 $A fixture
 $A doctor
-. .cache/verify-android/current   # SERIAL and EVIDENCE for this shell
+. ".cache/verify-android/${CANOPY_ANDROID_RUN:+jobs/$CANOPY_ANDROID_RUN/}current"
 ```
 
-`build` sets `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` and builds the Rust core for both ABIs. It uses one Cargo target folder per worktree in `~/.cache/canopy-android/`, because a shared one runs another branch's library. A cold folder takes several gigabytes and about ten minutes. Point `CARGO_TARGET_DIR` at a warm folder from the same base commit when the disk is tight.
+`build` builds the Rust core for both ABIs under this checkout's `target/android`. Unset inherited Cargo target overrides. Two Gradle commands in one checkout take turns writing generated files. Separate checkouts build independently.
 
-Use `$A build --release` and `$A install --release` only for release checks on an emulator. The evidence commands and doctor target debug.
+For an update to the user's regular app, use `$A build --release`. Check the package and signing certificate against a trusted previous release before calling the APK an update. Gradle can fall back to a debug key when release signing is missing. Hand off the APK without replacing the user's phone installation. Use `$A install --release` only for emulator release checks. The evidence commands and doctor target debug.
 
 `$A install --fresh` uninstalls the debug copy first, which wipes its trees. Use it to start a journey from an empty forest, and when `install` says the signing key changed.
 
@@ -90,7 +97,7 @@ $A tabs 04-tabs                # ordered visit IDs per session, saved as JSON
 $A log 80 05-driver            # CanopyDriver, crashes, picture errors
 ```
 
-`db` copies the debug copy's database through `run-as` and queries the copy, so it never locks the app. A name saves the output as `NAME.txt` in the evidence folder. `log` reads the `CanopyDriver` lines the debug build writes: each `Input` and `Update` is a replay line that the tests in `src/views/` can load. Run `. .cache/verify-android/current` to get `$SERIAL` and `$EVIDENCE` in a shell. Name screenshots by number in the order you took them, in `$EVIDENCE`.
+`db` copies the debug database through `run-as` and queries the copy, so it never locks the app. A name saves the output as `NAME.txt` in the evidence folder. `log` reads the debug build's `CanopyDriver` lines. Each `Input` and `Update` is a replay line that the tests in `src/views/` can load. Source the job's pointer as shown in [Build and install](#build-and-install) to get `$SERIAL` and `$EVIDENCE`. Number screenshots in capture order in `$EVIDENCE`.
 
 `$A tabs [NAME]` reads `files/tabs-v1.json` through the debug package and formats it with `jq`. Run it after opening the first page. Each root has an `ordered` array of tab IDs. Saved entries can outlive a session in Open tabs. Sum the lengths of `ordered` only for roots returned by `$A db "SELECT root_id FROM tree_state WHERE place='tab'" 04-open-roots`.
 
@@ -102,7 +109,7 @@ A proof is the user action, a screenshot after it, and the stored effect in `db`
 $A cleanup
 ```
 
-It stops the fixture server and its port reverse, saves the driver logcat into the evidence folder, and stops the Gradle daemon. Then call `device_close` with `shutdown: true` for an emulator you booted. Check the named files in `$EVIDENCE` and confirm your AVD stopped in `device_list`.
+Cleanup stops this job's fixture, removes its port reverse and saves its driver log. Then call `device_close` with `shutdown: true` for an emulator you booted. Check the named files in `$EVIDENCE` and confirm your AVD stopped in `device_list`.
 
 ## Gotchas
 

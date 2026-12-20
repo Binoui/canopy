@@ -2,6 +2,8 @@
 set -euo pipefail
 export CANOPY_BLOCKLISTS=""
 cd "$(dirname "$0")/.."
+source scripts/cargo-env.sh
+canopy_cargo_env "$PWD"
 V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
 cargo build --locked --bin canopy
 desktop/cef/build

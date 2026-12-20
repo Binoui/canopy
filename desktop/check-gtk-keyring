@@ -1,28 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/cargo-env.sh
+canopy_cargo_env "$PWD"
 cargo build --locked -p canopy --features desktop --bin canopy-gtk
 source desktop/check-profile.sh
-export HOME="$RUN/home" GNOME_KEYRING_CONTROL="$RUN/keyring" CANOPY_BLOCKLISTS=""
-mkdir -m 700 "$HOME" "$GNOME_KEYRING_CONTROL" "$RUN/source"
-gtk="$(dirname "$BIN")/canopy-gtk"
-export GIO_USE_VFS=local DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/rt/test-bus"
-dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" >"$RUN/dbus.log" 2>&1 &
-bus=$!
-cleanup_keyring() {
-    if [[ -n ${keyring:-} ]]; then kill "$keyring" 2>/dev/null || true; wait "$keyring" || true; fi
-    kill "$bus" 2>/dev/null || true
-    wait "$bus" || true
-    cleanup
-}
-trap cleanup_keyring EXIT
-for _ in {1..100}; do [[ -S $RUN/rt/test-bus ]] && break; sleep .05; done
-[[ -S $RUN/rt/test-bus ]]
-gnome-keyring-daemon --foreground --unlock --components=secrets \
-    --control-directory="$GNOME_KEYRING_CONTROL" < <(printf 'private test keyring') >"$RUN/keyring.log" 2>&1 &
-keyring=$!
-gdbus wait --session --timeout 8 org.freedesktop.secrets
-kill -0 "$keyring"
+export CANOPY_BLOCKLISTS=""
+[[ -n ${secret_pid:-} ]] || private_keyring
+mkdir -m 700 "$RUN/source"
+gtk="$CARGO_TARGET_DIR/debug/canopy-gtk"
 
 sqlite3 "$RUN/source/Cookies" <<'SQL'
 CREATE TABLE meta(key, value);

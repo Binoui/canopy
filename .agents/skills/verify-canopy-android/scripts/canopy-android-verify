@@ -5,6 +5,10 @@ set -euo pipefail
 SKILL=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 REPO=$(git -C "$SKILL" rev-parse --show-toplevel)
 STATE="$REPO/.cache/verify-android"
+if [[ -n ${CANOPY_ANDROID_RUN:-} ]]; then
+  [[ $CANOPY_ANDROID_RUN =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "Invalid CANOPY_ANDROID_RUN" >&2; exit 2; }
+  STATE="$STATE/jobs/$CANOPY_ANDROID_RUN"
+fi
 POINTER="$STATE/current"
 PKG=dev.binoui.canopy.debug
 DEFAULT_AVD=Pixel_8_API_36
@@ -79,12 +83,12 @@ cmd_target() {
   local want=${1:-$DEFAULT_AVD} serial=""
   serial=$(find_avd_serial "$want" || true)
   [ -n "$serial" ] || die "no online device or running emulator named $want. Boot it with: canopy-android-verify boot $want"
-  local id physical=1
-  id=$(date +%Y%m%d-%H%M%S)
+  local evidence physical=1
   case $serial in emulator-*) physical=0 ;; esac
-  mkdir -p "$STATE/$id"
-  printf 'SERIAL=%q\nNAME=%q\nPHYSICAL=%s\nEVIDENCE=%q\n' "$serial" "$want" "$physical" "$STATE/$id" >"$POINTER"
-  echo "target $want on $serial, evidence in $STATE/$id"
+  mkdir -p "$STATE"
+  evidence=$(mktemp -d "$STATE/$(date +%Y%m%d-%H%M%S).XXXXXX")
+  printf 'SERIAL=%q\nNAME=%q\nPHYSICAL=%s\nEVIDENCE=%q\n' "$serial" "$want" "$physical" "$evidence" >"$POINTER"
+  echo "target $want on $serial, evidence in $evidence"
 }
 
 cmd_wait() {
@@ -97,11 +101,33 @@ cmd_wait() {
   echo "$SERIAL booted"
 }
 
+gradle() {
+  source "$REPO/scripts/cargo-env.sh"
+  canopy_cargo_env "$REPO" android
+  mkdir -p "$REPO/.cache/verify-android"
+  flock "$REPO/.cache/verify-android/shared-outputs.lock" \
+    "$REPO/android/gradlew" --no-daemon -p "$REPO/android" "$@"
+}
+
+cmd_test() {
+  local args=()
+  while (( $# )); do
+    case $1 in
+      --tests) [[ $# -ge 2 && $2 != -* ]] || die "--tests needs a pattern"
+        args+=("$1" "$2"); shift 2 ;;
+      --rerun) args+=("$1"); shift ;;
+      *) die "usage: test [--tests PATTERN] [--rerun]" ;;
+    esac
+  done
+  gradle :app:testDebugUnitTest "${args[@]}"
+}
+
 cmd_build() {
   local variant=debug task=assembleDebug
+  [[ $# == 0 || ( $# == 1 && $1 == --release ) ]] || die "usage: build [--release]"
   [ "${1:-}" = --release ] && { variant=release; task=assembleRelease; }
-  CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/canopy-android/$(basename "$REPO")} \
-    "$REPO/android/gradlew" -q -p "$REPO/android" ":app:$task"
+  gradle -q ":app:$task"
+  [ -f "$(apk "$variant")" ] || die "missing $(apk "$variant")"
   apk "$variant"
 }
 
@@ -220,7 +246,6 @@ cmd_cleanup() {
     dev reverse --remove "tcp:$FIXTURE_PORT" >/dev/null 2>&1 || true
   fi
   timeout 10 "$ADB" -s "$SERIAL" logcat -d -v time -s CanopyDriver:D CanopyPictures:W AndroidRuntime:E >"$EVIDENCE/logcat.txt" 2>/dev/null || true
-  "$REPO/android/gradlew" -q -p "$REPO/android" --stop >/dev/null 2>&1 || true
   rm -f "$POINTER"
   echo "cleaned up. Evidence stays in $EVIDENCE"
   [ "$PHYSICAL" = 0 ] && echo "now shut the emulator down: device_close with deviceId $SERIAL and shutdown true"
@@ -230,6 +255,6 @@ cmd_cleanup() {
 cmd=${1:-}
 shift || true
 case $cmd in
-  boot | target | wait | build | install | db | tabs | log | fixture | url | doctor | cleanup) "cmd_$cmd" "$@" ;;
-  *) die "usage: canopy-android-verify boot|target|wait|build|install|db|tabs|log|fixture|url|doctor|cleanup" ;;
+  boot | target | wait | test | build | install | db | tabs | log | fixture | url | doctor | cleanup) "cmd_$cmd" "$@" ;;
+  *) die "usage: canopy-android-verify boot|target|wait|test|build|install|db|tabs|log|fixture|url|doctor|cleanup" ;;
 esac

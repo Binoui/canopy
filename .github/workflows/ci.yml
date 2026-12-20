@@ -48,8 +48,14 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      - name: Test build and verification scripts
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Run clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test the core without desktop features
+        run: cargo test --locked -p canopy --lib
 
       - name: Run tests
         run: cargo test --locked
@@ -131,7 +137,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Run Android unit tests
-        run: ./android/gradlew -p android testDebugUnitTest
+        run: .agents/skills/verify-canopy-android/scripts/canopy-android-verify test
 
   site:
     name: Static site

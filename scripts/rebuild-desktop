@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+unset CDPATH
+cd -P -- "$(dirname -- "$0")/.."
+if [[ ! -d .git ]]; then
+    echo "Refusing to install from a worktree. Run from the main checkout." >&2
+    exit 1
+fi
+source scripts/cargo-env.sh
+canopy_cargo_env "$PWD"
+
+dir="${HOME:?}/.local/bin"
+bin="$dir/canopy-gpui"
+launcher="$dir/canopy"
+mkdir -p "$dir"
+exec 9<"$dir"
+flock -n 9 || { echo "Another Canopy rebuild is in progress." >&2; exit 1; }
+
+desktop/cef/build
+cargo build --release --locked -p canopy-desktop --bin canopy
+artifact=target/release/canopy
+if [[ ! -f $artifact || -L $artifact ]]; then
+    echo "Expected a regular file at $artifact." >&2
+    exit 1
+fi
+
+for path in "$bin" "$bin.prev"; do
+    if [[ -L $path || ( -e $path && ( ! -f $path || ! -x $path ) ) ]]; then
+        echo "Refusing to replace $path. Expected a regular executable." >&2
+        exit 1
+    fi
+done
+
+stage=$(mktemp "$bin.XXXXXXXX")
+trap 'rm -f -- "$stage"' EXIT
+install -m 755 -T "$artifact" "$stage"
+if [[ ! -L $launcher ]]; then
+    ln -sT canopy-gpui "$launcher"
+elif [[ $(realpath -- "$launcher") != "$(realpath -- "$bin")" ]]; then
+    echo "Refusing to install. Expected $launcher to point to $bin." >&2
+    exit 1
+fi
+if [[ -f $bin ]]; then
+    ln -fT "$bin" "$bin.prev"
+    echo "Previous build saved as $bin.prev."
+fi
+mv -fT "$stage" "$bin"
+cmp "$launcher" "$artifact"
+echo "Installed $bin. Restart Canopy to use the new build."
