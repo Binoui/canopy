@@ -1,32 +1,37 @@
 # How to release Canopy
 
-This guide covers signing setup, cutting a tagged release on GitHub, updating the AUR packages, and configuring Obtainium for Android updates.
+Android nightlies publish automatically. To install them, follow the [Obtainium instructions](android.md#automatic-updates). Use a version tag to publish a stable release.
 
 The Linux archive and AUR recipe still install `canopy-gtk` as `canopy`. Switch them to the GPUI binary when the release includes the CEF runtime and launcher and can start outside a source checkout.
 
-## Configure Android signing secrets
+## Set up Android signing once
 
-GitHub Actions requires four repository secrets to sign tagged Android APKs. If any secret is missing on a tag push, the `android` job fails so a debug-signed APK is never published.
-
-1. Encode your local release keystore to base64 and upload it to GitHub:
-
-   ```sh
-   base64 -w 0 /path/to/canopy-release.jks | gh secret set ANDROID_KEYSTORE_BASE64
-   ```
-
-2. Set the remaining three secrets from the values in your local `~/.gradle/gradle.properties`:
+1. In GitHub, create the `android-signing` environment. Allow deployments only from the `main` branch. Do not allow tags.
+2. Verify that your release keystore matches the [public certificate](android.md#existing-installations). Keep a private backup outside the repository. Never upload a debug key.
+3. Store the keystore and its credentials in the environment. The last three commands prompt for their values.
 
    ```sh
-   gh secret set ANDROID_KEYSTORE_PASSWORD
-   gh secret set ANDROID_KEY_ALIAS
-   gh secret set ANDROID_KEY_PASSWORD
+   base64 -w 0 /path/to/canopy.p12 | gh secret set --env android-signing ANDROID_KEYSTORE_BASE64
+   gh secret set --env android-signing ANDROID_KEYSTORE_PASSWORD
+   gh secret set --env android-signing ANDROID_KEY_ALIAS
+   gh secret set --env android-signing ANDROID_KEY_PASSWORD
    ```
+
+## Check an Android nightly
+
+After a push to `main`, CI builds one unsigned APK. Once the tests and site build pass, a separate job signs it without checking out the source. The publish job checks the package ID, version, certificate and commit. It skips a build if `main` has moved on.
+
+1. Check out the tested commit with full Git history. Keep `main` history intact. The number of commits reachable from the build sets its Android version code.
+2. Find the prerelease with `gh release view "android-nightly-$(git rev-list --count HEAD)"`. Expect one APK for arm64 and x86_64. Its version name appends the build number to the base version, for example `0.1.0.1140`.
+3. If publication failed, rerun CI for the current tip. A retry can finish an interrupted draft. It leaves published APKs alone.
+
+To check the unsigned build locally, run `./android/gradlew --no-daemon -p android :app:assembleRelease "-PcanopyBuild=$(git rev-list --count HEAD)"`. The output is `android/app/build/outputs/apk/release/app-release-unsigned.apk`.
 
 ## Cut a release
 
 1. Update the version in these files:
    - Set `package.version` in `Cargo.toml`.
-   - Set `versionName` and increment `versionCode` by 1 in `android/app/build.gradle`.
+   - Set the base `versionName` in `android/app/build.gradle`. CI supplies the version code.
    - Set `pkgver` and reset `pkgrel` to `1` in `packaging/aur/canopy-browser/PKGBUILD` and `packaging/aur/canopy-browser-bin/PKGBUILD`.
 2. Run the local checks and verify that `Cargo.lock` matches `Cargo.toml`:
 
@@ -36,7 +41,7 @@ GitHub Actions requires four repository secrets to sign tagged Android APKs. If 
    cargo clippy --locked --all-targets -- -D warnings
    ```
 
-3. Commit the version bump on `main` and push it.
+3. Merge the version bump and wait for its Android nightly. Tag the exact commit that produced the nightly. The release workflow verifies and reuses the signed APK from that commit.
 4. Create an annotated tag that matches `Cargo.toml` and `android/app/build.gradle`, then push the tag:
 
    ```sh
@@ -49,7 +54,7 @@ GitHub Actions requires four repository secrets to sign tagged Android APKs. If 
    - `canopy-vX.Y.Z-android.apk`
    - `SHA256SUMS`
 
-To test the workflow before tagging, trigger it manually from the Actions tab or with `gh workflow run release.yml`.
+For a dry run, use `gh workflow run release.yml` after the nightly appears. Manual runs check the release files without publishing them.
 
 ## Update the AUR packages
 
@@ -67,11 +72,3 @@ Run these steps after the GitHub Release is published, because `updpkgsums` down
    Repeat the same commands in `packaging/aur/canopy-browser-bin`.
 2. Commit the updated `PKGBUILD` and `.SRCINFO` files to this repository.
 3. Copy `PKGBUILD` and `.SRCINFO` from each directory into its corresponding AUR git clone (`aur@aur.archlinux.org:canopy-browser.git` and `aur@aur.archlinux.org:canopy-browser-bin.git`), commit, and push to the AUR.
-
-## Subscribe to Android updates with Obtainium
-
-Android users can track and install signed APKs from GitHub Releases using Obtainium.
-
-1. Open Obtainium and select **Add App**.
-2. Enter `https://github.com/Binoui/canopy` as the app source URL.
-3. Select **Add**. Obtainium detects `canopy-vX.Y.Z-android.apk` on each new release and prompts to update when a new tag ships.

@@ -281,6 +281,7 @@ yay -S canopy-browser-bin
 ### Prebuilt downloads
 
 Download prebuilt Linux `x86_64` archives and Android APKs from [GitHub Releases](https://github.com/Binoui/canopy/releases).
+For [automatic Android updates](docs/android.md#automatic-updates), add Canopy to Obtainium.
 
 ### Build from source
 
