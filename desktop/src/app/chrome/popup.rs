@@ -113,7 +113,7 @@ impl Shell {
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                     s.login_panel = None;
                     let (x, y) = local(e.position);
-                    s.popup_input(&format!("down {x} {y}"));
+                    s.popup_input(&format!("down {x} {y} {}", e.click_count));
                     cx.notify();
                 }),
             )
@@ -136,7 +136,7 @@ impl Shell {
                     MouseButton::Left,
                     cx.listener(move |s, e: &MouseUpEvent, _, _| {
                         let (x, y) = local(e.position);
-                        s.popup_input(&format!("up {x} {y}"));
+                        s.popup_input(&format!("up {x} {y} {}", e.click_count));
                     }),
                 )
                 .child(

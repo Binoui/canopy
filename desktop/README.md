@@ -267,6 +267,8 @@ Run `desktop/check-capture` to test device grants and shutdown with FFmpeg test 
 
 Run `desktop/check-input` to check French dead keys, held keys, shortcuts and plain-text clipboard operations in a page, a popup and a reference pane. Run `desktop/check-ime` with Fcitx 5, its Unicode and Classic UI addons, and Python Xlib to check candidate placement and insertion. The helper sends selected text to the desktop only after a copy or cut request. The keyboard handler uses logical keys because GPUI does not expose physical scan codes.
 
+Run `desktop/check-clicks` to check that single, double and triple clicks reach a page and a popup.
+
 Run `desktop/check-everyday` for the private browser test. It checks visible Find highlights, site zoom, context menus, downloaded bytes and visit history, sign-in popups, mute and permission choices. It captures the PCM sent to a test player without using your speakers.
 
 Run `desktop/check-tree` to test the window against local pages. It uses the repository's desktop verification helper, Xvfb, xdotool, ImageMagick and sqlite3. It checks Back, restart, reopened branches, reload, failed requests, session switching, search by keyboard and mouse, bookmarks, notes, History and undo. It also checks saved text, bookmark placement and whether Escape reaches the page. It compares the saved visit IDs, parents, titles and URLs before and after reopening the branches. The temporary profile is removed on exit.
