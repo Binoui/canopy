@@ -305,7 +305,8 @@ button,a { display:block; margin:0; width:270px; height:56px }
 h2 { display:none }
 </style>
 <a href="/target" target="_blank">Read later</a>
-<button onclick="window.open('/popup','test','width=400,height=400')">Popup</button>
+<button onclick="if ('PaymentRequest' in window) document.title = 'PaymentRequest';
+                 else window.open('/popup','test','width=400,height=400')">Checkout</button>
 <a href="/file">Download</a>
 <button onclick="Notification.requestPermission().then(v=>document.title=v)">Notify</button>
 <button onclick="tone()">Play</button>
