@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+clicks() { xdotool mousemove "$1" "$2" sleep .6 click --repeat "$3" --delay 90 1; }
+open_window "$url/clicks"
+expect 'page 0 _'
+clicks 400 110 1
+expect 'page 0 _'
+clicks 400 110 2
+expect 'page 1 alpha'
+clicks 400 110 3
+expect 'page 2 alpha bravo'
+"$V" click 348 210
+expect 'popup 0 _'
+clicks 500 300 2
+expect 'popup 1 alpha'
+close_window

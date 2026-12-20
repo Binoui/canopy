@@ -132,6 +132,21 @@ note.addEventListener('compositionend', () => { ends++; report(); });
 note.onfocus = secret.onfocus = report;
 </script>""")
             return
+        if self.path in ("/clicks", "/clicks/popup"):
+            return self.page("Clicks", """
+<style>h2{display:none}body{margin:0;font:60px/100px monospace}button{width:240px;height:100px}</style>
+<div id=text>alpha bravo</div>
+<button onclick="window.open('/clicks/popup', 'clicks', 'width=480,height=350')">Popup</button>
+<script>
+let doubles = 0;
+function report() {
+    const page = window.opener ? window.opener.document : document;
+    page.title = [window.opener ? 'popup' : 'page', doubles, getSelection().toString().trim() || '_'].join(' ');
+}
+text.ondblclick = () => { doubles++; report(); };
+document.onselectionchange = report;
+report();
+</script>""")
         if self.path == "/recovery":
             return self.recovery()
         if self.path == "/trail/slow":
