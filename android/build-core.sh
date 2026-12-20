@@ -9,12 +9,13 @@ set -euo pipefail
 
 out=${1:?usage: android/build-core.sh OUT_DIR}
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+source "$root/scripts/cargo-env.sh"
+canopy_cargo_env "$root" android
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd)
 : "${ANDROID_HOME:=$HOME/Android/Sdk}"
 : "${ANDROID_NDK_HOME:=$ANDROID_HOME/ndk/29.0.14206865}"
 export ANDROID_HOME ANDROID_NDK_HOME
-target_dir=${CARGO_TARGET_DIR:-$root/target}
 cd -- "$root"
 
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo ndk -t arm64-v8a -t x86_64 --platform 26 \
@@ -40,5 +41,5 @@ cargo build --locked -p canopy-android --features bindgen,sync,blocking --lib
 rm -rf -- "$out/kotlin"
 cargo run --locked -p canopy-android --features bindgen,sync,blocking --bin uniffi-bindgen -- \
     generate --language kotlin --no-format --out-dir "$out/kotlin" \
-    "$target_dir/debug/libcanopy_android.so"
+    "$CARGO_TARGET_DIR/debug/libcanopy_android.so"
 find "$out/kotlin" -name '*.kt' -printf 'kotlin: %P, %s bytes\n'
