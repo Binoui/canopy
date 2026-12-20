@@ -5,9 +5,22 @@ use gpui::{Entity, Stateful, WindowId, anchored, point, size};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PageDrag {
     sidebar: bool,
+    source: TreeId,
     visit: VisitId,
     current: VisitId,
     pair: Option<Pair>,
+}
+
+enum SidebarDrop {
+    Reorder {
+        row: VisitId,
+        at: DropAt,
+        bounds: Bounds<Pixels>,
+    },
+    Branch {
+        tree: TreeId,
+        bounds: Bounds<Pixels>,
+    },
 }
 
 struct Preview {
@@ -133,6 +146,7 @@ impl Shell {
         let current = self.forest.current()?;
         Some(PageDrag {
             sidebar,
+            source: self.forest.tree_of(visit)?,
             visit,
             current,
             pair: self.pair(),
@@ -161,11 +175,23 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         list.on_drop(cx.listener(|s, drag: &PageDrag, w, cx| {
-            if let Some((id, at, _)) = s.tab_drop(*drag, w.mouse_position()) {
-                let mut next = s.organization.clone();
-                if next.move_row(&s.forest, drag.visit, id, at) {
-                    s.save_organization(next, Some("Moved in sidebar"), cx);
+            match s.tab_drop(*drag, w.mouse_position()) {
+                Some(SidebarDrop::Reorder { row, at, .. }) => {
+                    let mut next = s.organization.clone();
+                    if next.move_row(&s.forest, drag.visit, row, at) {
+                        s.save_organization(next, Some("Moved in sidebar"), cx);
+                    }
                 }
+                Some(SidebarDrop::Branch { tree, .. }) => {
+                    s.change(
+                        Change::MoveBranch {
+                            head: drag.visit,
+                            to: tree,
+                        },
+                        cx,
+                    );
+                }
+                None => {}
             }
         }))
         .on_drag_move(cx.listener(|s, e: &gpui::DragMoveEvent<PageDrag>, _, cx| {
@@ -234,29 +260,42 @@ impl Shell {
             }))
     }
 
-    fn tab_drop(
-        &self,
-        drag: PageDrag,
-        pointer: Point<Pixels>,
-    ) -> Option<(VisitId, DropAt, Bounds<Pixels>)> {
+    fn tab_drop(&self, drag: PageDrag, pointer: Point<Pixels>) -> Option<SidebarDrop> {
         let scroll = &self.sidebar_scroll;
         if !drag.sidebar
-            || self.page_drag(drag.visit, true) != Some(drag)
             || !scroll.bounds().contains(&pointer)
+            || self.page_drag(drag.visit, true) != Some(drag)
+            || !self.session_expanded(drag.source)
         {
             return None;
         }
-        let tree = self.forest.tree_of(drag.visit)?;
-        let first = self.session_position(tree)?.0 + 1;
-        let start = scroll.bounds_for_item(first)?.top() + scroll.offset().y;
-        let y = f32::from(pointer.y - start);
-        if y < 0. {
+        let (index, mut bounds) = (scroll.top_item()..=scroll.bottom_item()).find_map(|i| {
+            let mut bounds = scroll.bounds_for_item(i)?;
+            bounds.origin += scroll.offset();
+            bounds.contains(&pointer).then_some((i, bounds))
+        })?;
+        let (tree, header, _) = self
+            .session_positions()
+            .take_while(|&(_, i, _)| i <= index)
+            .last()?;
+        if index == header {
+            return (self.loading.is_none()
+                && self.panes.returning.is_none()
+                && self
+                    .organization
+                    .can_move_branch(&self.forest, drag.visit, tree))
+            .then(|| SidebarDrop::Branch {
+                tree,
+                bounds: bounds.intersect(&scroll.bounds()),
+            });
+        }
+        if tree != drag.source || self.visible_page(drag.visit).is_none() {
             return None;
         }
-        let index = (y / chrome::ROW_HEIGHT) as usize;
-        let row = self.organization.visible_tabs(tree).nth(index)?;
-        let mut bounds = scroll.bounds_for_item(first + index)?;
-        bounds.origin += scroll.offset();
+        let row = self
+            .organization
+            .visible_tabs(tree)
+            .nth(index - header - 1)?;
         let delta = pointer.y - bounds.top();
         let at = if delta < bounds.size.height * 0.5 {
             DropAt::Before
@@ -269,7 +308,7 @@ impl Shell {
         let indent = px(16.);
         bounds.origin.x += indent;
         bounds.size.width -= indent;
-        Some((row, at, bounds))
+        Some(SidebarDrop::Reorder { row, at, bounds })
     }
 
     fn drop_area(&self, window: &Window) -> DropArea {
@@ -354,8 +393,7 @@ impl Render for Preview {
         let c = chrome::colors(cx);
         let pointer = window.mouse_position();
         let area = shell.drop_area(window);
-        let outline = |target| {
-            let pane = area.preview(target);
+        let outline = |pane: Bounds<Pixels>| {
             div()
                 .w(pane.size.width)
                 .h(pane.size.height)
@@ -379,7 +417,7 @@ impl Render for Preview {
                         shell.page_bounds(window).top() + px(3.),
                     );
                     overlay = overlay
-                        .child(anchored().position(pane.origin).child(outline(target)))
+                        .child(anchored().position(pane.origin).child(outline(pane)))
                         .child(
                             anchored().position(at).child(
                                 div()
@@ -404,29 +442,43 @@ impl Render for Preview {
         if detached && !shell.page_bounds(window).contains(&pointer) {
             return overlay;
         }
-        let hint = if let Some((to, at, bounds)) = shell.tab_drop(self.drag, pointer) {
-            let mark = div().w(bounds.size.width).h(px(2.)).bg(rgb(c.green));
-            let (y, verb) = match at {
-                DropAt::Before => (bounds.top(), "Move before"),
-                DropAt::After => (bounds.bottom(), "Move after"),
-            };
-            if y >= shell.sidebar_scroll.bounds().top()
-                && y <= shell.sidebar_scroll.bounds().bottom()
-            {
-                overlay = overlay.child(anchored().position(point(bounds.left(), y)).child(mark));
+        let hint = match shell.tab_drop(self.drag, pointer) {
+            Some(SidebarDrop::Reorder { row, at, bounds }) => {
+                let mark = div().w(bounds.size.width).h(px(2.)).bg(rgb(c.green));
+                let (y, verb) = match at {
+                    DropAt::Before => (bounds.top(), "Move before"),
+                    DropAt::After => (bounds.bottom(), "Move after"),
+                };
+                if y >= shell.sidebar_scroll.bounds().top()
+                    && y <= shell.sidebar_scroll.bounds().bottom()
+                {
+                    overlay =
+                        overlay.child(anchored().position(point(bounds.left(), y)).child(mark));
+                }
+                Some(format!("{verb} {}", shell.page_label(row)))
             }
-            Some(format!("{verb} {}", shell.page_label(to)))
-        } else {
-            None
+            Some(SidebarDrop::Branch { tree, bounds }) => {
+                overlay = overlay.child(
+                    anchored()
+                        .position(bounds.origin)
+                        .child(outline(bounds).rounded_lg()),
+                );
+                let count = shell.forest.descendant_count(page.id).unwrap_or_default() + 1;
+                let unit = if count == 1 { "page" } else { "pages" };
+                shell
+                    .forest
+                    .tree(tree)
+                    .map(|t| format!("Move {count} {unit} to {}", t.title))
+            }
+            None => None,
         };
         let target = area.target(pointer, detached).filter(|_| {
-            shell.panes.enabled
-                && shell.forest.tree_of(self.drag.visit) == shell.forest.tree_of(self.drag.current)
+            shell.panes.enabled && Some(self.drag.source) == shell.forest.tree_of(self.drag.current)
         });
         if let Some(target) = target {
             let pane = area.preview(target);
             let pop = target == Placement::Float;
-            overlay = overlay.child(anchored().position(pane.origin).child(outline(target)));
+            overlay = overlay.child(anchored().position(pane.origin).child(outline(pane)));
             if !detached {
                 overlay = overlay.child(
                     anchored().position(area.pop_out.origin).child(

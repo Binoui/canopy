@@ -29,6 +29,7 @@ Right-click a favorite to move it left or right or to remove it. Removing the la
 - Hover over a tab or session to show **×** and **…**. Click **×** or middle-click the row to close it. Closing the last tab moves the session to **History**. Press **Ctrl+Shift+T** to undo the last close.
 - Double-click a page name or choose **Rename** from its **…** menu. To rename the session, choose **Rename session** on its row. Press **Enter** to save or **Esc** to cancel. Clear the name to use the original title.
 - Drag a tab before or after another tab to change the order. Press **Esc** to cancel.
+- To move a branch, drag its tab onto another session's name. You can drop it on a collapsed session. The tab and all its descendants move together. The first page of a session stays in place.
 - Drag a tab or the six-dot handle in the page header onto **New session**. Release when the button lights up, or press **Esc** to cancel. You can also choose **Move to new session** from the tab's **…** menu. Other tabs stay in the original session. For the first page of a tree, a waiting page or the only tab, Canopy reopens the address. Save any edits first.
 - Choose **Hide page** or drag a tab to **Hidden**. The open panes stay in place. Click **Undo** to reverse the last reorder or hide. Click **Hidden** to restore a tab later.
 
@@ -247,7 +248,7 @@ Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu
 
 Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
 
-With `jq` installed, run `desktop/check-session-tabs` to check navigation, background tabs, the launcher, close and undo, restart and moving a tab to a new session. Run `desktop/check-sessions` to check rename, drag, hide, restore, and restart in a private profile. Run `desktop/check-workspace` for the third pane, map, keyboard focus, and Undo. Run `desktop/check-window-map` for input in the uncovered window.
+With `jq` installed, run `desktop/check-session-tabs` to check navigation, background tabs, the launcher, close and undo, restart and moving a tab to a new session. Run `desktop/check-sessions` to check renaming, reordering tabs, moving branches between sessions, hiding tabs, and restoring them after a restart in a private profile. Run `desktop/check-workspace` for the third pane, map, keyboard focus, and Undo. Run `desktop/check-window-map` for input in the uncovered window.
 
 Run `desktop/check-pane-restore` to verify page order, focus, widths and request counts across restarts. It also checks that quitting while a third page is still reopening preserves that pane and its focus.
 

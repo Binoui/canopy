@@ -2,7 +2,7 @@ use super::*;
 use crate::app::column::Hide;
 use gpui::ClickEvent;
 
-pub(in crate::app) const ROW_HEIGHT: f32 = 32.;
+const ROW_HEIGHT: f32 = 32.;
 const SESSION_HEIGHT: f32 = 36.;
 const ACTION_WIDTH: f32 = 23.;
 const ACTION_GAP: f32 = 3.;
@@ -35,18 +35,27 @@ impl Shell {
         self.mode.shows_pages() && self.expanded_sessions.contains(&id)
     }
 
-    pub(in crate::app) fn session_position(&self, id: TreeId) -> Option<(usize, Pixels)> {
+    pub(in crate::app) fn session_positions(
+        &self,
+    ) -> impl Iterator<Item = (TreeId, usize, Pixels)> {
         let mut rows = 0;
-        for (i, session) in self.forest.tabs().iter().enumerate() {
-            if session.id == id {
+        self.forest
+            .tabs()
+            .iter()
+            .enumerate()
+            .map(move |(i, session)| {
                 let top = SESSION_HEIGHT * i as f32 + ROW_HEIGHT * rows as f32;
-                return Some((i + rows, px(top)));
-            }
-            if self.session_expanded(session.id) {
-                rows += self.organization.visible_tabs(session.id).count() + 1;
-            }
-        }
-        None
+                let position = (session.id, i + rows, px(top));
+                if self.session_expanded(session.id) {
+                    rows += self.organization.visible_tabs(session.id).count() + 1;
+                }
+                position
+            })
+    }
+
+    fn session_position(&self, id: TreeId) -> Option<(usize, Pixels)> {
+        self.session_positions()
+            .find_map(|(tree, index, top)| (tree == id).then_some((index, top)))
     }
 
     pub(in crate::app) fn visible_page(&self, id: VisitId) -> Option<(TreeId, usize)> {

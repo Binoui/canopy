@@ -197,3 +197,30 @@ echo 'PASS restart keeps hidden rows and finds the page by its new name'
 [[ $(sql "SELECT count(*) FROM tree_state WHERE name='Design notes' AND root_id=(SELECT id FROM visits WHERE title='Design systems')") == 1 ]]
 echo 'PASS a short session keeps its header visible after leaving a long tab list'
 "$V" quit
+"$V" start
+"$V" doctor
+position
+"$V" key ctrl+3
+"$V" click 134 296
+expect_current "$async"
+expect_tabs "$last" "$root" "$shared" "$async"
+target=$(sql "SELECT id FROM visits WHERE title='canopy · Pull requests'")
+existing=$(sql "SELECT id FROM visits WHERE parent_id='$target'")
+parent=$(sql "SELECT parent_id FROM visits WHERE id='$shared'")
+before=$(trail)
+xdotool mousemove 130 264 mousedown 1 sleep .2 mousemove 130 240 sleep .2 mousemove 130 130 sleep .3
+"$V" shot branch-hover window
+xdotool key Escape sleep .2 mouseup 1 sleep .3
+[[ $(trail) == "$before" ]]
+"$V" drag 130 264 130 130
+"$V" shot moved-branch window
+expect_current "$async"
+[[ $(trail) == "${before/$shared|$parent/$shared|$target}" ]]
+expect_tabs "$root"
+root=$target expect_tabs "$existing" "$last" "$shared" "$async"
+"$V" quit
+"$V" start
+"$V" doctor
+expect_current "$async"
+root=$target expect_tabs "$existing" "$last" "$shared" "$async"
+echo 'PASS dragging a branch onto a collapsed session preserves the current page and tab order across restart'
