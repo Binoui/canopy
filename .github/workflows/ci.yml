@@ -105,9 +105,14 @@ jobs:
 
   android-unit:
     name: Android unit tests
+    outputs:
+      unsigned: ${{ steps.unsigned.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-java@v4
         with:
@@ -138,6 +143,84 @@ jobs:
 
       - name: Run Android unit tests
         run: .agents/skills/verify-canopy-android/scripts/canopy-android-verify test
+
+      - name: Build unsigned Android release
+        if: github.event_name == 'push'
+        run: ./android/gradlew --no-daemon -p android :app:assembleRelease "-PcanopyBuild=$(git rev-list --count HEAD)"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        id: unsigned
+        with:
+          name: unsigned-${{ github.run_attempt }}
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-android:
+    needs: [rust-desktop, rust-sync-server, android-unit, site]
+    if: >-
+      github.event_name == 'push' && github.repository == 'Binoui/canopy' && github.ref == 'refs/heads/main' &&
+      needs.android-unit.outputs.unsigned != ''
+    runs-on: ubuntu-24.04
+    environment: android-signing
+    permissions: {}
+    outputs:
+      signed: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.android-unit.outputs.unsigned }}
+          merge-multiple: true
+
+      - name: Sign the tested commit's APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_ALIAS:?}" "${ANDROID_KEY_PASSWORD:?}"
+          keystore=$(mktemp)
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out canopy.apk app-release-unsigned.apk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: signed
+        with:
+          name: signed-${{ github.run_attempt }}
+          path: canopy.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-android:
+    needs: sign-android
+    if: >-
+      github.event_name == 'push' && github.repository == 'Binoui/canopy' && github.ref == 'refs/heads/main' &&
+      needs.sign-android.outputs.signed != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign-android.outputs.signed }}
+          merge-multiple: true
+          path: dist
+
+      - name: Publish Android prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/android-release.sh publish
 
   site:
     name: Static site

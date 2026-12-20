@@ -38,6 +38,10 @@ abstract class BuildCanopyCore extends DefaultTask {
 }
 
 def canopyRoot = rootProject.projectDir.parentFile
+def canopyBuild = providers.gradleProperty('canopyBuild').orNull?.toInteger()
+if (canopyBuild != null && !(canopyBuild in 4..2100000000)) {
+    throw new GradleException('canopyBuild must be between 4 and 2100000000')
+}
 def releaseStoreFile = providers.gradleProperty('canopyReleaseStoreFile').orNull
 def nativeOutput = layout.buildDirectory.dir('generated/uniffi')
 def buildCore = tasks.register('buildCanopyCore', BuildCanopyCore) {
@@ -63,13 +67,13 @@ android {
         applicationId 'dev.binoui.canopy'
         minSdk 26
         targetSdk 36
-        versionCode 3
+        versionCode (canopyBuild ?: 3)
         versionName '0.1.0'
         ndk { abiFilters 'x86_64', 'arm64-v8a' }
     }
 
     signingConfigs {
-        if (releaseStoreFile != null) {
+        if (canopyBuild == null && releaseStoreFile != null) {
             release {
                 storeFile rootProject.file(releaseStoreFile)
                 storePassword providers.gradleProperty('canopyReleaseStorePassword').get()
@@ -86,7 +90,11 @@ android {
         release {
             minifyEnabled true
             shrinkResources true
-            signingConfig releaseStoreFile == null ? signingConfigs.debug : signingConfigs.release
+            if (canopyBuild == null) {
+                signingConfig releaseStoreFile == null ? signingConfigs.debug : signingConfigs.release
+            } else {
+                versionNameSuffix ".${canopyBuild}"
+            }
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
