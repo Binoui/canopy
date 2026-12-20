@@ -4,7 +4,12 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 V=$PWD/.agents/skills/verify-canopy/scripts/canopy-verify
 d=$PWD/desktop
-CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860)
+case ${CANOPY_PROFILE:-debug} in
+    debug) profile_args=() ;;
+    release) profile_args=(--release) ;;
+    *) echo "CANOPY_PROFILE must be debug or release" >&2; exit 2 ;;
+esac
+CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860 "${profile_args[@]}")
 export CANOPY_RUN
 cleanup() {
     if [[ -n ${pid:-} ]]; then
@@ -12,17 +17,53 @@ cleanup() {
         wait "$pid" || true
     fi
     if [[ -n ${web:-} ]]; then kill "$web" || true; wait "$web" || true; fi
+    local child
+    for child in "${secret_pid:-}" "${test_bus_pid:-}"; do
+        if [[ -n $child ]]; then kill "$child" 2>/dev/null || true; wait "$child" || true; fi
+    done
     "$V" cleanup
 }
 trap cleanup EXIT
 "$V" doctor
 "$V" quit
 source "$CANOPY_RUN/run.env"
-gpui=("$BIN" --secret-store file)
+gpui=("$BIN")
 export DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUN/rt"
 unset WAYLAND_DISPLAY
 export XDG_DATA_HOME="$RUN/xdg" XDG_CACHE_HOME="$RUN/cache" XDG_CONFIG_HOME="$RUN/cfg"
 mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+private_bus() {
+    [[ -z ${test_bus_pid:-} ]] || return 0
+    test_bus="$RUN/rt/test-bus"
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$test_bus"
+    cat >"$RUN/dbus.conf" <<XML
+<busconfig>
+  <type>session</type><listen>$DBUS_SESSION_BUS_ADDRESS</listen>
+  <policy context="default">
+    <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
+  </policy>
+</busconfig>
+XML
+    dbus-daemon --nofork --config-file="$RUN/dbus.conf" >"$RUN/dbus.log" 2>&1 &
+    test_bus_pid=$!
+    for _ in {1..100}; do [[ -S $test_bus ]] && break; sleep .05; done
+    [[ -S $test_bus ]]
+}
+private_keyring() {
+    private_bus
+    export HOME="$RUN/home" GNOME_KEYRING_CONTROL="$RUN/keyring" GIO_USE_VFS=local
+    mkdir -p -m 700 "$HOME" "$GNOME_KEYRING_CONTROL"
+    gnome-keyring-daemon --foreground --unlock --components=secrets \
+        --control-directory="$GNOME_KEYRING_CONTROL" < <(printf 'private test keyring') >"$RUN/keyring.log" 2>&1 &
+    secret_pid=$!
+    gdbus wait --session --timeout 8 org.freedesktop.secrets
+    kill -0 "$secret_pid"
+}
+if [[ ${CANOPY_PROFILE:-debug} == release ]]; then
+    private_keyring
+else
+    gpui+=(--secret-store file)
+fi
 profile="$RUN/gpui"; db="$profile/forest.sqlite3"; mkdir "$profile"
 sql() { sqlite3 -readonly -cmd '.timeout 1500' "$db" "$1"; }
 open_window() {

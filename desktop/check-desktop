@@ -5,28 +5,15 @@ mkdir -p "$RUN/bin"
 printf '%s\n' '#!/bin/sh' 'exec cat >/dev/null' > "$RUN/bin/pacat"
 chmod +x "$RUN/bin/pacat"
 export PATH="$RUN/bin:$PATH"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/desktop-bus"
+private_bus
 export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
-cat >"$RUN/dbus.conf" <<XML
-<busconfig>
-  <type>session</type><listen>$DBUS_SESSION_BUS_ADDRESS</listen>
-  <policy context="default">
-    <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/>
-  </policy>
-</busconfig>
-XML
-dbus-daemon --nofork --config-file="$RUN/dbus.conf" &
-bus=$!
 finish() {
     if [[ -n ${service:-} ]]; then kill "$service" || true; wait "$service" || true; fi
-    kill "$bus" || true
-    wait "$bus" || true
     cleanup
 }
 trap finish EXIT
-for _ in {1..100}; do test ! -S "$RUN/desktop-bus" || break; sleep .05; done
 log="$EVIDENCE/desktop.log"
-python3 -I "$d/desktop_fixture.py" "$RUN/desktop-bus" "$RUN/mode" >"$log" & service=$!
+python3 -I "$d/desktop_fixture.py" "$test_bus" "$RUN/mode" >"$log" & service=$!
 for _ in {1..100}; do grep -q '^ready$' "$log" && break; sleep .05; done
 grep -q '^ready$' "$log"
 key() { "$V" key "$1"; }

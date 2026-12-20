@@ -6,7 +6,7 @@ fi
 export CANOPY_BLOCKLISTS="" CANOPY_GPU=0 GPUI_X11_SCALE_FACTOR=1
 source "$(dirname "$0")/check-profile.sh"
 export XMODIFIERS=@im=fcitx HOME="$RUN/home"
-mkdir "$HOME"
+mkdir -p "$HOME"
 fcitx5 -D -u classicui --disable wayland,waylandim,notificationitem >"$EVIDENCE/ime.log" 2>&1 & im=$!
 finish_ime() {
     kill "$im" 2>/dev/null || true

@@ -4,6 +4,8 @@ set -euo pipefail
 
 SKILL=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 REPO=$(git -C "$SKILL" rev-parse --show-toplevel)
+source "$REPO/scripts/cargo-env.sh"
+PROOF="$SKILL/scripts/build-proof.py"
 RUNS="$HOME/.cache/canopy-test-rt"
 POINTER="$REPO/.cache/verify/current"
 
@@ -14,15 +16,17 @@ load() {
   [ -n "$RUN" ] && [ -f "$RUN/run.env" ] || die "no run. Start one with: canopy-verify launch"
   # shellcheck disable=SC1091
   . "$RUN/run.env"
+  private_environment
 }
 
 alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 
-app_env() {
-  env -u WAYLAND_DISPLAY DISPLAY="$DISPLAY_NUM" GDK_BACKEND=x11 XDG_RUNTIME_DIR="$RUN/rt" "$@"
+private_environment() {
+  APP_ENV=(env -u WAYLAND_DISPLAY DISPLAY="$DISPLAY_NUM" GDK_BACKEND=x11 XDG_RUNTIME_DIR="$RUN/rt"
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/rt/test-bus")
 }
 
-xdo() { app_env xdotool "$@"; }
+xdo() { "${APP_ENV[@]}" xdotool "$@"; }
 
 window() {
   # After a drag GDK leaves 1x1 helper windows with the same name, so take the largest.
@@ -50,13 +54,28 @@ wait_for() {
 has_window() { xdo search --onlyvisible --name Canopy >/dev/null 2>&1; }
 
 start_app() {
-  # Not app_env: a backgrounded function runs in a subshell, and $! would be that shell, not Canopy.
-  env -u WAYLAND_DISPLAY DISPLAY="$DISPLAY_NUM" GDK_BACKEND=x11 XDG_RUNTIME_DIR="$RUN/rt" \
-    CANOPY_SYNC_SECRET_STORE=file CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" \
+  "${APP_ENV[@]}" CANOPY_SYNC_SECRET_STORE=file CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" \
     "$BIN" --data-dir "$RUN/data" "$@" >>"$RUN/canopy.log" 2>&1 &
-  echo $! >"$RUN/canopy.pid"
-  wait_for "the Canopy window" 60 has_window
+  local pid=$!
+  echo "$pid" >"$RUN/canopy.pid"
+  remember_pid "$pid" || die "Canopy exited on start. See $EVIDENCE/canopy.log"
+  wait_for "the Canopy window" 60 app_window "$pid"
   sleep 2
+}
+
+app_window() {
+  owned_pid "$1" || die "Canopy exited before opening a window. See $EVIDENCE/canopy.log"
+  has_window
+}
+
+process_start() { awk '{sub(/^.*\) /, ""); print $20}' "/proc/$1/stat" 2>/dev/null; }
+
+remember_pid() {
+  process_start "$1" >"$RUN/$1.start"
+}
+
+owned_pid() {
+  alive "$1" && [[ -s $RUN/$1.start && $(<"$RUN/$1.start") == "$(process_start "$1")" ]]
 }
 
 app_pid() { cat "$RUN/canopy.pid" 2>/dev/null || true; }
@@ -69,12 +88,20 @@ quit_app() {
   wait_for "Canopy to exit after Ctrl+Q" 20 bash -c "! kill -0 $pid 2>/dev/null"
 }
 
+arm_cleanup() {
+  trap 'cleanup_run >&2' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+}
+
 cmd_launch() {
-  local bin="" seed=stress size=1240x800 private=false gtk=false
+  local bin="" seed=stress size=1240x800 private=false name=canopy profile=debug
   while [ $# -gt 0 ]; do
     case $1 in
       --private) private=true; shift ;;
-      --gtk) gtk=true; shift ;;
+      --gtk) name=canopy-gtk; shift ;;
+      --release) profile=release; shift ;;
       --bin) bin=$(readlink -f "$2"); shift 2 ;;
       --seed) seed=$2; shift 2 ;;
       --size) size=$2; shift 2 ;;
@@ -82,55 +109,48 @@ cmd_launch() {
     esac
   done
   case $seed in stress|empty) ;; *) die "--seed takes stress or empty" ;; esac
-  if [ -z "$bin" ]; then
-    local name=canopy args=()
-    if "$gtk"; then name=canopy-gtk; args=(-p canopy --features desktop); fi
-    (cd "$REPO" && cargo build --locked --quiet --bin "$name" "${args[@]}") || die "cargo build failed"
-    if ! "$gtk"; then "$REPO/desktop/cef/build" >&2 || die "CEF preparation failed"; fi
-    bin="${CARGO_TARGET_DIR:-$REPO/target}/debug/$name"
-  fi
-  [ -x "$bin" ] || die "no binary at $bin"
-
+  [[ -z $bin || $profile == debug ]] || die "choose --bin or --release"
+  canopy_cargo_env "$REPO"
   mkdir -p "$RUNS" "$REPO/.cache/verify"
   RUN=$(mktemp -d -p "$RUNS" v-XXXXXX)
-  local id=${RUN##*/v-}
+  RUN_ID=${RUN##*/v-}
+  EVIDENCE="$REPO/.cache/verify/$RUN_ID"
+  XVFB_PID="" SERVER_PID=""
+  arm_cleanup
   mkdir -m 700 "$RUN/rt" && mkdir "$RUN/data"
-  local evidence="$REPO/.cache/verify/$id"
-  mkdir -p "$evidence"
+  mkdir -p "$EVIDENCE"
+  BIN=$(python3 -I "$PROOF" prepare "$RUN" "$name" "$profile" "$bin")
 
   # Not -displayfd: it treats a display as free when its abstract socket is free, and Hyprland's
   # Xwayland listens only on the socket file, so -displayfd takes over the desktop's :0.
-  local n xvfb=""
+  local n
   for n in $(seq 200 299); do
     [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ] && continue
     Xvfb ":$n" -nolisten tcp -screen 0 "${size}x24" >"$RUN/xvfb.log" 2>&1 &
-    xvfb=$!
+    XVFB_PID=$!
+    remember_pid "$XVFB_PID" || { XVFB_PID=""; continue; }
     local deadline=$((SECONDS + 10))
-    while alive "$xvfb" && [ ! -S "/tmp/.X11-unix/X$n" ] && [ $SECONDS -lt $deadline ]; do sleep 0.2; done
-    if alive "$xvfb" && [ -S "/tmp/.X11-unix/X$n" ]; then echo "$n" >"$RUN/display"; break; fi
-    kill "$xvfb" 2>/dev/null || true
-    xvfb=""
+    while alive "$XVFB_PID" && [ ! -S "/tmp/.X11-unix/X$n" ] && [ $SECONDS -lt $deadline ]; do sleep 0.2; done
+    if alive "$XVFB_PID" && [ -S "/tmp/.X11-unix/X$n" ] && [[ $(cat "/tmp/.X$n-lock" 2>/dev/null) -eq $XVFB_PID ]]; then
+      DISPLAY_NUM=:$n
+      break
+    fi
+    kill "$XVFB_PID" 2>/dev/null || true
+    XVFB_PID=""
   done
-  [ -n "$xvfb" ] || die "no free X display between :200 and :299"
+  [ -n "$XVFB_PID" ] || die "no free X display between :200 and :299"
   python3 -I "$SKILL/fixtures/server.py" 0 >"$RUN/server.out" 2>"$RUN/server.log" &
-  local server=$!
+  SERVER_PID=$!
+  remember_pid "$SERVER_PID"
   wait_for "the fixture server" 10 test -s "$RUN/server.out"
 
-  cat >"$RUN/run.env" <<EOF
-RUN_ID=$id
-RUN=$RUN
-BIN=$bin
-DISPLAY_NUM=:$(cat "$RUN/display")
-PORT=$(head -1 "$RUN/server.out")
-EVIDENCE=$evidence
-XVFB_PID=$xvfb
-SERVER_PID=$server
-REPO=$REPO
-EOF
-  if ! "$private"; then echo "$RUN" >"$POINTER"; fi
-  # shellcheck disable=SC1091
-  . "$RUN/run.env"
+  PORT=$(head -1 "$RUN/server.out")
+  local key
+  for key in RUN_ID RUN BIN DISPLAY_NUM PORT EVIDENCE XVFB_PID SERVER_PID REPO; do
+    printf '%s=%q\n' "$key" "${!key}"
+  done >"$RUN/run.env"
 
+  private_environment
   start_app
   if [ "$seed" = stress ]; then
     quit_app
@@ -138,28 +158,55 @@ EOF
       || die "seed.py failed (schema change?): $(tail -3 "$RUN/seed.log")"
     start_app
   fi
+  if ! "$private"; then echo "$RUN" >"$POINTER"; fi
+  if [[ $cmd != run ]]; then trap - EXIT INT TERM HUP; fi
   if "$private"; then echo "$RUN"; return; fi
   echo "run $RUN_ID on $DISPLAY_NUM, fixture port $PORT, seed $seed"
   echo "binary $BIN"
   echo "evidence $EVIDENCE"
 }
 
+cmd_run() {
+  local launch=()
+  while [[ $# -gt 0 && $1 != -- ]]; do launch+=("$1"); shift; done
+  [[ $# -ge 2 ]] || die "usage: run [launch options] -- COMMAND [ARG...]"
+  shift
+  cmd_launch --private "${launch[@]}" >/dev/null
+  export CANOPY_RUN="$RUN" V="$SKILL/scripts/canopy-verify"
+  cmd_doctor >&2
+  setsid "${APP_ENV[@]}" "$@" <&0 &
+  local probe=$!
+  trap 'kill -TERM -- "-$probe" 2>/dev/null || true; exit 143' TERM
+  trap 'kill -TERM -- "-$probe" 2>/dev/null || true; exit 130' INT
+  trap 'kill -TERM -- "-$probe" 2>/dev/null || true; exit 129' HUP
+  wait "$probe"
+}
+
 cmd_doctor() {
   load
   local bad=0 pid
-  check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; bad=1; fi; }
+  check() {
+    local label=$1
+    shift
+    if "$@"; then echo "ok    $label"; else echo "FAIL  $label"; bad=1; fi
+  }
+  display_ready() { owned_pid "$XVFB_PID" && [[ -S /tmp/.X11-unix/X${DISPLAY_NUM#:} ]]; }
+  server_ready() { owned_pid "$SERVER_PID" && curl -sf -o /dev/null "http://127.0.0.1:$PORT/p/doctor"; }
+  app_ready() { owned_pid "$pid" && [[ /proc/$pid/exe -ef $BIN ]]; }
+  private_profile() { owned_pid "$pid" && grep -Fzxq -- "$RUN/data" "/proc/$pid/cmdline"; }
+  readable() { sqlite3 -readonly "$RUN/data/forest.sqlite3" 'SELECT count(*) FROM visits' >/dev/null; }
   pid=$(app_pid)
-  check "Xvfb $XVFB_PID owns $DISPLAY_NUM" "alive $XVFB_PID && [ -S /tmp/.X11-unix/X${DISPLAY_NUM#:} ]"
-  check "fixture server $SERVER_PID answers on port $PORT" "alive $SERVER_PID && curl -sf -o /dev/null http://127.0.0.1:$PORT/p/doctor"
-  check "Canopy $pid runs $BIN" "alive '$pid' && [ \"\$(readlink -f /proc/$pid/exe)\" = '$BIN' ]"
-  check "Canopy $pid uses data dir $RUN/data" "alive '$pid' && tr '\0' ' ' </proc/$pid/cmdline | grep -qF -- '--data-dir $RUN/data'"
-  check "instance socket exists" "[ -S '$RUN/data/instance.sock' ]"
-  check "a Canopy window is visible on $DISPLAY_NUM" "has_window"
-  check "forest database is readable" "sqlite3 -readonly 'file:$RUN/data/forest.sqlite3?mode=ro' 'SELECT count(*) FROM visits' >/dev/null"
-  local head built
-  head=$(git -C "$REPO" log -1 --format=%ct)
-  built=$(stat -c %Y "$BIN")
-  check "binary is newer than the checkout's last commit" "[ $built -ge $head ]"
+  check "Xvfb $XVFB_PID owns $DISPLAY_NUM" display_ready
+  check "fixture server $SERVER_PID answers on port $PORT" server_ready
+  check "Canopy $pid runs $BIN" app_ready
+  check "Canopy $pid uses data dir $RUN/data" private_profile
+  check "instance socket exists" test -S "$RUN/data/instance.sock"
+  check "a Canopy window is visible on $DISPLAY_NUM" has_window
+  check "forest database is readable" readable
+  if ! python3 -I "$PROOF" check "$RUN" "$pid"; then
+    echo "FAIL  build verification"
+    bad=1
+  fi
   echo "head $(git -C "$REPO" rev-parse --short HEAD), $(git -C "$REPO" status --short | wc -l) changed files"
   return $bad
 }
@@ -222,7 +269,7 @@ cmd_shot() {
   [ -n "${1:-}" ] || die "shot NAME"
   local target=root
   [ "${2:-}" != window ] || target=$(window)
-  app_env import -window "$target" "$EVIDENCE/$1.png"
+  "${APP_ENV[@]}" import -window "$target" "$EVIDENCE/$1.png"
   echo "$EVIDENCE/$1.png"
 }
 
@@ -237,20 +284,23 @@ cmd_db() {
 
 cmd_url() { load; local title=${*:-Home}; echo "http://${CANOPY_HOST:-fixture}.localhost:$PORT/p/${title// /_}"; }
 
+require_forwarding_target() {
+  owned_pid "$(app_pid)" && [ -S "$RUN/data/instance.sock" ] && has_window \
+    || die "no running Canopy to receive the command. Run canopy-verify doctor"
+}
+
 cmd_open() {
   load
   [ $# -gt 0 ] || die "open ADDRESS..."
-  # With no listener, the forwarding command would become a new, untracked browser.
-  alive "$(app_pid)" && [ -S "$RUN/data/instance.sock" ] && has_window \
-    || die "no running Canopy to receive the address. Run canopy-verify doctor"
-  app_env env CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" "$BIN" --data-dir "$RUN/data" "$@" >>"$RUN/canopy.log" 2>&1
+  require_forwarding_target
+  "${APP_ENV[@]}" CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" "$BIN" --data-dir "$RUN/data" "$@" >>"$RUN/canopy.log" 2>&1
   sleep 1.5
 }
 
 cmd_cli() {
   load
-  [ $# -gt 0 ] || die "cli WORD ARGS..."
-  app_env "$BIN" "$@" --data-dir "$RUN/data"
+  if [[ $# == 0 ]]; then require_forwarding_target; fi
+  "${APP_ENV[@]}" "$BIN" "$@" --data-dir "$RUN/data"
 }
 
 cmd_session() { cmd_cli session "$@"; }
@@ -270,14 +320,20 @@ cmd_env() { load; cat "$RUN/run.env"; }
 
 cmd_cleanup() {
   load
+  cleanup_run
+}
+
+cleanup_run() {
   local pid
+  [[ -d $RUN ]] || return 0
   for pid in "$(app_pid)" "$SERVER_PID" "$XVFB_PID"; do
-    alive "$pid" && kill "$pid" 2>/dev/null || true
+    owned_pid "$pid" && kill "$pid" 2>/dev/null || true
   done
-  sleep 1
+  if [[ -n $XVFB_PID ]]; then sleep 1; fi
   for pid in "$(app_pid)" "$SERVER_PID" "$XVFB_PID"; do
-    alive "$pid" && kill -9 "$pid" 2>/dev/null || true
+    owned_pid "$pid" && kill -9 "$pid" 2>/dev/null || true
   done
+  cp "$RUN/build.json" "$EVIDENCE/build.json" 2>/dev/null || true
   cp "$RUN/canopy.log" "$EVIDENCE/canopy.log" 2>/dev/null || true
   if [ -s "$RUN/server.log" ]; then
     cp "$RUN/server.log" "$EVIDENCE/fixture.log"
@@ -330,6 +386,7 @@ cmd_prune() {
 }
 
 cmd_sync_pair() {
+  canopy_cargo_env "$REPO"
   local bin="" server_bin=""
   while [ $# -gt 0 ]; do
     case $1 in
@@ -338,7 +395,7 @@ cmd_sync_pair() {
       *) die "sync-pair: unknown option $1" ;;
     esac
   done
-  local target_dir="${CARGO_TARGET_DIR:-$REPO/target}"
+  local target_dir="$CARGO_TARGET_DIR"
   if [ -z "$bin" ]; then
     (cd "$REPO" && cargo build --locked --quiet -p canopy --features desktop --bin canopy-gtk) || die "cargo build canopy-gtk failed"
     bin="$target_dir/debug/canopy-gtk"
@@ -722,7 +779,7 @@ PY
 cmd=${1:-help}
 shift || true
 case $cmd in
-  launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune) "cmd_$cmd" "$@" ;;
+  run|launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune) "cmd_$cmd" "$@" ;;
   sync-pair) cmd_sync_pair "$@" ;;
-  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
+  *) echo "usage: canopy-verify run|launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
 esac
