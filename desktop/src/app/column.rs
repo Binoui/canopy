@@ -1,6 +1,6 @@
 use super::local;
 use canopy::{
-    browser::{Standing, TreeId, VisitId},
+    browser::{Standing, TreeId, VisitId, VisitState},
     forest::ForestProjection,
 };
 use serde::{Deserialize, Serialize};
@@ -162,24 +162,61 @@ impl Organization {
         self.starts.contains(&id)
     }
 
+    pub fn start_tab(&mut self, id: VisitId) {
+        self.starts.insert(id);
+    }
+
+    pub fn can_move_branch(&self, forest: &ForestProjection, head: VisitId, to: TreeId) -> bool {
+        let Some(from) = forest.tree_of(head) else {
+            return false;
+        };
+        let open = |tree| forest.tree(tree).is_some_and(|t| t.place.is_tab());
+        let opened = |id| {
+            forest
+                .visit(id)
+                .is_some_and(|v| v.state == VisitState::Opened)
+        };
+        let opened_in_branch = |id| forest.opened_descendant_count(id) + usize::from(opened(id));
+        from != to
+            && head != from.root()
+            && open(from)
+            && open(to)
+            && opened(to.root())
+            && !forest.is_settled(to.root())
+            && forest.is_drawn(head)
+            && opened_in_branch(from.root()) > opened_in_branch(head)
+            && self.visible_tabs(from).any(|id| id == head)
+    }
+
     pub fn reconcile(&mut self, forest: &ForestProjection) -> bool {
         let before = self.starts.len();
         self.starts.retain(|&id| forest.visit(id).is_some());
         let mut changed = before != self.starts.len();
+        let mut moved: HashMap<TreeId, Vec<VisitId>> = HashMap::new();
         self.tabs.retain(|&tree, tabs| {
             let mut seen = HashSet::new();
             let before = tabs.len();
             tabs.retain(|&id| {
-                forest.tree_of(id) == Some(tree)
-                    && forest.is_drawn(id)
-                    && !self.closed.contains(&id)
-                    && seen.insert(id)
+                if !forest.is_drawn(id) || self.closed.contains(&id) || !seen.insert(id) {
+                    return false;
+                }
+                if let Some(to) = forest.tree_of(id)
+                    && to != tree
+                {
+                    moved.entry(to).or_default().push(id);
+                    return false;
+                }
+                true
             });
             changed |= before != tabs.len() || tabs.is_empty();
             !tabs.is_empty()
         });
         for tree in forest.tabs() {
             if let Some(rows) = self.tabs.get_mut(&tree.id) {
+                if let Some(incoming) = moved.remove(&tree.id) {
+                    let mut existing: HashSet<_> = rows.iter().copied().collect();
+                    rows.extend(incoming.into_iter().filter(|id| existing.insert(*id)));
+                }
                 if tree.waiting > rows.iter().filter(|&&id| forest.is_waiting(id)).count() {
                     let existing: HashSet<_> = rows.iter().copied().collect();
                     for (page, _) in forest.session_pages(tree.id) {

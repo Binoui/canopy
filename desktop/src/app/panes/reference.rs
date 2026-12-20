@@ -217,7 +217,9 @@ impl Shell {
         };
         let lost_pair = matches!(r.position, Position::Third(tree)
         if !self.panes.pairs.get(&tree).is_some_and(|pair| {
-            pair.complete() && self.reference_visit().is_none_or(|id| pair.side(id).is_none())
+            pair.complete() && self.reference_visit().is_none_or(|id| {
+                self.forest.tree_of(id) == Some(tree) && pair.side(id).is_none()
+            })
         }));
         let closed = r.page.doc.is_some_and(|doc| {
             !self
