@@ -89,10 +89,14 @@ echo 'PASS download bytes, duplicate names, source visit, context menu'
 "$V" click 367 184
 sleep 1
 "$V" shot popup window
+if [[ $(state) == PaymentRequest ]]; then
+    echo "FAIL checkout chose PaymentRequest instead of the popup" >&2
+    exit 1
+fi
 "$V" click 545 375
 expect Returned
 [[ $(sql 'select count(*) from visits') == "$count" ]]
-echo 'PASS related popup, opener message, automatic close and no visit'
+echo 'PASS checkout popup fallback, opener message, automatic close and no visit'
 "$V" click 367 184
 sleep .8
 key ctrl+w
