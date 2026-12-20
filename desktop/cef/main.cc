@@ -817,9 +817,9 @@ class Page final : public CefClient,
             host->SendMouseClickEvent(mouse, button, true, 1);
         } else if (action == "click" || action == "scroll" ||
                    (mode_ != Mode::Fixture && (action == "down" || action == "up" || action == "move"))) {
-            double x, y, delta;
-            const int count = sscanf(line.c_str(), "%*s %lf %lf %lf", &x, &y, &delta);
-            if (count != (action == "scroll" ? 3 : 2))
+            double x, y, value = 1;
+            const int count = sscanf(line.c_str(), "%*s %lf %lf %lf", &x, &y, &value);
+            if (count != (action == "click" || action == "move" ? 2 : 3))
                 return;
             CefMouseEvent mouse;
             mouse.x = std::lround(x);
@@ -827,20 +827,21 @@ class Page final : public CefClient,
             const auto modifiers = line.ends_with(" ctrl") ? EVENTFLAG_CONTROL_DOWN : 0;
             mouse.modifiers = modifiers | (pressed_ ? EVENTFLAG_LEFT_MOUSE_BUTTON : 0);
             if (action == "scroll") {
-                host->SendMouseWheelEvent(mouse, 0, std::lround(delta));
+                host->SendMouseWheelEvent(mouse, 0, std::lround(value));
                 return;
             }
+            const int clicks = std::lround(value);
             host->SendMouseMoveEvent(mouse, false);
             if (action == "click" || action == "down") {
                 host->SetFocus(true);
                 pressed_ = true;
                 mouse.modifiers = modifiers | EVENTFLAG_LEFT_MOUSE_BUTTON;
-                host->SendMouseClickEvent(mouse, MBT_LEFT, false, 1);
+                host->SendMouseClickEvent(mouse, MBT_LEFT, false, clicks);
             }
             if (action == "click" || action == "up") {
                 pressed_ = false;
                 mouse.modifiers = modifiers;
-                host->SendMouseClickEvent(mouse, MBT_LEFT, true, 1);
+                host->SendMouseClickEvent(mouse, MBT_LEFT, true, clicks);
             }
         } else if (mode_ == Mode::Fixture && sscanf(line.c_str(), "section %d", &section) == 1 &&
                    section >= 0 && section <= 2) {

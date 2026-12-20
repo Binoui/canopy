@@ -1001,7 +1001,8 @@ impl Shell {
                 s.pressed = None;
                 let (x, y) = local(e.position);
                 let modifier = if e.modifiers.control { " ctrl" } else { "" };
-                s.input_for(doc, format!("up {x} {y}{modifier}"), cx);
+                let clicks = e.click_count;
+                s.input_for(doc, format!("up {x} {y} {clicks}{modifier}"), cx);
                 if let Some(url) = s.panes.link.take() {
                     cx.notify();
                     if s.page_input() != Some(doc) || !s.page_bounds(window).contains(&e.position) {
@@ -1075,7 +1076,8 @@ impl Shell {
                     s.pressed = Some(doc);
                     let (x, y) = local(e.position);
                     let modifier = if e.modifiers.control { " ctrl" } else { "" };
-                    s.input_for(doc, format!("down {x} {y}{modifier}"), cx);
+                    let clicks = e.click_count;
+                    s.input_for(doc, format!("down {x} {y} {clicks}{modifier}"), cx);
                     cx.notify();
                 }),
             )
