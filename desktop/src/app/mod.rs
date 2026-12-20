@@ -958,6 +958,9 @@ impl Shell {
         if let Some(load) = self.loading.take() {
             if load.attempt == Attempt::Issued {
                 self.page.send(format!("stop {}", load.id));
+                if matches!(load.target, Target::Load { .. }) {
+                    self.configure_logins();
+                }
             }
             self.tree.failed();
         }
