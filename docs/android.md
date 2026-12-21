@@ -1,4 +1,29 @@
-# Build and install Canopy for Android
+# Install Canopy for Android
+
+## Automatic updates
+
+Canopy supports Android 8.0 and later on arm64 and x86_64. If you already have Canopy, read [Existing installations](#existing-installations) first.
+
+1. Install [Obtainium](https://obtainium.imranr.dev/) on your phone.
+2. Choose one update channel.
+   - For the latest tested build of `main`, open the [Android section of the Canopy site](https://canopy.binoui.dev/#android). Tap **Add Canopy nightly to Obtainium** and confirm the import.
+   - For stable releases, add `https://github.com/Binoui/canopy` in Obtainium. Turn off **Include prereleases**. This channel needs a published stable release.
+3. Install or update Canopy through Obtainium. Approve the Android installation prompt.
+4. On Android 12 or later, enable **Background silent installs** in Obtainium. Android can still ask you to confirm an update. See [Obtainium's background update requirements](https://wiki.obtainium.imranr.dev/app_tracking/#background-updates).
+
+If the link does not open, add the repository address in Obtainium. Enable prereleases and filter release titles with `^android-nightly-[0-9]+$`. Extract the version with `[0-9]+$` and compare it with the installed version code.
+
+## Existing installations
+
+Both channels update the same app, `dev.binoui.canopy`. To switch to stable, wait for a stable build at least as recent as your nightly.
+
+If Android reports a signing conflict, **keep the installed app**. Uninstalling erases local data. A local build may use a debug key even if the filename says release. Ask the person who signed your build for a compatible update. An older `dev.canopy` installation has a different application ID.
+
+The public signing certificate has this SHA-256 fingerprint.
+
+```text
+0755efbf19f0064f2aeb2af6cb020b889958cd08aedc37a2de051e444364dfc6
+```
 
 ## Build the APK
 

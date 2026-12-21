@@ -88,6 +88,23 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
+    var nightly = document.querySelector("[data-android-nightly]");
+    if (nightly) {
+      var config = {
+        id: "dev.binoui.canopy",
+        url: "https://github.com/Binoui/canopy",
+        author: "Binoui",
+        name: "Canopy",
+        additionalSettings: JSON.stringify({
+          includePrereleases: true,
+          filterReleaseTitlesByRegEx: "^android-nightly-[0-9]+$",
+          versionExtractionRegEx: "[0-9]+$",
+          installedVersionMatch: "code",
+          useVersionCodeAsOSVersion: true
+        })
+      };
+      nightly.href = "obtainium://app/" + encodeURIComponent(JSON.stringify(config));
+    }
     document.querySelectorAll("[data-theme-toggle]").forEach(function (button) {
       button.hidden = false;
       button.addEventListener("click", function () {

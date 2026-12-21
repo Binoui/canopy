@@ -243,6 +243,7 @@ pub enum Change {
     Close(TreeId),
     ClosePage(VisitId),
     MoveTab(VisitId),
+    MoveBranch { head: VisitId, to: TreeId },
     Undo,
 }
 
@@ -1032,6 +1033,15 @@ impl Tree {
                     self.change_with_panes(forest, Change::ClosePage(page), panes, sidebar)?;
                     self.undo = None;
                     landing = Landing::Restore(new);
+                }
+            }
+            Change::MoveBranch { head, to } => {
+                if sidebar.can_move_branch(forest, head, to)
+                    && let MoveOutcome::BranchMoved { .. } =
+                        browser.move_pages(MoveSet::Branch(head), MoveTo::Tree(to))?
+                {
+                    sidebar.start_tab(head);
+                    self.undo = None;
                 }
             }
             Change::Undo => {

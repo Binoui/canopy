@@ -34,6 +34,7 @@ Run the default checks from the repository root.
 
 ```sh
 cargo fmt --check
+cargo test --locked -p canopy --lib
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
@@ -67,7 +68,7 @@ The GTK GUI tests load locally served pages and drive the window with real point
 Each window suite uses a private, short runtime directory under /tmp and removes it on exit: WebKit leaves sandbox folders behind in the session runtime.
 An explicitly supplied XDG_RUNTIME_DIR outside /run/user/<uid> is respected, so external test runners can own cleanup.
 
-Run them all before merging a change to the chrome or the store, and compare any failure with the main branch.
+Run the GTK suites for changes to the GTK fallback. Compare failures with the main branch in a separate checkout. Use the GPUI window checks for the default desktop.
 
 `open_url_smoke` starts the `canopy-gtk` binary on temporary data folders and launches it again with addresses, so it checks the hand-off between real processes. It needs no session bus.
 

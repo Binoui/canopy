@@ -19,19 +19,28 @@ if [[ ${1:-} == --canopy || ${1:-} == --import-gtk || ${1:-} == --import-storage
         [[ $CANOPY_INCOMING_DIR == /* && -d $CANOPY_INCOMING_DIR && ! -L $CANOPY_INCOMING_DIR ]] || exit 2
         storage+=(--bind "$CANOPY_INCOMING_DIR" /tmp/probe/incoming)
     fi
+    if [[ ${1:-} == --canopy && -n ${CANOPY_UPLOAD_DIR:-} ]]; then
+        [[ $CANOPY_UPLOAD_DIR == /* && -d $CANOPY_UPLOAD_DIR && ! -L $CANOPY_UPLOAD_DIR ]] || exit 2
+        storage+=(--ro-bind "$CANOPY_UPLOAD_DIR" /tmp/probe/uploads)
+    fi
 fi
-graphics=(--ozone-platform=headless --use-angle=vulkan --enable-features=Vulkan)
 if [[ ( ${1:-} == --canopy || -z ${1:-} ) && -S ${CANOPY_GPU_DISPLAY:-} && -S /proc/self/fd/6 ]]; then
     display=(--ro-bind "$CANOPY_GPU_DISPLAY" /tmp/probe/wayland-probe --setenv WAYLAND_DISPLAY wayland-probe --setenv CANOPY_GPU 1)
-    graphics=(--ozone-platform=wayland --disable-features=Vulkan)
 elif [[ ${1:-} == --check-textures && -n ${WAYLAND_DISPLAY:-} ]]; then
     socket=$WAYLAND_DISPLAY
     [[ $socket == /* ]] || socket="$XDG_RUNTIME_DIR/$socket"
     [[ -S $socket ]] || { echo "No Wayland socket at $socket" >&2; exit 1; }
     display=(--ro-bind "$socket" /tmp/probe/wayland-probe --setenv WAYLAND_DISPLAY wayland-probe)
-    graphics=(--ozone-platform=wayland --disable-features=Vulkan)
+fi
+# Windowless Chromium exposes PaymentRequest but rejects show() as a background tab.
+disabled=WebPayments
+if (( ${#display[@]} )); then
+    graphics=(--ozone-platform=wayland)
+    disabled+=,Vulkan
+else
+    graphics=(--ozone-platform=headless --use-angle=vulkan --enable-features=Vulkan)
 fi
 exec linux/sandbox "$mode" "${display[@]}" "${storage[@]}" \
     --ro-bind "$PWD/target/cef/runtime" /app \
-    /app/cef-page "$@" "${graphics[@]}" --disable-background-networking \
+    /app/cef-page "$@" "${graphics[@]}" --disable-features="$disabled" --disable-background-networking \
     --disable-component-update --no-first-run --no-default-browser-check "${audio[@]}"

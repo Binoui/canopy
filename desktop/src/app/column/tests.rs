@@ -261,3 +261,84 @@ fn invalid_sidebar_files_are_preserved_before_recovery() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn moving_a_branch_keeps_queued_and_hidden_tabs_without_opening_them() -> Result<()> {
+    let (mut tree, destination, url) = start()?;
+    let source_url = url.join("source")?;
+    tree.act(Act::Go(source_url.clone(), NavigationTarget::Root))?;
+    tree.commit(true, source_url)?;
+    let source = tree.forest()?.tabs()[1].id;
+    let branch = url.join("branch")?;
+    tree.act(Act::Go(branch.clone(), NavigationTarget::Branch(source)))?;
+    tree.commit(true, branch)?;
+    let head = tree.current().unwrap().visit;
+    tree.queue(url.join("queued")?)?;
+    tree.queue(url.join("hidden")?)?;
+    let before = tree.forest()?;
+    let [queued, hidden] = before.children(head) else {
+        panic!("expected two links")
+    };
+    let mut sidebar = Organization::default();
+    sidebar.reconcile(&before);
+    sidebar.rename(head, "Reading");
+    sidebar.hide(*hidden, Hide::Page);
+
+    let action = Change::MoveBranch {
+        head,
+        to: destination,
+    };
+    assert_eq!(
+        tree.change_with_panes(&before, action, &mut Panes::default(), &mut sidebar)?,
+        Landing::Unchanged
+    );
+    let after = tree.forest()?;
+    assert!(sidebar.reconcile(&after));
+    assert_eq!(after.current(), Some(head));
+    assert_eq!(after.visit(head).unwrap().parent, Some(destination.root()));
+    assert_eq!(sidebar.tabs(source), [source.root()]);
+    assert_eq!(
+        sidebar.column(destination).rows,
+        [destination.root(), head, *queued]
+    );
+    assert_eq!(sidebar.hidden(&after, destination), [(*hidden, Hide::Page)]);
+    assert_eq!(sidebar.label(head), Some("Reading"));
+    for &child in [queued, hidden] {
+        assert_eq!(after.visit(child).unwrap().parent, Some(head));
+        assert!(after.is_waiting(child));
+    }
+    assert!(
+        tree.view
+            .request(&mut tree.browser, &tree.audible, &sidebar, Act::Back, &[])?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn dropping_a_root_or_dropping_on_the_same_session_keeps_both_trees_intact() -> Result<()> {
+    let (mut tree, source, url) = start()?;
+    tree.commit(false, url.join("child")?)?;
+    let child = tree.current().unwrap().visit;
+    tree.commit(false, url.join("leaf")?)?;
+    let leaf = tree.current().unwrap().visit;
+    tree.browser.add_roots(&[url.join("destination")?])?;
+    let before = tree.forest()?;
+    let destination = before.tabs()[1].id;
+    let mut sidebar = Organization::default();
+    sidebar.reconcile(&before);
+    sidebar.arrive(source, None, source.root());
+    for (head, to) in [(source.root(), destination), (leaf, source)] {
+        tree.change_with_panes(
+            &before,
+            Change::MoveBranch { head, to },
+            &mut Panes::default(),
+            &mut sidebar,
+        )?;
+        let after = tree.forest()?;
+        assert_eq!(after.tabs().len(), 2);
+        assert_eq!(after.visit(leaf).unwrap().parent, Some(child));
+        assert!(!sidebar.reconcile(&after));
+    }
+    Ok(())
+}

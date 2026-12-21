@@ -16,7 +16,7 @@ pub(crate) mod reading;
 mod sessions;
 pub(crate) mod settings;
 mod start;
-pub(super) use sessions::{ROW_HEIGHT, SidebarItem};
+pub(super) use sessions::SidebarItem;
 mod theme;
 pub(crate) mod vault;
 pub(crate) use fields::edit;

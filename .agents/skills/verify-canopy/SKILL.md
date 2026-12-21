@@ -9,34 +9,35 @@ Use **GPUI + CEF** for desktop verification and routine feature map maintenance.
 
 ## Launch
 
-Run from the checkout root. Repeat the `V=` assignment in each fresh shell.
+Run from the checkout root. Use `run` for a single command or a whole script. It builds, launches a private session, checks it with `doctor`, then runs the command with `V` and `CANOPY_RUN` exported. It cleans up on exit and returns the command's status.
 
 ```sh
 V=.agents/skills/verify-canopy/scripts/canopy-verify
-$V launch
-$V doctor
-$V shot 01-start
+"$V" run --seed empty -- "$V" shot first
+"$V" run -- bash -ec '"$V" open "$("$V" url Repotting)"; "$V" shot article'
 ```
 
-Choose one launch per run. The default builds `target/debug/canopy` and prepares the CEF helper with `desktop/cef/build`. The first run may download the SDK. Use `$V launch --seed empty` for first run, `$V launch --gtk` for the fallback, or `$V launch --bin PATH` for a prepared binary. A custom binary skips both build steps. Use a copy when another build may replace the executable.
-
-Launch creates a private `rt/` and `data/` in `~/.cache/canopy-test-rt/v-<id>`, starts Xvfb on a free display from :200 up, and serves the fixtures on a free port. For the default stress seed it opens Canopy, quits, runs `fixtures/seed.py` and reopens the profile. A visible window plus two seconds does not guarantee that the page has painted.
-
-Commands use the run in `.cache/verify/current`. For concurrent work, use the following in one Bash shell instead. Keep the shell alive on runners that reap background processes, including after `start`.
+For manual steps, keep one Bash shell alive through cleanup, including after `start`. Use `--private` to leave the checkout's shared pointer in `.cache/verify/current` alone.
 
 ```bash
 V=.agents/skills/verify-canopy/scripts/canopy-verify
-CANOPY_RUN=$($V launch --private) || exit 1
+CANOPY_RUN=$("$V" launch --private) || exit 1
 export CANOPY_RUN
 trap '"$V" cleanup' EXIT
-$V doctor
+"$V" doctor && "$V" shot 01-start
 ```
+
+Both commands build `target/debug/canopy` and prepare CEF with `desktop/cef/build` by default. The first run may download the SDK. Choose `--seed empty` for first run, `--release` for an optimized build, or `--gtk` for the fallback. Unset foreign Cargo directory overrides. Keep the target directory inside this checkout.
+
+`--bin PATH` skips both build steps. Use a copy of an executable that this checkout's verifier has built. An unknown binary fails `doctor`. To establish its origin, run without `--bin` for the matching profile first.
+
+Launch creates a private `rt/` and `data/` in `~/.cache/canopy-test-rt/v-<id>`, starts Xvfb on a free display from :200 up, and serves the fixtures on a free port. For the default stress seed it opens Canopy, quits, runs `fixtures/seed.py` and reopens the profile. A visible window plus two seconds does not guarantee that the page has painted.
 
 The seed has 135 visits, 20 open sessions and three History trees. Ask HN and Pull requests are pinned first. Ctrl+3 selects Tokio (the initial session), Ctrl+4 the keyboard research with nine waiting pages and Ctrl+5 Bonsai with 46 visits. A sidebar count can be smaller than the tree. Open Map to see past visits.
 
 ## Doctor
 
-Run `$V doctor` before driving, after every restart and after any unexpected result. It checks Xvfb, the fixture server, process and profile, socket, visible window, database and binary timestamp against HEAD. Check `$V log 40` and `$V env` on failure. Clean up the failed run before relaunching with the same options. If the process is healthy but the UI is stuck, reset to a known screen or restart and run doctor again.
+Run `$V doctor` before driving, after every restart and after any unexpected result. It checks Xvfb, the fixture server, process, profile, socket, window and database. It compares the running executable, desktop sources and GPUI's CEF helper with the build record. Cleanup saves `build.json` with the evidence. On failure, check `$V log 40` and `$V env`. Clean up and rebuild if the sources changed.
 
 ## Drive
 
@@ -86,11 +87,14 @@ For **GTK only**, `$V session --json` reads the shown page and trees. Add `--tex
 
 ## Cleanup
 
-Run `$V cleanup` after every run, including failed launches that created a run. With an EXIT trap, exit that shell. Cleanup stops the recorded browser, fixture server and Xvfb, copies logs, and deletes the private profile. Check the named artifacts in `.cache/verify/<id>/` afterward. `$V prune` removes stale dead runs.
+`run` and failed launches clean up automatically. Do not call `cleanup` afterward. The current pointer may belong to another session.
+
+After a successful manual launch, run `$V cleanup` with that session's `CANOPY_RUN` or exit the shell with its cleanup trap. Cleanup stops the recorded browser, fixture server and Xvfb, copies logs, and deletes the private profile. Check the named artifacts in `.cache/verify/<id>/` afterward. `$V prune` removes stale dead runs.
 
 ## Checks
 
-- For core and GPUI, run `cargo fmt --check && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings`.
+- For core and GPUI, run `cargo fmt --check && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings`. For core changes, also run `cargo test --locked -p canopy --lib`.
+- For scripts that source `desktop/check-profile.sh`, set `CANOPY_PROFILE=release` to test an optimized build with a private Secret Service keyring. Debug uses a private file store by default.
 - For real desktop input, run the relevant `desktop/check-*` script from the map, for example `desktop/check-session-tabs` or `desktop/check-tree`. These scripts own their private runs. Use `desktop/check-continuity` for profile continuity.
 - For GTK, `.agents/skills/verify-canopy/scripts/check.sh` runs formatting, clippy, unit tests, GTK GUI smoke suites under Xvfb and a clean-worktree check. Append `"$PWD" tab_preview_smoke` for one suite. Compare a failure with the base commit and retry an isolated timeout once. GTK smoke tests do not exercise CEF.
 

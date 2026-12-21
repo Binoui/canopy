@@ -208,8 +208,11 @@ impl Panes {
                 pair.complete() && forest.current().is_some_and(|v| pair.side(v).is_some())
             })
         });
-        self.pending_third
-            .take_if(|(tree, _)| self.reference.is_some() || !self.pairs.contains_key(tree));
+        self.pending_third.take_if(|(tree, third)| {
+            self.reference.is_some()
+                || !self.pairs.contains_key(tree)
+                || forest.tree_of(third.visit) != Some(*tree)
+        });
     }
 
     pub(super) fn take_third(&mut self, forest: &ForestProjection) -> Option<ThirdPane> {

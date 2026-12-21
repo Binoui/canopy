@@ -343,7 +343,8 @@ button,a { display:block; margin:0; width:270px; height:56px }
 h2 { display:none }
 </style>
 <a href="/target" target="_blank">Read later</a>
-<button onclick="window.open('/popup','test','width=400,height=400')">Popup</button>
+<button onclick="if ('PaymentRequest' in window) document.title = 'PaymentRequest';
+                 else window.open('/popup','test','width=400,height=400')">Checkout</button>
 <a href="/file">Download</a>
 <button onclick="Notification.requestPermission().then(v=>document.title=v)">Notify</button>
 <button onclick="tone()">Play</button>
@@ -456,6 +457,18 @@ document.onclick = event => {
             self.end_headers()
             self.wfile.write(b"[Adblock Plus 2.0]\n/canopy-tracker.js$script\n")
             return
+        if self.path == "/upload":
+            return self.page("Upload", """
+<button style="position:fixed;inset:0" onclick="picker.click()">Open video</button>
+<input id=picker type=file accept="video/*,.mp4" style="display:none">
+<script>
+picker.oncancel = () => document.title = 'Cancelled';
+picker.onchange = async () => {
+    const files = Array.from(picker.files);
+    document.title = (await Promise.all(files.map(async file => file.name + ' ' + await file.text()))).join(', ');
+    picker.multiple = true;
+};
+</script>""")
         if self.path == "/theme":
             self.page("Checking", """<script>
 const theme = matchMedia('(prefers-color-scheme: dark)');

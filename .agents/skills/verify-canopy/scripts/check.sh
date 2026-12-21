@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Runs every check on one checkout and prints one line per check. Usage: check.sh [CHECKOUT]
 set -u
-cd "${1:-$(git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)}" || exit 2
-export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-6} CANOPY_BLOCKLISTS=
+repo=$(git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel) || exit 2
+cd "${1:-$repo}" || exit 2
+source "$repo/scripts/cargo-env.sh" || exit 2
+canopy_cargo_env "$PWD" || exit 2
+export CANOPY_BLOCKLISTS=
 # WebKit leaves one sandbox folder per web process in XDG_RUNTIME_DIR; keep them out of the user's.
 # The path must stay short: WebKit binds a socket under it and socket paths stop at 108 characters.
-mkdir -p "$HOME/.cache/crt" && XDG_RUNTIME_DIR=$(mktemp -d -p "$HOME/.cache/crt" XXXXXX) && chmod 700 "$XDG_RUNTIME_DIR" && export XDG_RUNTIME_DIR
+mkdir -p "$HOME/.cache/crt" || exit 2
+XDG_RUNTIME_DIR=$(mktemp -d -p "$HOME/.cache/crt" XXXXXX) || exit 2
+export XDG_RUNTIME_DIR
 trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
 head=$(git rev-parse --short HEAD); branch=$(git branch --show-current)
 echo "== $branch @ $head"

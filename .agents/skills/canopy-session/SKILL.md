@@ -1,17 +1,28 @@
 ---
 name: canopy-session
-description: See what the user has open in Canopy, their tree-based web browser, and read what they have read - the page on screen, every open tree with its pages, trees saved for later, the text of any page by id, and a search over past pages. It can also open pages in the background, name a tree and put a tree away, when the user has allowed changes. Use when the user points at something in their browser ("this page", "the article I'm reading", "my open tabs", "what I was looking at", "the docs I have open", "that page I read last week"), when knowing their browsing would answer the question better than a web search, or when the user wants your sources collected in their browser as a named tree.
+description: Inspect and exercise the GTK fallback's session CLI in a private Canopy verifier run. Use for GTK session queries, page text, history, and tree commands. GPUI and Android have no session CLI.
 ---
 
-# Canopy session
+# Canopy GTK session
 
-Canopy is the user's browser. It keeps each tab as a tree of pages: a page opened from another page is its child. `canopy session` asks the running Canopy what it shows. It is read-only, takes about 40 ms, and never starts Canopy. Its `search`, `read` and `tree` commands reach every page Canopy remembers, and are read-only too. Its `open`, `name`, `close` and `save` commands change trees, and work only after the user turns them on in Settings.
+Use the GTK fallback for these commands. GPUI rejects the session CLI. For GPUI verification, use the desktop verifier's screenshots, database queries, and profile files.
+
+Run from the Canopy checkout. The verifier sets a private runtime and data directory. Never point a verification command at the owner's browser. The following example opens a private GTK window, reads its session, and cleans up.
 
 ```sh
-canopy session                # text: shown page, open trees with pages indented, saved trees
-canopy session --json         # the same as JSON, for jq
-canopy session --text         # adds the shown page's visible text (up to 200,000 characters)
-canopy session --json --text
+V=.agents/skills/verify-canopy/scripts/canopy-verify
+"$V" run --gtk -- "$V" session --json
+```
+
+For several commands, run a script with `"$V" run --gtk -- bash path/to/script`. The script inherits `V` and `CANOPY_RUN`. The examples below run inside that script. They describe only the private profile. If the user asks about their own browsing, a test profile cannot answer that request.
+
+GTK stores a tree of pages for each tab. The session, search, read, and tree commands are read-only. The open, name, close, and save commands change trees and require permission in Settings.
+
+```sh
+"$V" session                # text: shown page, open trees with pages indented, saved trees
+"$V" session --json         # the same as JSON, for jq
+"$V" session --text         # adds the shown page's visible text (up to 200,000 characters)
+"$V" session --json --text
 ```
 
 Use the plain form first. Add `--text` only when you need what the page says, since it can hold mail, messages or anything else the user is reading. Quote from it only what the task needs.
@@ -49,17 +60,17 @@ Settled pages (closed branches) and history trees are left out, as the window le
 `shown` (`id`, `title`, `url`, `tree`, `loading`, `path` from the root), `pending` (`{"page": ...}` or `{"new_tree": url}` or null), `tabs[]` (`id`, `name`, `pinned`, `shown`, `waiting`, `last_page`, `pages[]` with `id`, `parent`, `depth`, `title`, `url`, `marks`), and `saved[]` (`id`, `name`, `page_count`, `last_page`). `--text` adds `text`, or `text_error` when the page did not answer within 3 s.
 
 ```sh
-canopy session --json | jq -r '.shown.url'
-canopy session --json | jq -r '.tabs[] | select(.shown) | .pages[] | "\(.depth) \(.title)"'
-canopy session --json | jq -r '.tabs[].pages[] | select(.marks | index("waiting")) | .url'
+"$V" session --json | jq -r '.shown.url'
+"$V" session --json | jq -r '.tabs[] | select(.shown) | .pages[] | "\(.depth) \(.title)"'
+"$V" session --json | jq -r '.tabs[].pages[] | select(.marks | index("waiting")) | .url'
 ```
 
 ## Search, read a page, list a tree
 
 ```sh
-canopy session search WORDS...            # past pages: saved text, title, address, link text
-canopy session read PAGE [--capture ID]   # a page's text: live if loaded, else saved
-canopy session tree PAGE                  # every page of the tree PAGE is in
+"$V" session search WORDS...            # past pages: saved text, title, address, link text
+"$V" session read PAGE [--capture ID]   # a page's text: live if loaded, else saved
+"$V" session tree PAGE                  # every page of the tree PAGE is in
 ```
 
 `PAGE` is a page id: any `id` that `session --json`, `search` or `tree` prints. A tree's id is the id of its first page. Each command prints text, or JSON with `--json`. Every text line starts with the id the next command needs. None of them loads, opens, selects or changes anything, so the user's screen stays as it is.
@@ -67,12 +78,12 @@ canopy session tree PAGE                  # every page of the tree PAGE is in
 Find a page, then read it:
 
 ```
-$ canopy session search select cancellation
+$ "$V" session search select cancellation
 01JEXK3V7Q8N4M2P6R9T0W1Y2Z  Tokio tutorial · Select — https://tokio.rs/tokio/tutorial/select  [history, saved text, capture 12]
     …dropping the other branches cancels their futures, which is why select! …
 01JF2A9B8C7D6E5F4G3H2J1K0M  Async cancellation I — https://blog.example/async-cancellation-1  [open]
 
-$ canopy session read 01JEXK3V7Q8N4M2P6R9T0W1Y2Z
+$ "$V" session read 01JEXK3V7Q8N4M2P6R9T0W1Y2Z
 01JEXK3V7Q8N4M2P6R9T0W1Y2Z  Tokio tutorial · Select — https://tokio.rs/tokio/tutorial/select
 Saved text 12.
 
@@ -100,17 +111,17 @@ JSON shapes:
 - `tree`: `id`, `name`, `place`, `page_count`, `waiting`, and `pages[]` as in `session`.
 
 ```sh
-canopy session search rust async --json | jq -r '.pages[] | select(.saved_text) | .id'
-canopy session read "$PAGE" --json | jq -r .text
-canopy session tree "$PAGE" --json | jq -r '.pages[] | select(.marks | index("loaded")) | .id'
+"$V" session search rust async --json | jq -r '.pages[] | select(.saved_text) | .id'
+"$V" session read "$PAGE" --json | jq -r .text
+"$V" session tree "$PAGE" --json | jq -r '.pages[] | select(.marks | index("loaded")) | .id'
 ```
 
 ## Open pages and name a tree
 
 ```sh
-canopy session open ADDRESS...                # each address becomes a new tree
-canopy session open ADDRESS... --under PAGE   # each address waits under PAGE
-canopy session name TREE NAME...              # "" goes back to the automatic name
+"$V" session open ADDRESS...                # each address becomes a new tree
+"$V" session open ADDRESS... --under PAGE   # each address waits under PAGE
+"$V" session name TREE NAME...              # "" goes back to the automatic name
 ```
 
 These commands, and `close` and `save` below, change the user's trees. They work only while the user has **Settings → Let agents change trees** turned on. While it is off, each of them fails with this sentence and changes nothing:
@@ -144,25 +155,25 @@ JSON shapes:
 - `name`: `id`, `name`, `place`, `page_count`, `waiting`.
 
 ```sh
-ROOT=$(canopy session open "$URL" --json | jq -r '.pages[0].id')
-canopy session open "$A" "$B" --under "$ROOT" --json | jq -r '.pages[] | select(.new) | .id'
+ROOT=$("$V" session open "$URL" --json | jq -r '.pages[0].id')
+"$V" session open "$A" "$B" --under "$ROOT" --json | jq -r '.pages[] | select(.new) | .id'
 ```
 
 ## Put a tree away
 
 ```sh
-canopy session close TREE    # to History
-canopy session save TREE     # to saved for later, first in the list
+"$V" session close TREE    # to History
+"$V" session save TREE     # to saved for later, first in the list
 ```
 
 `TREE` is a tree id, the id of the tree's first page. Both commands need the same Settings switch as `open` and `name`. Both print the tree as `name` does, with its new place, and have the same JSON shape:
 
 ```
-$ canopy session save 01M9BJ4F6CCFTXK0HH2Z7Z942V
+$ "$V" session save 01M9BJ4F6CCFTXK0HH2Z7Z942V
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (3 pages, 3 waiting) — saved
 ```
 
-- **`close`** moves the tree to History, where `search` and `tree` still reach it. **`save`** puts it in saved for later, which `canopy session` lists. Either one works on an open tree, and moves a tree between History and saved for later.
+- **`close`** moves the tree to History, where `search` and `tree` still reach it. **`save`** puts it in saved for later, which `"$V" session` lists. Either one works on an open tree, and moves a tree between History and saved for later.
 - The tab leaves the strip. No Undo is offered, and nothing on screen changes.
 - A tree that is already there answers the same line and changes nothing, so repeating the command is safe.
 - Canopy lets go of the tree's loaded pages. `read` then has only saved text for them, and a waiting page that was never shown has none. Read what you need before you put the tree away.
@@ -181,19 +192,19 @@ Each refusal is one sentence, and nothing changes:
 Leave your sources in the user's browser as one named tree, read them there, and put the tree away when you are done:
 
 ```
-$ ROOT=$(canopy session open https://tokio.rs/tokio/tutorial)
-$ canopy session name "$ROOT" Tokio cancellation sources
+$ ROOT=$("$V" session open https://tokio.rs/tokio/tutorial)
+$ "$V" session name "$ROOT" Tokio cancellation sources
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (1 page, 1 waiting) — open
-$ canopy session open https://tokio.rs/tokio/tutorial/select https://blog.example/cancel --under "$ROOT"
+$ "$V" session open https://tokio.rs/tokio/tutorial/select https://blog.example/cancel --under "$ROOT"
 01M9BJ4F9357SAB1FY41DWYW5C
 01M9BJ4F93XE891QBJJD47KJRZ
-$ canopy session tree "$ROOT"
+$ "$V" session tree "$ROOT"
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (3 pages, 3 waiting) — open
 01M9BJ4F6CCFTXK0HH2Z7Z942V  tokio.rs — https://tokio.rs/tokio/tutorial  [waiting]
 01M9BJ4F9357SAB1FY41DWYW5C    Select — https://tokio.rs/tokio/tutorial/select  [waiting, loaded]
 01M9BJ4F93XE891QBJJD47KJRZ    blog.example — https://blog.example/cancel  [waiting]
-$ canopy session read 01M9BJ4F9357SAB1FY41DWYW5C
-$ canopy session save "$ROOT"
+$ "$V" session read 01M9BJ4F9357SAB1FY41DWYW5C
+$ "$V" session save "$ROOT"
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (3 pages, 3 waiting) — saved
 ```
 
@@ -205,10 +216,7 @@ $ canopy session save "$ROOT"
 
 ## When it fails
 
-- `Canopy is not running on ...` — the user has no Canopy window open. Say so. Do not start it.
-- `Canopy did not answer. A Canopy started before this version cannot; restart it.` — the window predates `canopy session`. Ask the user to restart Canopy, and do not restart it yourself.
-- `The running Canopy is older than the canopy command. Restart it.` or `This Canopy does not understand the command ...` — the window was started before the command you used existed. Plain `canopy session` still works. Ask the user to restart Canopy for the rest.
-- `Changing trees from the command line is off. ...` — the user has not allowed `open`, `name`, `close` and `save`. Tell them the sentence. The read commands still work.
-- `Canopy is switching pages, so try again in a moment.` — `close` or `save` arrived while the user was moving between pages. Wait a second and try once more.
-- `command not found` — Canopy is usually installed at `~/.local/bin/canopy`.
-- A Canopy using another data folder: add `--data-dir PATH` anywhere on the line.
+- If GTK does not answer, run `"$V" doctor` and `"$V" log` in the same run. Stop if the build or the private profile check fails.
+- If the output says the session CLI requires GTK, start a new private run with `--gtk`.
+- If changes are off, keep the permission setting intact. Read commands still work.
+- If GTK is switching pages, wait a second and retry a refused `close` or `save` once.

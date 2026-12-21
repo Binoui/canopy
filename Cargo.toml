@@ -70,6 +70,7 @@ secret-service = { version = "4", features = ["rt-async-io-crypto-rust"], option
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["functions"] }
 roxmltree = "0.21.2"
+zeroize = "1"
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 canopy-sync-server = { path = "server" }
