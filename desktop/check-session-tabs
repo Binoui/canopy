@@ -233,6 +233,15 @@ jq -e --arg t "$flight" --arg b "$ferry" --arg a "$hotel" --arg c "$rail" \
     '.tabs[$t] == [$t,$b] and .tabs[$a] == [$a,$c]' "$sidebar"
 "$V" resize 1280 800
 prior=$(branch_state)
+xdotool mousemove 110 309 mousedown 1 sleep .15 mousemove 108 278 sleep .15 mousemove 110 176 sleep .4
+"$V" shot branch-preview window
+xdotool mousemove 110 240 sleep .3 key Escape sleep .15 mouseup 1 sleep .25
+[[ $(branch_state) == "$prior" ]]
+"$V" drag 110 309 110 240
+[[ $(sql "SELECT parent_id FROM visits WHERE id='$ferry'") == "$hotel" ]]
+jq -e --arg h "$hotel" --arg r "$rail" --arg f "$ferry" '.tabs[$h] == [$h,$r,$f]' "$sidebar"
+undo_move branch-in-session
+echo 'PASS a branch can land on the session preview and both Escape and Undo restore the sidebar'
 "$V" drag 110 208 110 293
 expect Rail
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$rail'") == "$flight" ]]

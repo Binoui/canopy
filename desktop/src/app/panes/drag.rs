@@ -4,9 +4,7 @@ use crate::app::{
     column::{DropAt, Hide},
     groups::Anchor,
 };
-use gpui::{
-    ContentMask, Entity, PathBuilder, Stateful, WindowId, anchored, canvas, fill, point, size,
-};
+use gpui::{Entity, Stateful, WindowId, anchored, point, size};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PageDrag {
@@ -33,71 +31,9 @@ enum SidebarDrop {
     },
 }
 
-impl SidebarDrop {
-    fn wire(&self, from: Point<Pixels>, bounds: Bounds<Pixels>, inset: Pixels) -> Option<Wire> {
-        let at = match self {
-            Self::Row { at, .. }
-            | Self::Transfer {
-                beside: Some((_, at)),
-                ..
-            } => *at,
-            Self::Transfer { beside: None, .. } if from.y < bounds.top() => DropAt::Before,
-            Self::Transfer { beside: None, .. } => DropAt::After,
-            Self::Place { .. } | Self::Join(_) => return None,
-        };
-        let y = match at {
-            DropAt::Before => bounds.top(),
-            DropAt::After => bounds.bottom(),
-        };
-        Some(Wire {
-            from,
-            to: point(bounds.left() + inset, y),
-        })
-    }
-}
-
 struct DropHit {
     action: SidebarDrop,
     bounds: Bounds<Pixels>,
-    wire: Option<Wire>,
-}
-
-struct Wire {
-    from: Point<Pixels>,
-    to: Point<Pixels>,
-}
-
-impl Wire {
-    fn draw(self, list: Bounds<Pixels>, color: u32) -> impl IntoElement {
-        let Self { mut from, to } = self;
-        let bend = px(8.);
-        from.y = from.y.clamp(list.top() - bend, list.bottom() + bend);
-        let dy = ((to.y - from.y) / 2.).clamp(-bend, bend);
-        let x = list.left() + px(3.5);
-        let mut path = PathBuilder::stroke(px(2.));
-        path.move_to(from);
-        path.curve_to(point(x, from.y + dy), point(x, from.y));
-        path.line_to(point(x, to.y - dy));
-        path.curve_to(to, point(x, to.y));
-        anchored().position(list.origin).child(
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    if let Ok(path) = path.build() {
-                        window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
-                            window.paint_path(path, rgb(color));
-                            for end in [from, to] {
-                                let dot = Bounds::centered_at(end, size(px(5.), px(5.)));
-                                window.paint_quad(fill(dot, rgb(color)).corner_radii(px(2.5)));
-                            }
-                        });
-                    }
-                },
-            )
-            .w(list.size.width)
-            .h(list.size.height),
-        )
-    }
 }
 
 struct Preview {
@@ -252,7 +188,9 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         list.on_drop(cx.listener(|s, drag: &PageDrag, w, cx| {
-            let Some(DropHit { action, .. }) = s.tab_drop(*drag, w.mouse_position()) else {
+            let Some(DropHit { action, .. }) =
+                s.tab_drop(*drag, w.mouse_position(), &s.rail_rows())
+            else {
                 return;
             };
             match action {
@@ -365,7 +303,12 @@ impl Shell {
             || drag.visit == drag.source.root()
     }
 
-    fn tab_drop(&self, drag: PageDrag, pointer: Point<Pixels>) -> Option<DropHit> {
+    fn tab_drop(
+        &self,
+        drag: PageDrag,
+        pointer: Point<Pixels>,
+        rows: &[RailRow],
+    ) -> Option<DropHit> {
         let scroll = &self.sidebar_scroll;
         if !drag.sidebar
             || !scroll.bounds().contains(&pointer)
@@ -376,7 +319,6 @@ impl Shell {
         {
             return None;
         }
-        let rows = self.rail_rows();
         let Some((index, mut bounds)) = self.sidebar_hit(pointer) else {
             let last = rows.len().checked_sub(1)?;
             let bounds = self.sidebar_bounds(last)?;
@@ -397,7 +339,6 @@ impl Shell {
                     at: DropAt::After,
                 },
                 bounds,
-                wire: None,
             });
         };
         let target = rows.get(index)?;
@@ -409,21 +350,7 @@ impl Shell {
         } else {
             DropAt::After
         };
-        let hit = |action: SidebarDrop| {
-            let wire = rows.iter().enumerate().find_map(|(i, row)| {
-                if !matches!(row, RailRow::Page(page) if page.id == drag.visit) {
-                    return None;
-                }
-                let source = self.sidebar_bounds(i)?;
-                let from = point(source.left() + row.wire_start(), source.center().y);
-                action.wire(from, bounds, target.stem_x())
-            });
-            Some(DropHit {
-                action,
-                bounds,
-                wire,
-            })
-        };
+        let hit = |action| Some(DropHit { action, bounds });
         if let RailRow::Page(page) = target
             && tree == drag.source
         {
@@ -433,20 +360,28 @@ impl Shell {
             return hit(SidebarDrop::Row { row: page.id, at });
         }
         if !self.dragging_tree(drag) {
-            if matches!(target, RailRow::Group(_) | RailRow::AddBranch(_))
-                || self
-                    .organization
-                    .branch_to_move(&self.forest, drag.visit, Some(tree))
-                    .is_none()
-            {
-                return None;
-            }
             let beside = match target {
+                RailRow::Group(_) | RailRow::Draft(_) => return None,
+                RailRow::AddBranch(_) => {
+                    let row = RailRow::branch_slot(rows, index)?;
+                    if tree == drag.source {
+                        if row == drag.visit {
+                            return None;
+                        }
+                        return hit(SidebarDrop::Row {
+                            row,
+                            at: DropAt::After,
+                        });
+                    }
+                    None
+                }
                 RailRow::Page(page) if edge && !self.organization.folded(tree) => {
                     Some((page.id, at))
                 }
                 _ => None,
             };
+            self.organization
+                .branch_to_move(&self.forest, drag.visit, Some(tree))?;
             return hit(SidebarDrop::Transfer { tree, beside });
         }
         let group = self.organization.layout.group(tree);
@@ -482,7 +417,6 @@ impl Shell {
         Some(DropHit {
             action: SidebarDrop::Place { anchor, at },
             bounds,
-            wire: None,
         })
     }
 
@@ -617,14 +551,25 @@ impl Render for Preview {
         if detached && !shell.page_bounds(window).contains(&pointer) {
             return overlay;
         }
-        let hint = if let Some(DropHit {
-            action,
-            bounds,
-            wire,
-        }) = shell.tab_drop(self.drag, pointer)
+        let rows = if self.drag.sidebar && shell.sidebar_scroll.bounds().contains(&pointer) {
+            shell.rail_rows()
+        } else {
+            Vec::new()
+        };
+        let hint = if let Some(DropHit { action, bounds }) =
+            shell.tab_drop(self.drag, pointer, &rows)
         {
-            if let Some(wire) = wire {
-                overlay = overlay.child(wire.draw(shell.sidebar_scroll.bounds(), c.green));
+            let branch = match action {
+                SidebarDrop::Transfer { tree, beside } => Some((tree, beside)),
+                SidebarDrop::Row { row, at } if !shell.dragging_tree(self.drag) => {
+                    Some((self.drag.source, Some((row, at))))
+                }
+                _ => None,
+            };
+            if let Some((tree, beside)) = branch
+                && let Some(preview) = shell.branch_preview(&rows, page, tree, beside, bounds, cx)
+            {
+                return overlay.child(preview);
             }
             let (at, text) = match action {
                 SidebarDrop::Row { row, at } => (Some(at), shell.page_label(row)),
@@ -749,41 +694,6 @@ impl Render for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sidebar_wire_meets_the_insertion_mark_or_nearest_outline_edge() {
-        let tree: TreeId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let row = tree.root();
-        let bounds = Bounds::new(point(px(8.), px(100.)), size(px(248.), px(32.)));
-        let end = |action: SidebarDrop, y| {
-            action
-                .wire(point(px(19.5), px(y)), bounds, px(29.5))
-                .map(|wire| wire.to)
-        };
-        let top = Some(point(px(37.5), px(100.)));
-        let bottom = Some(point(px(37.5), px(132.)));
-        assert_eq!(
-            end(
-                SidebarDrop::Row {
-                    row,
-                    at: DropAt::Before
-                },
-                180.
-            ),
-            top
-        );
-        let beside = Some((row, DropAt::After));
-        assert_eq!(end(SidebarDrop::Transfer { tree, beside }, 52.), bottom);
-        let outline = || SidebarDrop::Transfer { tree, beside: None };
-        assert_eq!(end(outline(), 52.), top);
-        assert_eq!(end(outline(), 180.), bottom);
-        assert_eq!(end(SidebarDrop::Join(tree), 52.), None);
-        let place = SidebarDrop::Place {
-            anchor: Anchor::Tree(tree),
-            at: DropAt::After,
-        };
-        assert_eq!(end(place, 52.), None);
-    }
 
     fn narrow() -> Bounds<Pixels> {
         Bounds::new(point(px(264.), px(0.)), size(px(786.), px(740.)))

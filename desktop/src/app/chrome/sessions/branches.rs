@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::column::DropAt;
 use gpui::{PathBuilder, canvas, point};
 
 const STEM_X: f32 = 11.5;
@@ -71,23 +72,6 @@ enum Elbow {
 pub(super) struct Guide {
     stem: Option<bool>,
     elbow: Option<Elbow>,
-}
-
-impl RailRow {
-    pub(in crate::app) fn wire_start(&self) -> Pixels {
-        match self {
-            Self::Page(page) if page.index > 0 => px(page.indent() + 27.),
-            _ => self.stem_x() - px(6.),
-        }
-    }
-
-    pub(in crate::app) fn stem_x(&self) -> Pixels {
-        px(STEM_X
-            + match self {
-                Self::Page(page) => page.indent(),
-                _ => 0.,
-            })
-    }
 }
 
 impl PageRow {
@@ -206,6 +190,246 @@ fn leaf_tip(lit: bool, color: u32) -> impl IntoElement {
     })
 }
 
+impl RailRow {
+    pub(in crate::app) fn branch_slot(rows: &[Self], index: usize) -> Option<VisitId> {
+        let [Self::Page(last), Self::AddBranch(tree)] = rows.get(index.checked_sub(1)?..=index)?
+        else {
+            return None;
+        };
+        (last.tree == *tree).then_some(last.id)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Landing {
+    index: usize,
+    at: DropAt,
+    inline: bool,
+}
+
+impl Landing {
+    fn find(rows: &[RailRow], tree: TreeId, beside: Option<(VisitId, DropAt)>) -> Option<Self> {
+        let (index, at) = match beside {
+            Some((row, at)) => (
+                rows.iter()
+                    .position(|r| matches!(r, RailRow::Page(p) if p.id == row && p.tree == tree))?,
+                at,
+            ),
+            None => (
+                rows.iter()
+                    .rposition(|r| matches!(r, RailRow::Page(p) if p.tree == tree))?,
+                DropAt::After,
+            ),
+        };
+        Some(Self {
+            index,
+            at,
+            inline: at == DropAt::After && RailRow::branch_slot(rows, index + 1).is_some(),
+        })
+    }
+}
+
+impl Shell {
+    pub(in crate::app) fn branch_preview(
+        &self,
+        rows: &[RailRow],
+        visit: &Visit,
+        tree: TreeId,
+        beside: Option<(VisitId, DropAt)>,
+        hovered: Bounds<Pixels>,
+        cx: &App,
+    ) -> Option<Div> {
+        let (i, source) = rows.iter().enumerate().find_map(|(i, r)| match r {
+            RailRow::Page(page) if page.id == visit.id && page.index > 0 => Some((i, *page)),
+            _ => None,
+        })?;
+        let landing = Landing::find(rows, tree, beside)?;
+        let RailRow::Page(target) = rows[landing.index] else {
+            return None;
+        };
+        let bounds = self.sidebar_bounds(landing.index)?;
+        let list = self.sidebar_scroll.bounds();
+        let c = colors(cx);
+        let mut layer = div()
+            .relative()
+            .w(list.size.width)
+            .h(list.size.height)
+            .overflow_hidden();
+        if let Some(from) = self.sidebar_bounds(i).filter(|b| b.intersects(&list)) {
+            let selected = self.focused_page().is_some_and(|p| p.id == visit.id);
+            layer = layer.child(cut_branch(source, from.top() - list.top(), selected, c));
+        }
+
+        let incoming = row()
+            .h(px(27.))
+            .gap(px(6.))
+            .px(px(7.))
+            .rounded(px(7.))
+            .bg(rgb(c.active))
+            .text_color(rgb(c.ink))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .child(self.site_icon(&visit.url, 16., cx))
+            .child(label(self.page_label(visit.id)).flex_1());
+
+        let mut preview = div();
+        if landing.inline
+            && bounds.bottom() >= list.top()
+            && bounds.bottom() + px(ROW_HEIGHT) <= list.bottom()
+        {
+            layer = layer.child(inline_branch(
+                landing.index,
+                bounds.bottom() - list.top(),
+                target,
+                incoming,
+                c,
+            ));
+        } else {
+            let edge = match landing.at {
+                DropAt::Before => bounds.top(),
+                DropAt::After => bounds.bottom(),
+            };
+            let y = if beside.is_some() && (list.top()..=list.bottom()).contains(&edge) {
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .top(edge - list.top() - px(1.))
+                        .left(px(target.indent() + STEM_X))
+                        .right_0()
+                        .h(px(2.))
+                        .rounded_full()
+                        .bg(rgb(c.green)),
+                );
+                edge
+            } else {
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .top(hovered.top() - list.top())
+                        .h(hovered.size.height)
+                        .w_full()
+                        .rounded(px(8.))
+                        .bg(rgb(c.green).alpha(0.13))
+                        .border_1()
+                        .border_color(rgb(c.green).alpha(0.6)),
+                );
+                hovered.center().y
+            };
+            let tip = branch_tip(landing.index, incoming, c);
+            preview = preview.child(
+                gpui::anchored()
+                    .position(point(list.right() - px(3.), y - px(16.)))
+                    .snap_to_window_with_margin(px(6.))
+                    .child(tip),
+            );
+        }
+        Some(preview.child(gpui::anchored().position(list.origin).child(layer)))
+    }
+}
+
+fn inline_branch(
+    index: usize,
+    top: Pixels,
+    page: PageRow,
+    incoming: Div,
+    c: theme::Colors,
+) -> impl IntoElement {
+    let stem = page.indent() + STEM_X;
+    let length = if page.index > 0 {
+        24.
+    } else if page.folded {
+        8.
+    } else {
+        16.
+    };
+    let twig = Guide {
+        stem: None,
+        elbow: Some(Elbow::Leaf),
+    };
+    let branch = div()
+        .absolute()
+        .top(px(-length))
+        .w_full()
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .left(px(stem - 0.9))
+                .w(px(1.8))
+                .h(px(length))
+                .bg(rgb(c.green)),
+        )
+        .child(twig.draw(page.indent(), false, c).top(px(length)))
+        .with_spring("grow", spring(true).from(false.into()), move |d, t| {
+            d.h(px((length + ROW_HEIGHT) * t.0))
+        });
+    div()
+        .id(("branch-slot", index))
+        .absolute()
+        .top(top)
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .bg(rgb(c.tile))
+        .rounded_b(px(8.))
+        .when(page.count == 1, |slot| {
+            slot.child(
+                div()
+                    .absolute()
+                    .left(px(stem - 2.5))
+                    .top(px(-length - 2.5))
+                    .size(px(5.))
+                    .rounded_full()
+                    .bg(rgb(c.green)),
+            )
+        })
+        .child(branch)
+        .child(incoming.absolute().top(px(2.5)).right(px(6.)).with_spring(
+            "incoming",
+            spring(true).from(false.into()),
+            move |tab, t| {
+                let reveal = t.interpolate_between_clamped(0.35..=1., 0., 1.);
+                tab.left(px(page.indent() + 27. + 9. * reveal))
+                    .opacity(reveal)
+            },
+        ))
+}
+
+fn branch_tip(index: usize, incoming: Div, c: theme::Colors) -> impl IntoElement {
+    row()
+        .child(drawing(r#"<path d="M1 6C14 6 6 18 21 18" stroke-width="2"/><path d="M13 16Q13 10 21 9Q21 15 13 16" stroke="none" fill="currentColor"/>"#, 24., 24.)
+            .text_color(rgb(c.green)))
+        .child(incoming.w(px(184.)).h(px(32.)).shadow_md()
+            .border_1().border_color(rgb(c.green).alpha(0.6)))
+        .with_spring(("incoming", index), spring(true).from(false.into()), |tab, t| {
+            tab.relative().top(px(t.interpolate(4., 7.))).opacity(t.0)
+        })
+}
+
+fn cut_branch(page: PageRow, top: Pixels, selected: bool, c: theme::Colors) -> impl IntoElement {
+    let base = rgb(if page.grouped { c.tile } else { c.chrome });
+    let dim = base.alpha(0.6);
+    let cover = if selected {
+        rgb(c.active).blend(dim)
+    } else {
+        base
+    };
+    let x = page.indent() + STEM_X;
+    div()
+        .absolute()
+        .top(top)
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .child(div().absolute().inset_0().bg(dim))
+        .child(div().absolute().left(px(x + 1.)).top(px(7.)).w(px(21.)).h(px(18.)).bg(cover))
+        .child(drawing(r#"<path d="M1 3Q1 11 9 11H10M12 8L10 14" stroke-width="1.6"/>"#, 16., 18.)
+            .text_color(rgb(c.green)).absolute().left(px(x - 1.)).top(px(5.)))
+        .child(drawing(r#"<path d="M1 6Q0 1 7 0Q7 6 1 6M4 8Q7 6 11 10Q6 12 4 8" fill="currentColor" stroke="none"/>"#, 12., 12.)
+            .text_color(rgb(c.green)).absolute()
+            .with_spring("snip", spring(true).from(false.into()), move |leaves, t| {
+                leaves.left(px(x + t.interpolate(10., 14.))).top(px(t.interpolate(11., 3.))).opacity(t.0)
+            }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +443,44 @@ mod tests {
             folded: false,
             grouped: true,
         }
+    }
+
+    #[test]
+    fn a_session_previews_an_append_below_its_last_tab() {
+        let tree = page(0).tree;
+        let rows = [
+            RailRow::Page(page(0)),
+            RailRow::Page(page(1)),
+            RailRow::AddBranch(tree),
+        ];
+        let slot = Landing {
+            index: 1,
+            at: DropAt::After,
+            inline: true,
+        };
+        assert_eq!(Landing::find(&rows, tree, None), Some(slot));
+        assert_eq!(RailRow::branch_slot(&rows, 2), Some(page(1).id));
+        let insert = |index, at| Landing::find(&rows, tree, Some((page(index).id, at))).unwrap();
+        assert!(insert(1, DropAt::After).inline);
+        assert!(!insert(0, DropAt::After).inline);
+        assert!(!insert(1, DropAt::Before).inline);
+    }
+
+    #[test]
+    fn the_new_branch_button_cannot_connect_two_independent_trees() {
+        let other = PageRow {
+            tree: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            ..page(0)
+        };
+        let tree = page(0).tree;
+        let rows = [
+            RailRow::Page(page(0)),
+            RailRow::Page(other),
+            RailRow::AddBranch(tree),
+        ];
+        assert!(RailRow::branch_slot(&rows, 2).is_none());
+        assert!(!Landing::find(&rows, tree, None).unwrap().inline);
+        assert!(!Landing::find(&rows, other.tree, None).unwrap().inline);
     }
 
     #[test]
