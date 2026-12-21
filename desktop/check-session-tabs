@@ -226,12 +226,27 @@ rail=$(sql 'SELECT current_id FROM session')
 "$V" shot branches window
 echo 'PASS right-click creates a session, New branch and Ctrl+T keep the chosen tree and typed URL'
 
+"$V" resize 1280 800
+prior=$(branch_state)
+xdotool mousemove 110 240 sleep .2 mousedown 1 sleep .15 mousemove 108 220 sleep .12 mousemove 110 198 sleep .5
+"$V" shot reorder-preview window
+[[ $(branch_state) == "$prior" ]]
+xdotool mouseup 1 sleep .45
+jq -e --arg h "$hotel" --arg r "$rail" --arg f "$ferry" '.tabs[$h] == [$h,$r,$f]' "$sidebar"
+undo_move reordered
+expect Rail
+tab_title() {
+    magick "$EVIDENCE/$1.png" -crop "36x16+94+$2" +repage -colorspace gray -threshold 50% -format '%#' info:
+}
+[[ $(tab_title branches 200) == "$(tab_title reorder-preview 232)" ]]
+[[ $(tab_title reorder-preview 232) == "$(tab_title reordered 232)" ]]
+echo 'PASS Ferry slides below Rail before release and Undo restores the original order'
+
 "$V" drag 110 208 110 305
 expect Rail
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$ferry'") == "$flight" ]]
 jq -e --arg t "$flight" --arg b "$ferry" --arg a "$hotel" --arg c "$rail" \
     '.tabs[$t] == [$t,$b] and .tabs[$a] == [$a,$c]' "$sidebar"
-"$V" resize 1280 800
 prior=$(branch_state)
 xdotool mousemove 110 309 mousedown 1 sleep .15 mousemove 108 278 sleep .15 mousemove 110 176 sleep .4
 "$V" shot branch-preview window

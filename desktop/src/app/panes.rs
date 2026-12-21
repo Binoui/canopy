@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 mod drag;
+pub(super) use drag::{DropHit, SidebarDrop};
 mod floating;
 pub(super) mod fullscreen;
 mod header;
@@ -127,6 +128,7 @@ pub(crate) struct Panes {
     pub(super) viewports: HashMap<u32, Viewport>,
     window: Option<AnyWindowHandle>,
     returning: Option<drag::PageDrag>,
+    rail_drag: Option<gpui::WeakEntity<drag::Preview>>,
     opening: bool,
     pub(super) menu: Option<PlacementMenu>,
     pub link: Option<Url>,

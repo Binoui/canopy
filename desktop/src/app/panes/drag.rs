@@ -15,7 +15,8 @@ pub(super) struct PageDrag {
     pair: Option<Pair>,
 }
 
-enum SidebarDrop {
+#[derive(Clone, Copy)]
+pub(in crate::app) enum SidebarDrop {
     Row {
         row: VisitId,
         at: DropAt,
@@ -31,12 +32,22 @@ enum SidebarDrop {
     },
 }
 
-struct DropHit {
-    action: SidebarDrop,
-    bounds: Bounds<Pixels>,
+pub(in crate::app) struct DropHit {
+    pub(in crate::app) action: SidebarDrop,
+    pub(in crate::app) index: usize,
+    pub(in crate::app) bounds: Bounds<Pixels>,
 }
 
-struct Preview {
+impl DropHit {
+    pub(in crate::app) fn edge(&self, at: DropAt) -> (usize, Pixels) {
+        match at {
+            DropAt::Before => (self.index, self.bounds.top()),
+            DropAt::After => (self.index + 1, self.bounds.bottom()),
+        }
+    }
+}
+
+pub(super) struct Preview {
     shell: Entity<Shell>,
     window: WindowId,
     drag: PageDrag,
@@ -93,6 +104,8 @@ impl Shell {
                         .detach();
                         cx.notify();
                     });
+                } else if drag.sidebar {
+                    shell.update(cx, |s, _| s.panes.rail_drag = Some(preview.downgrade()));
                 }
                 preview
             })
@@ -303,6 +316,29 @@ impl Shell {
             || drag.visit == drag.source.root()
     }
 
+    pub(in crate::app) fn sidebar_drag(
+        &self,
+        rows: &[RailRow],
+        window: &Window,
+        cx: &App,
+    ) -> Option<(VisitId, bool, Option<DropHit>)> {
+        let preview = self.panes.rail_drag.as_ref()?.upgrade()?;
+        let preview = preview.read(cx);
+        let drag = preview.drag;
+        let pointer = window.mouse_position();
+        if preview.window != window.window_handle().window_id()
+            || !self.sidebar_scroll.bounds().contains(&pointer)
+            || self.page_drag(drag.visit, true) != Some(drag)
+        {
+            return None;
+        }
+        Some((
+            drag.visit,
+            !self.dragging_tree(drag),
+            self.tab_drop(drag, pointer, rows),
+        ))
+    }
+
     fn tab_drop(
         &self,
         drag: PageDrag,
@@ -334,6 +370,7 @@ impl Shell {
                 return None;
             };
             return Some(DropHit {
+                index: last,
                 action: SidebarDrop::Place {
                     anchor,
                     at: DropAt::After,
@@ -350,7 +387,13 @@ impl Shell {
         } else {
             DropAt::After
         };
-        let hit = |action| Some(DropHit { action, bounds });
+        let hit = |action| {
+            Some(DropHit {
+                action,
+                index,
+                bounds,
+            })
+        };
         if let RailRow::Page(page) = target
             && tree == drag.source
         {
@@ -415,6 +458,7 @@ impl Shell {
         };
         bounds = self.sidebar_bounds(boundary)?;
         Some(DropHit {
+            index: boundary,
             action: SidebarDrop::Place { anchor, at },
             bounds,
         })
@@ -557,23 +601,19 @@ impl Render for Preview {
             Vec::new()
         };
         let hit = shell.tab_drop(self.drag, pointer, &rows);
-        if !rows.is_empty() && !shell.dragging_tree(self.drag) {
-            let (destination, beside) = match &hit {
-                Some(DropHit {
-                    action: SidebarDrop::Transfer { tree, beside },
-                    bounds,
-                }) => (Some((*tree, *bounds)), *beside),
-                Some(DropHit {
-                    action: SidebarDrop::Row { row, at },
-                    bounds,
-                }) => (Some((self.drag.source, *bounds)), Some((*row, *at))),
-                _ => (None, None),
-            };
-            if let Some(preview) = shell.branch_preview(&rows, page, destination, beside, cx) {
-                return overlay.child(preview);
-            }
+        if !rows.is_empty()
+            && let Some(preview) = shell.branch_preview(
+                &rows,
+                page,
+                !shell.dragging_tree(self.drag),
+                hit.as_ref(),
+                cx,
+            )
+        {
+            return overlay.child(preview);
         }
-        let hint = if let Some(DropHit { action, bounds }) = hit {
+        let hint = if let Some(hit) = hit {
+            let DropHit { action, bounds, .. } = hit;
             let (at, text) = match action {
                 SidebarDrop::Row { row, at } => (Some(at), shell.page_label(row)),
                 SidebarDrop::Place { anchor, at } => {
@@ -601,9 +641,10 @@ impl Render for Preview {
                 },
             };
             if let Some(at) = at {
-                let (y, verb) = match at {
-                    DropAt::Before => (bounds.top(), "Move before"),
-                    DropAt::After => (bounds.bottom(), "Move after"),
+                let (_, y) = hit.edge(at);
+                let verb = match at {
+                    DropAt::Before => "Move before",
+                    DropAt::After => "Move after",
                 };
                 if y >= shell.sidebar_scroll.bounds().top()
                     && y <= shell.sidebar_scroll.bounds().bottom()

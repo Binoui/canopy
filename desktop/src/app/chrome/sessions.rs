@@ -827,11 +827,12 @@ impl Shell {
             .or_else(|| self.focused_page().map(|p| p.id));
         let launch = self.mode.launch_scope();
         let rows = self.rail_rows();
+        let (cue, cut) = self.rail_feedback(&rows, window, cx);
         let show_selection = !matches!(
             launch,
             Some(Scope::Branch(_) | Scope::InSession(_) | Scope::NewSession)
         );
-        let routes = self.routes(&rows, focus.filter(|_| show_selection), window, cx);
+        let routes = self.routes(&rows, focus.filter(|_| show_selection), cue, window, cx);
         let draft = |indent: f32, cx: &mut Context<Self>| {
             row()
                 .id("draft-page")
@@ -864,57 +865,69 @@ impl Shell {
                     s.rail_menu(e.position, cx);
                 }),
             )
-            .children(rows.into_iter().map(|entry| match entry {
-                RailRow::Group(group) => self.group_row(group, active, cx),
-                RailRow::Draft(tree) => draft(
-                    if matches!(launch, Some(Scope::InSession(_))) {
-                        40.
-                    } else if self.organization.layout.group(tree).is_some() {
-                        60.
-                    } else {
-                        42.
-                    },
-                    cx,
-                ),
-                RailRow::AddBranch(tree) => {
-                    let tip = format!("New branch in {}", self.forest.tree(tree).unwrap().title);
-                    button(format!("branch-in-{}", tree.root()), cx, move |s, cx| {
-                        s.open(Scope::Branch(tree), false, cx);
-                    })
-                    .h(px(ROW_HEIGHT))
-                    .pl(px(24.))
-                    .mb(px(5.))
-                    .bg(rgb(c.tile))
-                    .rounded_t_none()
-                    .text_size(px(12.))
-                    .text_color(rgb(c.muted))
-                    .child(icon("plus", 15., c.muted))
-                    .child("New branch")
-                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
-                }
-                RailRow::Hidden(tree) => {
-                    let t = self.forest.tree(tree).unwrap();
-                    let page = self.main_visit(t);
-                    button(format!("hidden-{}", tree.root()), cx, move |s, cx| {
-                        if active == Some(tree) {
-                            s.hidden_menu(cx)
+            .children(rows.into_iter().enumerate().map(|(index, entry)| {
+                let add_branch = matches!(entry, RailRow::AddBranch(_));
+                let page = match &entry {
+                    RailRow::Page(page) => Some(*page),
+                    _ => None,
+                };
+                let row = match entry {
+                    RailRow::Group(group) => self.group_row(group, active, cx),
+                    RailRow::Draft(tree) => draft(
+                        if matches!(launch, Some(Scope::InSession(_))) {
+                            40.
+                        } else if self.organization.layout.group(tree).is_some() {
+                            60.
                         } else {
-                            s.navigate(Act::Select(page), cx)
-                        }
-                    })
-                    .h(px(ROW_HEIGHT))
-                    .pl(px(10.))
-                    .text_color(rgb(c.muted))
-                    .child(icon("hide", 15., c.muted))
-                    .child(label(t.title.clone()))
-                }
-                RailRow::Page(page) => self.page_row(
-                    page,
-                    routes,
-                    show_selection
-                        && (Some(page.id) == focus || (page.folded && active == Some(page.tree))),
-                    cx,
-                ),
+                            42.
+                        },
+                        cx,
+                    ),
+                    RailRow::AddBranch(tree) => {
+                        let tip =
+                            format!("New branch in {}", self.forest.tree(tree).unwrap().title);
+                        button(format!("branch-in-{}", tree.root()), cx, move |s, cx| {
+                            s.open(Scope::Branch(tree), false, cx);
+                        })
+                        .h(px(ROW_HEIGHT))
+                        .pl(px(24.))
+                        .bg(rgb(c.tile))
+                        .rounded_t_none()
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted))
+                        .child(icon("plus", 15., c.muted))
+                        .child("New branch")
+                        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                    }
+                    RailRow::Hidden(tree) => {
+                        let t = self.forest.tree(tree).unwrap();
+                        let page = self.main_visit(t);
+                        button(format!("hidden-{}", tree.root()), cx, move |s, cx| {
+                            if active == Some(tree) {
+                                s.hidden_menu(cx)
+                            } else {
+                                s.navigate(Act::Select(page), cx)
+                            }
+                        })
+                        .h(px(ROW_HEIGHT))
+                        .pl(px(10.))
+                        .text_color(rgb(c.muted))
+                        .child(icon("hide", 15., c.muted))
+                        .child(label(t.title.clone()))
+                    }
+                    RailRow::Page(page) => {
+                        let page = cue.project_page(index, page);
+                        let selected = show_selection
+                            && (Some(page.id) == focus
+                                || (page.folded && active == Some(page.tree)));
+                        self.page_row(page, routes, selected, cx)
+                            .when(cut == Some(page.id), |r| {
+                                r.child(branches::cut_branch(page, selected, c))
+                            })
+                    }
+                };
+                cue.slot(index, row, page, c)
+                    .when(add_branch, |r| r.mb(px(5.)))
             }))
             .when(launch == Some(Scope::NewSession), |list| {
                 list.child(
