@@ -3,11 +3,38 @@ use crate::app::{
     column::Hide,
     groups::{Entry, Group},
 };
-use gpui::ClickEvent;
+use branches::Routes;
+use gpui::{
+    AnimationExt, AnimationPhase, ClickEvent, SpringAnimation, SpringConfig, Transformation,
+    radians,
+};
+
+mod branches;
 
 const ROW_HEIGHT: f32 = 32.;
 const ACTION_WIDTH: f32 = 23.;
 const ACTION_GAP: f32 = 3.;
+
+fn spring(target: impl Into<AnimationPhase>) -> SpringAnimation<AnimationPhase> {
+    SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(target.into())
+}
+
+fn disclosure(folded: bool, size: f32, color: u32) -> impl IntoElement {
+    icon("forward", size, color).with_spring("disclosure", spring(!folded), |icon, phase| {
+        icon.with_transformation(Transformation::rotate(radians(
+            phase.0 * std::f32::consts::FRAC_PI_2,
+        )))
+    })
+}
+
+#[derive(gpui::IntoElement)]
+struct RailBody(gpui::Entity<Shell>);
+
+impl RenderOnce for RailBody {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0.update(cx, |shell, cx| shell.rail(window, cx))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum SidebarItem {
@@ -746,7 +773,45 @@ impl Shell {
             })
     }
 
-    pub(in crate::app) fn rail(&self, cx: &mut Context<Self>) -> Div {
+    pub(in crate::app) fn sidebar_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
+        let mut bounds = self.sidebar_scroll.bounds_for_item(index)?;
+        bounds.origin += self.sidebar_scroll.offset();
+        Some(bounds)
+    }
+
+    pub(in crate::app) fn sidebar_hit(
+        &self,
+        pointer: Point<Pixels>,
+    ) -> Option<(usize, Bounds<Pixels>)> {
+        let scroll = &self.sidebar_scroll;
+        if !scroll.bounds().contains(&pointer) {
+            return None;
+        }
+        (scroll.top_item()..=scroll.bottom_item()).find_map(|i| {
+            let bounds = self.sidebar_bounds(i)?;
+            bounds.contains(&pointer).then_some((i, bounds))
+        })
+    }
+
+    pub(in crate::app) fn rail_panel(visible: bool, cx: &Context<Self>) -> impl IntoElement {
+        let shell = cx.entity();
+        let slide = SpringAnimation::new(SpringConfig::new(1600., 80., 1.)).to(visible);
+        div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .with_spring("rail-panel", slide, move |panel, phase| {
+                panel.when(phase.0 > 0., |panel| {
+                    panel
+                        .left(px((phase.0 - 1.) * RAIL))
+                        .w(px(RAIL))
+                        .occlude()
+                        .child(RailBody(shell))
+                })
+            })
+    }
+
+    fn rail(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let active = self.active().map(|t| t.id);
         let focus = self
@@ -756,6 +821,12 @@ impl Shell {
             .and_then(|m| m.origin)
             .or_else(|| self.focused_page().map(|p| p.id));
         let launch = self.mode.launch_scope();
+        let rows = self.rail_rows();
+        let show_selection = !matches!(
+            launch,
+            Some(Scope::Branch(_) | Scope::InSession(_) | Scope::NewSession)
+        );
+        let routes = self.routes(&rows, focus.filter(|_| show_selection), window, cx);
         let draft = |indent: f32, cx: &mut Context<Self>| {
             row()
                 .id("draft-page")
@@ -788,7 +859,7 @@ impl Shell {
                     s.rail_menu(e.position, cx);
                 }),
             )
-            .children(self.rail_rows().into_iter().map(|entry| match entry {
+            .children(rows.into_iter().map(|entry| match entry {
                 RailRow::Group(group) => self.group_row(group, active, cx),
                 RailRow::Draft(tree) => draft(
                     if matches!(launch, Some(Scope::InSession(_))) {
@@ -834,10 +905,9 @@ impl Shell {
                 }
                 RailRow::Page(page) => self.page_row(
                     page,
-                    !matches!(
-                        launch,
-                        Some(Scope::Branch(_) | Scope::InSession(_) | Scope::NewSession)
-                    ) && (Some(page.id) == focus || (page.folded && active == Some(page.tree))),
+                    routes,
+                    show_selection
+                        && (Some(page.id) == focus || (page.folded && active == Some(page.tree))),
                     cx,
                 ),
             }))
@@ -902,7 +972,7 @@ impl Shell {
                     .pl(px(14.))
                     .pr(px(8.))
                     .gap(px(7.))
-                    .child(icon("forest", 21., c.green))
+                    .child(icon("sapling", 22., c.green))
                     .child(
                         div()
                             .flex_1()
@@ -1038,11 +1108,7 @@ impl Shell {
                         .min_w_0()
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(icon(
-                    if folded { "forward" } else { "chevron" },
-                    14.,
-                    c.muted,
-                )),
+                .child(disclosure(folded, 14., c.muted)),
             )
             .child(div().flex_1())
             .when(folded, |r| {
@@ -1122,7 +1188,13 @@ impl Shell {
         cx.notify();
     }
 
-    fn page_row(&self, page: PageRow, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn page_row(
+        &self,
+        page: PageRow,
+        routes: Routes,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let c = colors(cx);
         let PageRow {
             tree,
@@ -1142,8 +1214,19 @@ impl Shell {
         let keyboard = matches!(self.mode, Mode::Row { id: v, .. } if v == id)
             || (first && matches!(self.mode, Mode::Tab(v) if v==tree));
         let occupied = adding && self.pane_label(id).is_some();
+        let fill = if active {
+            1.
+        } else if routes.hovered(id) && !occupied {
+            0.5
+        } else {
+            0.
+        };
         let row = row()
-            .id(format!("page-{id}"))
+            .id(if first {
+                format!("tree-{}", tree.root())
+            } else {
+                format!("page-{id}")
+            })
             .group("sidebar-row")
             .h(px(ROW_HEIGHT))
             .pr(px(3.))
@@ -1158,11 +1241,23 @@ impl Shell {
             .when(grouped, |r| r.bg(rgb(c.tile)).rounded_none())
             .when(active, |r| {
                 r.rounded(px(8.))
-                    .bg(rgb(c.active))
                     .text_color(rgb(c.ink))
                     .font_weight(FontWeight::MEDIUM)
             })
-            .when(keyboard, |r| r.border_1().border_color(rgb(c.green)));
+            .when(keyboard, |r| r.border_1().border_color(rgb(c.green)))
+            .child(div().absolute().inset_0().rounded(px(8.)).with_spring(
+                "fill",
+                spring(fill),
+                move |d, phase| {
+                    let hover = rgb(c.hover);
+                    let color = if phase.0 < 0.5 {
+                        hover.alpha(phase.0 * 2.)
+                    } else {
+                        phase.interpolate_between(0.5..=1., hover, rgb(c.active))
+                    };
+                    d.bg(color)
+                },
+            ));
         if let Mode::Rename(target, input) = &self.mode
             && (*target == item || (first && *target == SidebarItem::Tree(tree)))
         {
@@ -1180,10 +1275,11 @@ impl Shell {
             return box_view;
         }
         let mut row = row
-            .when(!occupied, |r| {
-                r.cursor_pointer()
-                    .hover(|r| r.bg(rgb(if active { c.active } else { c.hover })))
-            })
+            .when(!occupied, |r| r.cursor_pointer())
+            .children(
+                page.guide(routes)
+                    .map(|guide| guide.draw(page.indent(), keyboard, c)),
+            )
             .when(occupied, |r| r.text_color(rgb(c.muted)))
             .when(
                 self.pending_page.as_ref().is_some_and(|(v, _)| *v == id),
@@ -1203,9 +1299,7 @@ impl Shell {
                     s.sidebar_menu(id, e.position, cx)
                 }),
             )
-            .pl(px(2.
-                + if grouped { 18. } else { 0. }
-                + if first { 0. } else { 20. }))
+            .pl(px(2. + page.indent() + if first { 0. } else { 20. }))
             .when(first && count > 1, |r| {
                 r.child(
                     button(format!("fold-{}", tree.root()), cx, move |s, cx| {
@@ -1215,17 +1309,14 @@ impl Shell {
                     .w(px(18.))
                     .h(px(26.))
                     .justify_center()
-                    .child(icon(
-                        if folded { "forward" } else { "chevron" },
-                        15.,
-                        c.muted,
-                    )),
+                    .child(disclosure(folded, 15., c.muted)),
                 )
             })
             .when(!first || count == 1, |r| {
                 r.child(
                     super::row().w(px(18.)).justify_center().child(
-                        icon("grip", 13., c.muted)
+                        icon("grip", 12., c.muted)
+                            .when(!first, |i| i.relative().left(px(4.)))
                             .opacity(0.)
                             .group_hover("sidebar-row", |s| s.opacity(1.)),
                     ),
@@ -1274,6 +1365,8 @@ impl Shell {
                 r.child(icon("pinned", 12., c.muted))
             });
         if first {
+            let adding_branch = self.mode.launch_scope() == Some(Scope::Branch(tree));
+            let quiet = !adding_branch && !keyboard && self.active().is_none_or(|t| t.id != tree);
             row = row.child(
                 button(format!("branch-{}", tree.root()), cx, move |s, cx| {
                     s.open(Scope::Branch(tree), false, cx);
@@ -1281,10 +1374,10 @@ impl Shell {
                 .size(px(ACTION_WIDTH))
                 .flex_shrink_0()
                 .justify_center()
-                .when(
-                    matches!(&self.mode, Mode::Find(p) if p.scope == Scope::Branch(tree)),
-                    |b| b.bg(rgb(c.active)),
-                )
+                .when(adding_branch, |b| b.bg(rgb(c.active)))
+                .when(quiet, |b| {
+                    b.opacity(0.).group_hover("sidebar-row", |s| s.opacity(1.))
+                })
                 .child(icon("plus", 15., c.muted))
                 .tooltip(|_, cx| cx.new(|_| Tip("New branch    Ctrl+T".into())).into()),
             );

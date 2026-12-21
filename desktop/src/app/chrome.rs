@@ -198,6 +198,9 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         "session" => {
             r#"<path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5" stroke-width="1.7"/>"#
         }
+        "sapling" => {
+            r#"<path d="M12 21V9m0 9c0-5-7-2-7-8m7 6c0-5 7-2 7-8" stroke-width="2"/><g fill="currentColor" stroke="none"><circle cx="12" cy="5.5" r="3.5"/><path d="M7.5 12C3 12 1 9 1 5q6.5 0 6.5 7M16.5 11Q16.5 4 23 4q0 7-6.5 7"/></g>"#
+        }
         "forest" => {
             r#"<path d="M5 12h14M7 12c5 0 4-8 10-8M7 12c5 0 4 8 10 8" stroke-width="2"/><g fill="currentColor" stroke="none"><circle cx="4" cy="12" r="3.3"/><circle cx="18" cy="4" r="3"/><circle cx="20" cy="12" r="3"/><circle cx="18" cy="20" r="3"/></g>"#
         }

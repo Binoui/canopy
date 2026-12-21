@@ -2654,15 +2654,16 @@ impl Render for Shell {
             );
         }
         self.keyboard_root(window, cx)
+            .bg(rgb(c.chrome))
             .relative()
             .size_full()
             .font_family("Inter Variable")
             .text_size(px(12.5))
             .text_color(rgb(c.text))
             .on_key_down(cx.listener(Self::key))
-            .when(side > 0., |s| s.child(self.rail(cx)))
             .when(!local_headers, |root| root.child(self.toolbar(side, cx)))
             .child(surface)
+            .child(Self::rail_panel(side > 0., cx))
             .children(self.placement_menu(window, cx))
             .children(self.reading_panel(cx))
             .children(self.popup_view(window, cx))
