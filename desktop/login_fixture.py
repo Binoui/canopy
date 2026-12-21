@@ -419,6 +419,18 @@ document.onclick = event => {
             self.end_headers()
             self.wfile.write(b"[Adblock Plus 2.0]\n/canopy-tracker.js$script\n")
             return
+        if self.path == "/upload":
+            return self.page("Upload", """
+<button style="position:fixed;inset:0" onclick="picker.click()">Open video</button>
+<input id=picker type=file accept="video/*,.mp4" style="display:none">
+<script>
+picker.oncancel = () => document.title = 'Cancelled';
+picker.onchange = async () => {
+    const files = Array.from(picker.files);
+    document.title = (await Promise.all(files.map(async file => file.name + ' ' + await file.text()))).join(', ');
+    picker.multiple = true;
+};
+</script>""")
         if self.path == "/theme":
             self.page("Checking", """<script>
 const theme = matchMedia('(prefers-color-scheme: dark)');
