@@ -9,9 +9,14 @@ pub(crate) struct Tools {
     notice: Option<Notice>,
 }
 
+struct SidebarUndo {
+    previous: Organization,
+    branch: Option<tree::BranchUndo>,
+}
+
 enum Notice {
     Message(String),
-    Organized(std::time::Instant, &'static str, Box<Organization>),
+    Organized(std::time::Instant, &'static str, Box<SidebarUndo>),
     Reference,
     PanesFull,
 }
@@ -36,7 +41,8 @@ impl Shell {
     pub(in crate::app) fn organization_notice(
         &mut self,
         message: Option<&'static str>,
-        old: Organization,
+        previous: Organization,
+        branch: Option<tree::BranchUndo>,
         cx: &mut Context<Self>,
     ) {
         let Some(message) = message else {
@@ -44,7 +50,8 @@ impl Shell {
             return;
         };
         let now = std::time::Instant::now();
-        self.tools.notice = Some(Notice::Organized(now, message, Box::new(old)));
+        let undo = SidebarUndo { previous, branch };
+        self.tools.notice = Some(Notice::Organized(now, message, Box::new(undo)));
         cx.spawn(async move |this, cx| {
             async_io::Timer::after(std::time::Duration::from_secs(6)).await;
             let _ = this.update(cx, |s, cx| {
@@ -55,6 +62,20 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    fn undo_sidebar(&mut self, mut undo: SidebarUndo, cx: &mut Context<Self>) -> Result<()> {
+        if let Some(branch) = undo.branch {
+            ensure!(
+                self.tree.undo_branch(branch, &mut self.panes)?,
+                "The branch changed. Can’t undo the move."
+            );
+            self.apply_refresh(cx)?;
+            undo.previous.reconcile(&self.forest);
+            self.restore_panes_after_load(cx);
+        }
+        self.save_organization(undo.previous, None, cx);
+        Ok(())
     }
 
     pub(crate) fn reference_conflict(&mut self) {
@@ -283,10 +304,11 @@ impl Shell {
                         .child(*message)
                         .child(
                             button("undo-sidebar", cx, |s, cx| {
-                                if let Some(Notice::Organized(_, _, previous)) =
-                                    s.tools.notice.take()
+                                if let Some(Notice::Organized(_, _, undo)) = s.tools.notice.take()
+                                    && let Err(error) = s.undo_sidebar(*undo, cx)
                                 {
-                                    s.save_organization(*previous, None, cx);
+                                    s.notice(error.to_string());
+                                    cx.notify();
                                 }
                             })
                             .px_2()

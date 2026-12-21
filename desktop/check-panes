@@ -40,10 +40,10 @@ read -r checks field tick y <<<"$(state)"
 expect '2 draft new 0'
 [[ $(sql 'select current_id from session') == "$second" ]]
 echo 'PASS independent drafts, focus and scroll'
-xdotool mousemove 110 131 mousedown 1 sleep .15 mousemove 1040 440 mouseup 1
+xdotool mousemove 110 108 mousedown 1 sleep .15 mousemove 1040 440 mouseup 1
 key ctrl+alt+Right
 [[ $(sql 'select current_id from session') == "$first" ]]
-"$V" drag 110 131 440 450
+"$V" drag 110 108 440 450
 key ctrl+alt+Right
 [[ $(sql 'select current_id from session') == "$second" ]]
 echo 'PASS both drafts stay in the sidebar for a quick swap and back'

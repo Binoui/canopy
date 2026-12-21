@@ -1,5 +1,7 @@
+use std::collections::VecDeque;
+
 use crate::{
-    browser::{TreeId, VisitId},
+    browser::{Place, TreeId, VisitId},
     forest::{Dot, ForestProjection},
     naming::{short_name, site_key},
 };
@@ -85,8 +87,20 @@ struct Node {
 /// Lays out one open tree in preorder. An absent or closed tree, a tree without
 /// drawable pages, and an unmeasured room each yield an empty map.
 pub fn flow(forest: &ForestProjection, tree: TreeId, here: Option<VisitId>, room: Room) -> FlowMap {
+    flow_trees(forest, tree, &[tree], here, room)
+}
+
+/// Draws open and history trees in the supplied order. Returns an empty map
+/// if the active tree is closed or the room is unmeasured.
+pub fn flow_trees(
+    forest: &ForestProjection,
+    active: TreeId,
+    trees: &[TreeId],
+    here: Option<VisitId>,
+    room: Room,
+) -> FlowMap {
     let mut map = FlowMap {
-        tree,
+        tree: active,
         width: 0.0,
         height: 0.0,
         scale: 1.0,
@@ -94,15 +108,24 @@ pub fn flow(forest: &ForestProjection, tree: TreeId, here: Option<VisitId>, room
         cards: Vec::new(),
         edges: Vec::new(),
     };
-    if !room.is_measured() || !forest.tree(tree).is_some_and(|tree| tree.place.is_tab()) {
+    if !room.is_measured() || !forest.tree(active).is_some_and(|t| t.place.is_tab()) {
         return map;
     }
 
     let mut nodes: Vec<Node> = Vec::new();
-    let mut stack = vec![(tree.root(), None::<usize>)];
+    let mut roots = trees
+        .iter()
+        .filter_map(|&id| forest.tree(id))
+        .filter(|tree| tree.place.is_tab() || matches!(tree.place, Place::History { .. }))
+        .map(|tree| (tree.id.root(), None::<usize>));
+    let mut pending = VecDeque::new();
     let mut max_depth = 0;
-    while let Some((visit, parent)) = stack.pop() {
+    while let Some((visit, parent)) = pending.pop_front().or_else(|| roots.next()) {
         if forest.is_settled(visit) {
+            continue;
+        }
+        if parent.is_some() && forest.visit(visit).unwrap().navigation_parent().is_none() {
+            pending.push_back((visit, None));
             continue;
         }
         let drawn_parent = if forest.is_drawn(visit) {
@@ -120,13 +143,9 @@ pub fn flow(forest: &ForestProjection, tree: TreeId, here: Option<VisitId>, room
         } else {
             parent
         };
-        stack.extend(
-            forest
-                .children(visit)
-                .iter()
-                .rev()
-                .map(|&id| (id, drawn_parent)),
-        );
+        for &child in forest.children(visit).iter().rev() {
+            pending.push_front((child, drawn_parent));
+        }
     }
     if nodes.is_empty() {
         return map;

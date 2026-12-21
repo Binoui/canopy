@@ -3,6 +3,7 @@ mod blocking;
 mod chrome;
 mod column;
 mod favorites;
+mod groups;
 mod history;
 mod keyboard;
 mod launcher;
@@ -44,7 +45,6 @@ use gpui::{
 };
 use platform::{capture, downloads};
 use site_icons::SiteIcons;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use surfaces::page_image;
 use tree::{Act, Change, Draft, HistoryTarget, LivePage, Target, Tree};
@@ -249,7 +249,6 @@ pub(super) fn run() -> Result<()> {
                             forest,
                             bookmarks,
                             column: Column::default(),
-                            expanded_sessions: HashSet::new(),
                             collapsed: false,
                             sidebar_scroll: gpui::ScrollHandle::new(),
                             pending_page: None,
@@ -332,6 +331,7 @@ enum Mode {
     Read,
     Tab(TreeId),
     Rename(SidebarItem, Address),
+    RenameSession(TreeId, Address),
     Row {
         id: VisitId,
         origin: VisitId,
@@ -350,7 +350,7 @@ enum Mode {
 }
 
 impl Mode {
-    fn launch_destination(&self) -> Option<Scope> {
+    fn launch_scope(&self) -> Option<Scope> {
         match self {
             Self::Find(p) if p.launching() => Some(p.scope),
             _ => None,
@@ -375,10 +375,6 @@ impl Mode {
                 | Self::Vault(_)
         ) && self.pane_launcher().is_none()
     }
-
-    fn shows_pages(&self) -> bool {
-        !self.overlay() || self.launch_destination().is_some()
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -399,6 +395,11 @@ enum PaneTarget {
     Place(panes::Placement),
 }
 
+enum SessionTarget {
+    Create,
+    Join(TreeId),
+}
+
 struct Load {
     attempt: Attempt,
     id: u32,
@@ -408,6 +409,7 @@ struct Load {
     notification: Option<u32>,
     placement: Option<PaneTarget>,
     replace_tab: Option<VisitId>,
+    join_session: Option<SessionTarget>,
     then_form: Option<EntryId>,
     panes: PaneRestore,
 }
@@ -430,6 +432,7 @@ impl Load {
             panes: PaneRestore::Saved,
             placement: None,
             replace_tab: None,
+            join_session: None,
         }
     }
 
@@ -495,7 +498,6 @@ struct Shell {
     favorites_scroll: gpui::ScrollHandle,
     bookmarks: Vec<Bookmark>,
     column: Column,
-    expanded_sessions: HashSet<TreeId>,
     mode: Mode,
     collapsed: bool,
     shortcuts: launcher::Preferences,
@@ -578,18 +580,13 @@ impl Shell {
             .unwrap_or_default();
     }
 
-    fn sync_tabs(&mut self, previous_session: Option<TreeId>, arrival: Option<TabArrival>) {
-        self.expanded_sessions
-            .retain(|&id| self.forest.tree(id).is_some_and(|t| t.place.is_tab()));
-        if let Some(id) = self.active().map(|t| t.id)
-            && Some(id) != previous_session
-        {
-            self.expanded_sessions.insert(id);
-        }
-
+    fn sync_tabs(&mut self, previous_tree: Option<TreeId>, arrival: Option<TabArrival>) {
         if let Mode::Find(p) = &mut self.mode
-            && let Scope::Branch(id) = p.scope
-            && !self.forest.tree(id).is_some_and(|t| t.place.is_tab())
+            && match p.scope {
+                Scope::InSession(id) => self.organization.layout.group(id).is_none(),
+                Scope::Branch(id) => !self.forest.tree(id).is_some_and(|t| t.place.is_tab()),
+                _ => false,
+            }
         {
             p.switch_destination(Scope::Search(PaletteScope::NewTree));
         }
@@ -599,6 +596,37 @@ impl Shell {
             && let Some(tree) = self.forest.tree_of(id)
         {
             changed |= self.organization.arrive(tree, previous, id);
+            if self.forest.visit(id).is_some_and(|v| v.branch_start) && previous.is_none() {
+                self.organization.reveal(tree);
+                changed = true;
+            }
+            if tree.root() == id
+                && let Some(target) = self.loading.as_mut().and_then(|l| l.join_session.take())
+            {
+                match target {
+                    SessionTarget::Create => {
+                        let layout = &mut self.organization.layout;
+                        layout.create(&[tree], layout.new_title());
+                    }
+                    SessionTarget::Join(member) => {
+                        self.organization.layout.move_to(tree, Some(member));
+                        self.organization.layout.reveal(tree);
+                    }
+                }
+                changed = true;
+            }
+        }
+        if let Some(tree) = self.active().map(|t| t.id)
+            && previous_tree.is_some()
+            && previous_tree != Some(tree)
+            && self
+                .organization
+                .layout
+                .group(tree)
+                .is_some_and(|g| g.folded)
+        {
+            self.organization.layout.reveal(tree);
+            changed = true;
         }
         for id in [
             self.forest.current(),
@@ -627,12 +655,12 @@ impl Shell {
             return;
         };
         let focus = self.focused_page().map(|page| page.id);
-        if self.session_expanded(active)
+        if !self.organization.folded(active)
             && let Some(i) = self.column.rows.iter().position(|&id| Some(id) == focus)
         {
             self.scroll_to_page(active, i);
         } else {
-            self.scroll_to_session(active);
+            self.scroll_to_tree(active);
         }
     }
 
@@ -734,7 +762,7 @@ impl Shell {
     }
 
     fn refresh_from_store(&mut self, arrival: Option<TabArrival>) -> Result<()> {
-        let previous_session = self.active().map(|t| t.id);
+        let previous_tree = self.active().map(|t| t.id);
         self.forest = self.tree.forest()?;
         let closed = self.organization.closed.len();
         self.organization.closed.retain(|id| {
@@ -745,7 +773,7 @@ impl Shell {
         if self.organization.closed.len() != closed {
             self.save_sidebar();
         }
-        self.sync_tabs(previous_session, arrival);
+        self.sync_tabs(previous_tree, arrival);
         self.mute.clear_matching(|visit| {
             self.forest
                 .tree_of(visit)
@@ -891,7 +919,7 @@ impl Shell {
         cx.notify();
         let Ok(landing) = p.history_action(&mut self.tree, action) else {
             p.history_error = Some(match action {
-                HistoryAction::Delete(HistoryTarget::Tree(_)) => "Could not delete session.",
+                HistoryAction::Delete(HistoryTarget::Tree(_)) => "Could not delete tree.",
                 HistoryAction::Delete(HistoryTarget::Page(..)) => "Could not delete page.",
                 HistoryAction::Delete(HistoryTarget::Branch(..)) => "Could not delete branch.",
                 HistoryAction::Undo(_) => "Could not undo deletion.",
@@ -975,7 +1003,15 @@ impl Shell {
 
     fn select_page(&mut self, id: VisitId, detached: bool, cx: &mut Context<Self>) {
         if let Mode::Find(p) = &self.mode {
-            return self.choose_in(p.scope, Act::Select(id), cx);
+            let action = if p.scope == Scope::NewSession {
+                let Some(visit) = self.forest.visit(id) else {
+                    return;
+                };
+                Act::Go(visit.url.clone(), p.scope.target())
+            } else {
+                Act::Select(id)
+            };
+            return self.choose_in(p.scope, action, cx);
         }
         if !self.map_in(detached)
             && let Some(parent) = self.vacant_pane()
@@ -1047,11 +1083,22 @@ impl Shell {
                 return self.notice("This pane is no longer available.".into());
             }
             if matches!(scope, Scope::Pane(_) | Scope::Third(_)) {
-                return self
-                    .notice("Choose a page in this session that isn’t already open.".into());
+                return self.notice("Choose a page in this tree that isn’t already open.".into());
             }
         }
+        let session = match (&act, scope) {
+            (Act::Go(_, canopy::browser::NavigationTarget::Root), Scope::InSession(member)) => {
+                Some(SessionTarget::Join(member))
+            }
+            (Act::Go(_, canopy::browser::NavigationTarget::Root), Scope::NewSession) => {
+                Some(SessionTarget::Create)
+            }
+            _ => None,
+        };
         self.navigate(act, cx);
+        if let Some(load) = &mut self.loading {
+            load.join_session = session;
+        }
     }
 
     fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
@@ -1192,6 +1239,7 @@ impl Shell {
         let mut retry = self.start_load(load.url, target);
         retry.placement = load.placement;
         retry.replace_tab = load.replace_tab;
+        retry.join_session = load.join_session;
         self.loading = Some(retry);
         Ok(())
     }
@@ -1774,17 +1822,24 @@ impl Shell {
     }
 
     fn open(&mut self, scope: Scope, address: bool, cx: &mut Context<Self>) {
-        if let Scope::Branch(id) = scope {
-            self.expanded_sessions.insert(id);
-        }
         if !address
             && let Mode::Find(p) = &mut self.mode
             && p.switch_destination(scope)
         {
             cx.notify();
-            return;
+        } else {
+            self.open_palette(scope, address, Presentation::Page, cx);
         }
-        self.open_palette(scope, address, Presentation::Page, cx);
+        if scope == Scope::NewSession {
+            self.sidebar_scroll.scroll_to_item(self.rail_rows().len());
+        } else if matches!(scope, Scope::Branch(_) | Scope::InSession(_))
+            && let Some(index) = self
+                .rail_rows()
+                .iter()
+                .position(|row| matches!(row, chrome::RailRow::Draft(_)))
+        {
+            self.sidebar_scroll.scroll_to_item(index);
+        }
     }
 
     fn open_palette(
@@ -2045,7 +2100,7 @@ impl Shell {
         {
             return;
         }
-        if let Mode::Rename(_, input) = &mut self.mode {
+        if let Mode::Rename(_, input) | Mode::RenameSession(_, input) = &mut self.mode {
             match key {
                 "escape" => self.mode = Mode::Read,
                 "enter" => self.finish_rename(cx),
@@ -2076,7 +2131,7 @@ impl Shell {
         if key == "f2" && !ctrl && !alt && self.popup.is_none() && self.map.is_none() {
             let item = match self.mode {
                 Mode::Row { id, .. } => Some(SidebarItem::Page(id)),
-                Mode::Tab(id) => Some(SidebarItem::Session(id)),
+                Mode::Tab(id) => Some(SidebarItem::Tree(id)),
                 Mode::Read => self.focused_page().map(|v| SidebarItem::Page(v.id)),
                 _ => None,
             };
@@ -2171,7 +2226,7 @@ impl Shell {
         if !ctrl && !alt && (key == "menu" || (key == "f10" && shift)) {
             let page = match self.mode {
                 Mode::Row { id, .. } => Some(id),
-                Mode::Tab(id) => return self.session_menu(id, gpui::point(px(12.), px(BAR)), cx),
+                Mode::Tab(id) => return self.tree_menu(id, gpui::point(px(12.), px(BAR)), cx),
                 Mode::Read if self.page_input().is_some() => {
                     return self.show_menu(12., 12., Default::default());
                 }
@@ -2215,7 +2270,12 @@ impl Shell {
             (true, false, "k") if !shift => return self.search(false, cx),
             (true, false, "t") if shift => return self.change(Change::Undo, cx),
             (true, false, "t") => {
-                return self.open(Scope::new_tab(self.active().map(|t| t.id)), false, cx);
+                let scope = self
+                    .active()
+                    .map_or(Scope::Search(PaletteScope::NewTree), |t| {
+                        Scope::Branch(t.id)
+                    });
+                return self.open(scope, false, cx);
             }
             (true, false, "n") if !shift => {
                 return self.open(Scope::Search(PaletteScope::NewTree), false, cx);
@@ -2233,11 +2293,13 @@ impl Shell {
                     else {
                         return self.hidden_menu(cx);
                     };
+                    let row = *row;
                     if let Some(t) = self.active() {
-                        self.expanded_sessions.insert(t.id);
+                        self.organization.reveal(t.id);
+                        self.save_sidebar();
                     }
                     self.mode = Mode::Row {
-                        id: *row,
+                        id: row,
                         origin: id,
                     };
                     self.rebuild();
@@ -2279,7 +2341,14 @@ impl Shell {
                             .map(|t| self.main_visit(t))
                     })
                 } else {
-                    Ok(self.column.next(self.forest.current()))
+                    let tabs = Column {
+                        rows: self
+                            .ordered_trees()
+                            .into_iter()
+                            .flat_map(|tree| self.organization.visible_tabs(tree))
+                            .collect(),
+                    };
+                    Ok(tabs.next(self.forest.current()))
                 };
                 match next {
                     Ok(Some(id)) => self.navigate(Act::Select(id), cx),
@@ -2289,7 +2358,11 @@ impl Shell {
                 return;
             }
             (true, false, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
-                if let Some(t) = self.forest.tabs().get((key.as_bytes()[0] - b'1') as usize) {
+                if let Some(t) = self
+                    .ordered_trees()
+                    .get((key.as_bytes()[0] - b'1') as usize)
+                    .and_then(|id| self.forest.tree(*id))
+                {
                     self.navigate(Act::Select(self.main_visit(t)), cx);
                 }
                 return;
@@ -2312,7 +2385,7 @@ impl Shell {
                 } else if let Some(t) = self.active() {
                     let id = t.id;
                     self.mode = Mode::Tab(id);
-                    self.scroll_to_session(id);
+                    self.scroll_to_tree(id);
                     self.collapsed = false;
                 }
                 return;
@@ -2431,15 +2504,18 @@ impl Shell {
                 }
             }
             Mode::Tab(id) => {
-                let tabs = self.forest.tabs();
-                if let Some(i) = tabs.iter().position(|t| t.id == id) {
+                let tabs = self.ordered_trees();
+                if let Some(i) = tabs.iter().position(|&t| t == id) {
                     if key == "enter" {
-                        return self.navigate(Act::Select(self.main_visit(&tabs[i])), cx);
+                        return self.navigate(
+                            Act::Select(self.main_visit(self.forest.tree(id).unwrap())),
+                            cx,
+                        );
                     }
                     if matches!(key, "left" | "right" | "up" | "down") {
                         let i = step(i, matches!(key, "left" | "up"), tabs.len());
-                        self.mode = Mode::Tab(tabs[i].id);
-                        self.scroll_to_session(tabs[i].id);
+                        self.mode = Mode::Tab(tabs[i]);
+                        self.scroll_to_tree(tabs[i]);
                     }
                 }
             }
@@ -2529,10 +2605,7 @@ impl Render for Shell {
                     "Select a branch in the sidebar to reopen it.",
                 )
             } else {
-                (
-                    "Start your first session",
-                    "Open Search to enter an address.",
-                )
+                ("Open your first tab", "Open Search to enter an address.")
             };
             surface = surface
                 .flex()

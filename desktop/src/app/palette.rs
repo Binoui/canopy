@@ -18,6 +18,8 @@ use canopy::{
 pub enum Scope {
     Search(PaletteScope),
     Branch(TreeId),
+    NewSession,
+    InSession(TreeId),
     Pane(VisitId),
     Third(VisitId),
     Reference(VisitId),
@@ -26,24 +28,28 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub fn new_tab(active: Option<TreeId>) -> Self {
-        active.map_or(Self::Search(PaletteScope::NewTree), Self::Branch)
-    }
-
     fn is_launch_destination(self) -> bool {
-        matches!(self, Self::Branch(_) | Self::Search(PaletteScope::NewTree))
+        matches!(
+            self,
+            Self::Branch(_)
+                | Self::NewSession
+                | Self::InSession(_)
+                | Self::Search(PaletteScope::NewTree)
+        )
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Search(PaletteScope::NewTree) => "New session",
+            Self::Search(PaletteScope::NewTree)
+            | Self::Branch(_)
+            | Self::NewSession
+            | Self::InSession(_)
+            | Self::Pane(_) => "New page",
             Self::Search(_) => "Search",
-            Self::Branch(_) => "New tab",
-            Self::Pane(_) => "New page",
             Self::Third(_) => "Add third pane",
             Self::Reference(_) => "Reference address",
             Self::History => "History",
-            Self::Trees => "Open sessions",
+            Self::Trees => "Find tabs",
         }
     }
 
@@ -87,7 +93,7 @@ impl HistoryTarget {
 
     pub fn label(self) -> String {
         match self {
-            Self::Tree(_) => "Delete session".into(),
+            Self::Tree(_) => "Delete tree".into(),
             Self::Page(..) => "Delete page".into(),
             Self::Branch(_, _, pages) => format!("Delete branch ({pages} pages)"),
         }
@@ -95,7 +101,7 @@ impl HistoryTarget {
 
     pub fn feedback(self) -> &'static str {
         match self {
-            Self::Tree(_) => "Session deleted.",
+            Self::Tree(_) => "Tree deleted.",
             Self::Page(_, _) => "Page deleted.",
             Self::Branch(..) => "Branch deleted.",
         }
@@ -177,7 +183,7 @@ impl Palette {
     ) -> Result<()> {
         let q = self.address.text().trim();
         if self.scope.directory() {
-            self.refresh_directory(forest);
+            self.refresh_directory(forest, Some(organization));
             if self.scope == Scope::Trees {
                 for id in organization.matching_labels(self.address.text().trim()) {
                     if forest
@@ -290,7 +296,7 @@ impl Palette {
             .unwrap_or_default();
     }
 
-    fn refresh_directory(&mut self, forest: &ForestProjection) {
+    fn refresh_directory(&mut self, forest: &ForestProjection, sidebar: Option<&Organization>) {
         let history = self.scope == Scope::History;
         let trees = if history {
             forest.history()
@@ -310,7 +316,11 @@ impl Palette {
             let summary = needle.is_empty()
                 || t.title.to_lowercase().contains(&needle)
                 || t.root_host.to_lowercase().contains(&needle)
-                || t.matches_note(&needle);
+                || t.matches_note(&needle)
+                || (!history
+                    && sidebar
+                        .and_then(|o| o.layout.group(t.id))
+                        .is_some_and(|group| group.title.to_lowercase().contains(&needle)));
             let start = self.items.len();
             let group = if !history && t.place.open_elsewhere().is_some() {
                 Group::Elsewhere
@@ -357,7 +367,7 @@ impl Palette {
         {
             self.index = i;
             self.expanded = expand.then_some(id);
-            self.refresh_directory(forest);
+            self.refresh_directory(forest, None);
         }
     }
 
@@ -472,10 +482,38 @@ mod tests {
     }
 
     #[test]
-    fn new_tab_starts_a_session_only_when_there_is_no_active_session() -> Result<()> {
+    fn find_matches_members_of_a_folded_session_once() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
-        let mut p = Palette::new(Scope::new_tab(None), "https://garden.test/".into());
-        assert_eq!(p.scope.title(), "New session");
+        let trains = root(&mut tree, "https://train.test/")?;
+        let hotels = root(&mut tree, "https://hotel.test/")?;
+        root(&mut tree, "https://unrelated.test/")?;
+        let forest = tree.forest()?;
+        let mut organization = Organization::default();
+        organization.reconcile(&forest);
+        organization
+            .layout
+            .create(&[trains, hotels], "Train trip".into());
+        organization.layout.toggle(trains);
+        let mut find = Palette::new(Scope::Trees, "TRAIN".into());
+        find.refresh_directory(&forest, Some(&organization));
+        assert_eq!(
+            find.items,
+            [
+                (Group::Trees, PaletteItem::Tree(trains)),
+                (Group::Trees, PaletteItem::Tree(hotels))
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn new_tree_starts_an_independent_page() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let mut p = Palette::new(
+            Scope::Search(PaletteScope::NewTree),
+            "https://garden.test/".into(),
+        );
+        assert_eq!(p.scope.title(), "New page");
         refresh(&mut p, &tree)?;
         let initial = p
             .action(&tree.forest()?, &p.items[p.index].1, false)
@@ -484,10 +522,10 @@ mod tests {
         let forest = tree.forest()?;
         let session = forest.tabs()[0].id;
         let mut p = Palette::new(
-            Scope::new_tab(Some(session)),
+            Scope::Search(PaletteScope::NewTree),
             "https://orchard.test/".into(),
         );
-        assert_eq!(p.scope.title(), "New tab");
+        assert_eq!(p.scope.title(), "New page");
         refresh(&mut p, &tree)?;
         follow(
             &mut tree,
@@ -495,10 +533,10 @@ mod tests {
         )?;
         let forest = tree.forest()?;
         let tab = forest.visit(forest.current().unwrap()).unwrap();
-        assert_eq!(forest.tabs().len(), 1);
-        assert_eq!(forest.tree_of(tab.id), Some(session));
+        assert_eq!(forest.tabs().len(), 2);
+        assert_ne!(forest.tree_of(tab.id), Some(session));
         assert_eq!(tab.url.as_str(), "https://orchard.test/");
-        assert!(tab.branch_start);
+        assert!(!tab.branch_start);
         assert_eq!(tab.navigation_parent(), None);
         Ok(())
     }
@@ -514,7 +552,7 @@ mod tests {
                 None,
             )?)?;
         let forest = tree.forest()?;
-        let tab = Scope::new_tab(Some(session));
+        let tab = Scope::InSession(session);
         let mut p = Palette::new(tab, String::new());
         p.address.insert("Pear");
         refresh(&mut p, &tree)?;
@@ -525,7 +563,9 @@ mod tests {
             .unwrap();
         for (scope, expected) in [
             (Scope::Search(PaletteScope::NewTree), NavigationTarget::Root),
-            (tab, NavigationTarget::Branch(session)),
+            (Scope::Branch(session), NavigationTarget::Branch(session)),
+            (Scope::NewSession, NavigationTarget::Root),
+            (tab, NavigationTarget::Root),
         ] {
             assert!(p.switch_destination(scope));
             assert_eq!(p.address.text(), "Pear");
@@ -1025,21 +1065,21 @@ mod tests {
         let state = tree.forest()?;
         assert_eq!(state.current(), Some(start));
         assert_eq!(state.tabs()[0].page_count, 2);
-        let branch = Palette::new(Scope::Branch(id), String::new());
+        let branch = Palette::new(Scope::InSession(id), String::new());
         follow(&mut tree, branch.action(&state, item, false).unwrap())?;
         let state = tree.forest()?;
         let page = state.visit(state.current().unwrap()).unwrap();
-        assert!(page.branch_start);
-        assert_eq!(page.parent, Some(start));
+        assert!(!page.branch_start);
+        assert_eq!(page.parent, None);
         assert_eq!(page.navigation_parent(), None);
         follow(&mut tree, p.action(&state, item, true).unwrap())?;
         let state = tree.forest()?;
-        assert_eq!(state.tabs().len(), 2);
-        assert_eq!(state.tabs()[0].page_count, 3);
+        assert_eq!(state.tabs().len(), 3);
+        assert_eq!(state.tree(id).unwrap().page_count, 2);
         assert_ne!(state.current(), Some(start));
         let session = Palette::new(Scope::Search(PaletteScope::NewTree), String::new());
         follow(&mut tree, session.action(&state, item, false).unwrap())?;
-        assert_eq!(tree.forest()?.tabs().len(), 3);
+        assert_eq!(tree.forest()?.tabs().len(), 4);
         Ok(())
     }
 

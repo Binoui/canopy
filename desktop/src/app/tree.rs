@@ -8,10 +8,10 @@ use crate::app::panes::{ClosedPanes, Panes};
 use anyhow::{Context, Result, ensure};
 use canopy::{
     browser::{
-        ArchiveReceipt, BookmarkDraft, Browser, ClosedTab, Deleted, Document, ForestScope, Landing,
-        Move, MoveOutcome, MoveSet, MoveTo, Navigation, NavigationTarget, PageInTree,
-        PendingTarget, Place, SessionVerb, Sound, Standing, Step, TabPlacement, TreeId, Visibility,
-        VisitId, VisitState,
+        ArchiveReceipt, BookmarkDraft, BranchReceipt, Browser, ClosedTab, Deleted, Document,
+        ForestScope, Landing, Move, MoveOutcome, MoveSet, MoveTo, Navigation, NavigationTarget,
+        PageInTree, PendingTarget, Place, SessionVerb, Sound, Standing, Step, TabPlacement, TreeId,
+        Visibility, VisitId, VisitState,
         policy::{StartupPage, clicked_route, same_open_tree, startup_choice},
     },
     forest::ForestProjection,
@@ -151,6 +151,12 @@ impl HistoryTarget {
     }
 }
 
+pub(super) struct BranchUndo {
+    pub receipt: BranchReceipt,
+    prior_close: Option<Closed>,
+    layout: Option<ClosedPanes>,
+}
+
 enum Closed {
     Tree {
         tab: ClosedTab,
@@ -159,7 +165,7 @@ enum Closed {
     },
     Page {
         target: PageInTree,
-        index: usize,
+        index: Option<usize>,
         receipt: Option<ArchiveReceipt>,
         layout: Option<ClosedPanes>,
     },
@@ -211,7 +217,8 @@ impl Closed {
                     Some(receipt) => browser.undo_archive(receipt)?,
                     None => Landing::Unchanged,
                 };
-                sidebar.reopen(target.tree, target.page, *index);
+                let index = index.unwrap_or_else(|| sidebar.tabs(target.tree).len());
+                sidebar.reopen(target.tree, target.page, index);
                 if let Some(layout) = layout {
                     panes.restore(target.tree, *layout);
                 }
@@ -243,7 +250,6 @@ pub enum Change {
     Close(TreeId),
     ClosePage(VisitId),
     MoveTab(VisitId),
-    MoveBranch { head: VisitId, to: TreeId },
     Undo,
 }
 
@@ -922,6 +928,62 @@ impl Tree {
         )
     }
 
+    pub(super) fn move_branch(
+        &mut self,
+        forest: &ForestProjection,
+        sidebar: &mut Organization,
+        panes: &Panes,
+        page: VisitId,
+        to: Option<TreeId>,
+    ) -> Result<Option<BranchUndo>> {
+        let Some(head) = sidebar.branch_to_move(forest, page, to) else {
+            return Ok(None);
+        };
+        self.flush_scroll();
+        let Some(receipt) = self.browser.transfer_branch(head, to)? else {
+            return Ok(None);
+        };
+        sidebar.start_tab(head);
+        sidebar.reveal(receipt.destination());
+        let prior_close = match &self.undo {
+            Some(Closed::Page {
+                target,
+                receipt: archive,
+                ..
+            }) if receipt.carried(*target) => self.undo.replace(Closed::Page {
+                target: PageInTree {
+                    tree: receipt.destination(),
+                    page: target.page,
+                },
+                index: None,
+                receipt: archive.map(|a| receipt.moved_archive(a)),
+                layout: None,
+            }),
+            _ => None,
+        };
+        Ok(Some(BranchUndo {
+            layout: panes.capture(receipt.source()),
+            receipt,
+            prior_close,
+        }))
+    }
+
+    pub(super) fn undo_branch(&mut self, moved: BranchUndo, panes: &mut Panes) -> Result<bool> {
+        if !self.browser.undo_branch_transfer(&moved.receipt)? {
+            return Ok(false);
+        }
+        if let (Some(Closed::Page { target: old, .. }), Some(Closed::Page { target, .. })) =
+            (&moved.prior_close, &self.undo)
+            && old.page == target.page
+        {
+            self.undo = moved.prior_close;
+        }
+        if let Some(layout) = moved.layout {
+            panes.restore(moved.receipt.source(), layout);
+        }
+        Ok(true)
+    }
+
     pub(super) fn change_with_panes(
         &mut self,
         forest: &ForestProjection,
@@ -1004,7 +1066,7 @@ impl Tree {
                 let index = sidebar.close(tree, page);
                 self.undo = Some(Closed::Page {
                     target,
-                    index,
+                    index: Some(index),
                     receipt: outcome.receipt,
                     layout: panes.close_page(tree, page),
                 });
@@ -1033,15 +1095,6 @@ impl Tree {
                     self.change_with_panes(forest, Change::ClosePage(page), panes, sidebar)?;
                     self.undo = None;
                     landing = Landing::Restore(new);
-                }
-            }
-            Change::MoveBranch { head, to } => {
-                if sidebar.can_move_branch(forest, head, to)
-                    && let MoveOutcome::BranchMoved { .. } =
-                        browser.move_pages(MoveSet::Branch(head), MoveTo::Tree(to))?
-                {
-                    sidebar.start_tab(head);
-                    self.undo = None;
                 }
             }
             Change::Undo => {

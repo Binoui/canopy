@@ -1,7 +1,7 @@
 use crate::app::{Shell, chrome, panes::Placement, surfaces::page_image};
 use canopy::{
     browser::VisitId,
-    map::{FlowCard, FlowMap, Room, flow},
+    map::{FlowCard, FlowMap, Room, flow_trees},
 };
 use gpui::{
     Bounds, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -465,9 +465,16 @@ impl Shell {
             return root.items_center().justify_center().child("No open pages");
         };
         let viewport = point(width, (height - HEADER - FOOTER).max(1.));
-        let layout = flow(
+        let group = self
+            .organization
+            .layout
+            .group(tree.id)
+            .filter(|_| !map.adding);
+        let trees = group.map_or(std::slice::from_ref(&tree.id), |g| g.trees.as_slice());
+        let layout = flow_trees(
             &self.forest,
             tree.id,
+            trees,
             origin,
             Room {
                 width: (viewport.y / DOWN) as f64,
@@ -488,7 +495,7 @@ impl Shell {
         let title = if adding {
             "Choose a page for pane 3".into()
         } else {
-            tree.title.clone()
+            group.map_or(&tree.title, |g| &g.title).clone()
         };
         let choices: Vec<_> = layout
             .cards
@@ -800,7 +807,11 @@ impl Shell {
                         "Try another search or enter an address"
                     }))
             } else {
-                map_targets(width, selected, cx)
+                map_targets(
+                    width,
+                    selected.filter(|&id| self.forest.tree_of(id) == self.active().map(|t| t.id)),
+                    cx,
+                )
             })
     }
 
@@ -885,17 +896,22 @@ impl Shell {
                     .when(!selected, |t| t.hover(|s| s.bg(rgb(c.hover))))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_page(id, detached, cx)))
             })
-            .when(self.panes.enabled && !map.adding, |tile| {
-                tile.on_drag(id, {
-                    let title = title.clone();
-                    move |_, offset, _, cx| {
-                        cx.new(|_| DragPage {
-                            title: title.clone(),
-                            offset,
-                        })
-                    }
-                })
-            });
+            .when(
+                self.panes.enabled
+                    && !map.adding
+                    && self.forest.tree_of(id) == self.active().map(|t| t.id),
+                |tile| {
+                    tile.on_drag(id, {
+                        let title = title.clone();
+                        move |_, offset, _, cx| {
+                            cx.new(|_| DragPage {
+                                title: title.clone(),
+                                offset,
+                            })
+                        }
+                    })
+                },
+            );
         if scale < 0.2 {
             if bounds.size.height >= 20. {
                 return tile

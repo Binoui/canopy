@@ -3,7 +3,7 @@
 mod flow;
 mod islands;
 
-pub use flow::{flow, FlowCard, FlowEdge, FlowMap};
+pub use flow::{flow, flow_trees, FlowCard, FlowEdge, FlowMap};
 pub use islands::{islands, Island, IslandPage, Islands};
 
 /// Measured map viewport below the header and above the bottom controls.

@@ -65,7 +65,7 @@ expect "Start 2"
 extra=$(sql "SELECT id FROM visits WHERE parent_id='$first' AND opened_at IS NULL")
 [[ -n $extra ]]
 tabs "$first" "$second" "$extra"
-"$V" click 110 192 middle
+"$V" click 110 172 middle
 tabs "$first" "$second"
 "$V" key ctrl+l
 "$V" type "$("$V" url Reading)"
@@ -74,111 +74,201 @@ expect Reading
 first=$(sql 'SELECT current_id FROM session')
 tabs "$first" "$second"
 echo 'PASS navigation replaces the same tab, middle-click adds one and Ctrl+Tab switches tabs'
-"$V" click 110 192
-"$V" type "$("$V" url Independent)"
-"$V" key Return
-expect Independent
-third=$(sql "SELECT id FROM visits WHERE parent_id='$root' AND branch_start=1")
-tabs "$first" "$second" "$third"
-"$V" key ctrl+w
-expect "Start 2 3 1"
+sidebar="$RUN/data/sidebar.json"
+sessions="$RUN/data/sessions.json"
+trail() { sql 'SELECT id,parent_id,branch_start FROM visits ORDER BY id'; }
+new_tree() {
+    "$V" key ctrl+n
+    "$V" type "$("$V" url "$1")"
+    "$V" key Return
+    expect "$1"
+    [[ $(sql 'SELECT parent_id IS NULL AND branch_start=0 FROM visits JOIN session ON current_id=id') == 1 ]]
+}
+new_tree Hotels
+hotel=$(sql 'SELECT current_id FROM session')
 tabs "$first" "$second"
-"$V" key ctrl+shift+t
-expect Independent
-tabs "$first" "$second" "$third"
+branch_state() {
+    trail
+    sql 'SELECT root_id,last_visit_id FROM tree_state ORDER BY root_id'
+    jq -Sc '.starts |= ((. // []) | sort) | .closed |= ((. // []) | sort)' "$sidebar"
+    jq -Sc . "$sessions"
+}
+undo_move() {
+    "$V" shot "$1" window
+    "$V" click 1208 766
+    for _ in {1..20}; do
+        if [[ $(branch_state) == "$prior" ]]; then return; fi
+        sleep .1
+    done
+    "$V" shot undo-failure window
+    diff -u <(echo "$prior") <(branch_state)
+    exit 1
+}
+"$V" resize 1280 800
 "$V" key ctrl+t
-"$V" type "$("$V" url Separate)"
-"$V" key ctrl+n
-"$V" shot destination window
-expect Independent
-tabs "$first" "$second" "$third"
-[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 1 ]]
+"$V" type "$("$V" url Saved)"
 "$V" key Return
-expect Separate
-[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 2 ]]
-"$V" shot two-sessions window
-"$V" click 110 128
+expect Saved
+saved=$(sql 'SELECT current_id FROM session')
+"$V" key ctrl+w
+expect Hotels
+prior=$(branch_state)
+"$V" drag 110 140 110 172
+[[ $(sql "SELECT parent_id FROM visits WHERE id='$queued'") == "$hotel" ]]
+undo_move moved-branch
+"$V" key ctrl+shift+t
+expect Saved
+[[ $(sql 'SELECT current_id FROM session') == "$saved" ]]
+"$V" key ctrl+w
+expect Hotels
+echo 'PASS Undo restores the nested branch and Ctrl+Shift+T reopens the last closed tab'
+
+before=$(trail)
+"$V" drag 110 172 110 95
+jq -e --arg a "$root" --arg b "$hotel" '[.[].Tree] == [$b,$a]' "$sessions"
+"$V" drag 110 108 110 184
+jq -e --arg a "$root" --arg b "$hotel" '[.[].Tree] == [$a,$b]' "$sessions"
+"$V" click 18 108
+jq -e --arg tree "$root" '.folded == [$tree]' "$sidebar"
+expect Hotels
+"$V" drag 110 140 110 108
+jq -e --arg a "$root" --arg b "$hotel" '.[0].Group | .trees == [$a,$b] and .title == "New session"' "$sessions"
+"$V" click 98 110 right
+"$V" key Down Down Return
+"$V" type Trip
+"$V" key Return
+jq -e --arg a "$root" --arg b "$hotel" '.[0].Group | .trees == [$a,$b] and .title == "Trip"' "$sessions"
+expect Hotels
+[[ $(trail) == "$before" ]]
+"$V" shot grouped window
+echo 'PASS folding, instant grouping and inline rename preserve the selected page and every parent'
+
+"$V" click 98 110 right
+"$V" key Down Return
+"$V" type "$("$V" url Flights)"
+"$V" key Return
+expect Flights
+flight=$(sql 'SELECT current_id FROM session')
+[[ $(sql "SELECT parent_id IS NULL FROM visits WHERE id='$flight'") == 1 ]]
+new_tree News
+news=$(sql 'SELECT current_id FROM session')
+grouped() {
+    jq -e --arg a "$root" --arg b "$hotel" --arg c "$flight" --arg d "$news" \
+        '.[0].Group.trees == [$a,$b,$c] and .[1].Tree == $d' "$sessions"
+}
+grouped
+"$V" key ctrl+1
 expect Reading
-"$V" click 110 292
-expect Separate
-"$V" click 49 94
-expect Separate
-"$V" shot folded window
-"$V" click 110 164
-expect Separate
-"$V" click 49 94
-expect Separate
-"$V" click 110 192
-expect Independent
-"$V" key ctrl+2
-expect Separate
-tabs "$first" "$second" "$third"
-echo 'PASS both sessions keep their tabs clickable and folding one preserves the other'
-"$V" click 110 224
-"$V" type "$("$V" url Another)"
+"$V" key ctrl+e 0
+"$V" shot map window
+"$V" type Hotels
 "$V" key Return
-expect Another
-[[ $(sql "SELECT parent_id FROM visits JOIN session ON current_id=id") == "$root" ]]
+expect Hotels
 "$V" key ctrl+w
-expect Independent
-"$V" key ctrl+2
-expect Separate
-echo 'PASS New tab under an inactive session adds the page to that session'
-"$V" key ctrl+w
-expect Independent
-[[ $(sql "SELECT count(*) FROM tree_state WHERE place='history'") == 1 ]]
+grouped
+"$V" key ctrl+1
+expect Reading
+"$V" key ctrl+e
+"$V" type Hotels
+"$V" key Return
+expect Hotels
+grouped
+echo 'PASS New tree in session adds a root, Ctrl+N stays standalone and Map reopens a closed member'
+
+"$V" click 18 110
+expect Hotels
+jq -e '.[0].Group.folded' "$sessions"
 "$V" quit
-printf off >"$RUN/data/experimental-page-windows"
 "$V" start
 "$V" doctor
 position
-expect Independent
-tabs "$first" "$second" "$third"
+expect Hotels
+grouped
+jq -e --arg tree "$root" '.folded == [$tree]' "$sidebar"
+jq -e '.[0].Group.folded' "$sessions"
 "$V" shot restored window
-"$V" key ctrl+e
-"$V" key 0
-"$V" shot map window
-"$V" type Reading
+before=$(trail)
+"$V" drag 105 145 105 110
+jq -e --arg d "$news" '.[0].Group.trees[3] == $d and (. | length == 1)' "$sessions"
+"$V" drag 110 239 110 65
+grouped
+"$V" click 240 110
+"$V" key Down Down Return
+"$V" type Travel
 "$V" key Return
-expect Reading
-tabs "$first" "$second" "$third"
-"$V" key ctrl+Tab
-expect "Start 2 3 1"
-"$V" key ctrl+Tab
-expect Independent
-echo 'PASS the launcher keeps typed text, closing the last tab archives its session, and three tabs survive restart'
-"$V" click 110 193 right
-"$V" key m Return
-expect Independent
-[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 2 ]]
-[[ $(sql "SELECT id FROM visits WHERE title='Independent' AND parent_id IS NULL") == "$third" ]]
+jq -e '.[0].Group.title == "Travel"' "$sessions"
+"$V" click 240 110
+"$V" key Down Down Down Return
+jq -e --arg a "$root" --arg b "$hotel" --arg c "$flight" --arg d "$news" \
+    '[.[].Tree] == [$a,$b,$c,$d]' "$sessions"
+expect Hotels
+[[ $(trail) == "$before" ]]
 tabs "$first" "$second"
-"$V" shot moved window
-"$V" key ctrl+1
-expect "Start 2 3 1"
-"$V" key ctrl+t
-"$V" type "$("$V" url Other)"
-"$V" key alt+Return
-expect Other
-[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 3 ]]
-echo 'PASS Move to new session keeps the visit and Alt+Enter creates a separate session'
-"$V" drag 110 160 110 192
-expect Other
-tabs "$first" "$second"
-[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 3 ]]
-echo 'PASS dropping a tab on New tab leaves the session alone'
-xdotool mousemove 110 160 mousedown 1 sleep .15 mousemove 110 194 sleep .15 mousemove 110 426 sleep .3
-"$V" shot new-session-hover window
-read -r selected idle target < <(magick "$EVIDENCE/new-session-hover.png" \
-    -format '%[pixel:p{170,360}] %[pixel:p{170,392}] %[pixel:p{170,426}]\n' info:)
-[[ $target == "$selected" && $target != "$idle" ]]
-xdotool key Escape sleep .2 mouseup 1 sleep .3
-expect Other
-tabs "$first" "$second"
-[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 3 ]]
-"$V" drag 110 160 110 426
-expect "Start 2 3 1"
-[[ $(sql "SELECT current_id FROM session JOIN visits ON current_id=id WHERE parent_id IS NULL") == "$second" ]]
-tabs "$first"
-[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 4 ]]
-echo 'PASS Escape cancels the drag and dropping an inactive tab on New session moves and focuses the same visit'
+echo 'PASS folds survive restart and moving, renaming and ungrouping preserve tabs and history'
+
+"$V" click 110 140 right
+"$V" key n n Return
+"$V" type Weekend
+"$V" key Return
+jq -e --arg tree "$hotel" '.[1].Group | .title == "Weekend" and .trees == [$tree]' "$sessions"
+"$V" click 110 208
+"$V" type "$("$V" url Ferry)"
+"$V" key Return
+expect Ferry
+ferry=$(sql 'SELECT current_id FROM session')
+[[ $(sql "SELECT parent_id FROM visits WHERE id='$ferry' AND branch_start=1") == "$hotel" ]]
+"$V" key ctrl+n
+"$V" type "$("$V" url Rail)"
+"$V" key ctrl+t Return
+expect Rail
+rail=$(sql 'SELECT current_id FROM session')
+[[ $(sql "SELECT parent_id FROM visits WHERE id='$rail' AND branch_start=1") == "$hotel" ]]
+"$V" shot branches window
+echo 'PASS right-click creates a session, New branch and Ctrl+T keep the chosen tree and typed URL'
+
+"$V" drag 110 208 110 305
+expect Rail
+[[ $(sql "SELECT parent_id FROM visits WHERE id='$ferry'") == "$flight" ]]
+jq -e --arg t "$flight" --arg b "$ferry" --arg a "$hotel" --arg c "$rail" \
+    '.tabs[$t] == [$t,$b] and .tabs[$a] == [$a,$c]' "$sidebar"
+"$V" resize 1280 800
+prior=$(branch_state)
+"$V" drag 110 208 110 293
+expect Rail
+[[ $(sql "SELECT parent_id FROM visits WHERE id='$rail'") == "$flight" ]]
+jq -e --arg t "$flight" --arg b "$ferry" --arg c "$rail" '.tabs[$t] == [$t,$c,$b]' "$sidebar"
+undo_move inserted-branch
+expect Rail
+"$V" drag 110 208 110 293
+"$V" shot transferred window
+"$V" click 188 176
+"$V" type "$("$V" url Boat)"
+"$V" key Return
+expect Boat
+[[ $(sql 'SELECT parent_id FROM visits JOIN session ON current_id=id WHERE branch_start=1') == "$hotel" ]]
+echo 'PASS a branch moves into another tree, an edge drop inserts it and the plus targets an inactive tree'
+
+"$V" click 110 510 right
+"$V" key Down Down Return
+"$V" shot new-session window
+"$V" type "$("$V" url Mountain)"
+"$V" key Return
+expect Mountain
+mountain=$(sql 'SELECT current_id FROM session')
+jq -e --arg m "$mountain" '.[-1].Group.trees == [$m]' "$sessions"
+"$V" click 110 510 right
+"$V" key Down Down Return
+"$V" click 110 277
+expect Flights
+[[ $(sql "SELECT count(*) FROM visits WHERE title='Flights' AND parent_id IS NULL") == 2 ]]
+jq -e '.[-1].Group.title != .[-2].Group.title' "$sessions"
+echo 'PASS right-clicking empty space starts a session with a new address or a sidebar choice'
+boat=$(sql "SELECT id FROM visits WHERE title='Boat'")
+prior=$(branch_state)
+"$V" drag 110 208 110 65
+jq -e --arg b "$boat" '.[-1].Tree == $b' "$sessions"
+[[ $(sql "SELECT parent_id IS NULL FROM visits WHERE id='$boat'") == 1 ]]
+expect Flights
+undo_move detached-branch
+expect Flights
+echo 'PASS Undo after a row edge drop and a detach restores both sessions and keeps the active page'

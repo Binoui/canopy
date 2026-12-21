@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use ulid::Ulid;
 use url::Url;
 
-use super::{flow, islands, Islands, Point, Rect, Room};
+use super::{flow, flow_trees, islands, Islands, Point, Rect, Room};
 use crate::{
     browser::{Snapshot, Spot, TreeId, TreeState, Visit, VisitId, VisitState},
     forest::{Dot, ForestProjection},
@@ -205,6 +205,118 @@ fn flow_marks_only_the_selected_path_and_centers_a_branch_over_its_leaves() {
     assert_eq!(edge.control_a, Point { x: 99.0, y: 354.0 });
     assert_eq!(edge.control_b, Point { x: 152.0, y: 354.0 });
     assert_eq!(edge.end, Point { x: 152.0, y: 358.0 });
+}
+
+#[test]
+fn flow_trees_fits_only_requested_trees_in_the_given_order() {
+    let mut closed = tab(8, 8);
+    closed.spot = Spot::History { settled_at: 20 };
+    let forest = forest(
+        vec![
+            page(1, None),
+            page(2, Some(1)),
+            page(3, Some(1)),
+            page(7, None),
+            page(8, None),
+            page(10, None),
+            page(11, Some(10)),
+            queued(page(12, Some(10))),
+        ],
+        vec![tab(1, 3), tab(7, 7), tab(10, 11), closed],
+    );
+    let session = [8, 1].map(|n| TreeId(id(n)));
+    let map = flow_trees(&forest, session[1], &session, Some(id(3)), ROOM);
+    assert_eq!(
+        map.cards.iter().map(|c| c.visit).collect::<Vec<_>>(),
+        [8, 1, 2, 3].map(id)
+    );
+    assert!(flow(&forest, session[0], None, ROOM).cards.is_empty());
+    let trees = [10, 9, 1].map(|n| TreeId(id(n)));
+    let map = flow_trees(&forest, trees[0], &trees, Some(id(3)), ROOM);
+    assert_eq!(map.tree, trees[0]);
+    assert_eq!(
+        map.cards.iter().map(|c| c.visit).collect::<Vec<_>>(),
+        [10, 11, 12, 1, 2, 3].map(id)
+    );
+    assert_eq!(map.cards[2].dot, Some(Dot::Queued { since: 12 }));
+    assert_eq!(map.cards[5].label, "Page 3");
+    assert!(map.cards[5].here);
+    assert_eq!(
+        map.edges
+            .iter()
+            .map(|e| (e.from, e.to, e.on_path))
+            .collect::<Vec<_>>(),
+        [
+            (id(10), id(11), false),
+            (id(10), id(12), false),
+            (id(1), id(2), false),
+            (id(1), id(3), true),
+        ]
+    );
+    assert_eq!((map.width, map.height), (410.0, 352.0));
+    assert_eq!(map.scale, 388.0 / map.width);
+    assert_eq!(map.origin.x, 12.0);
+    for (i, card) in map.cards.iter().enumerate() {
+        let rect = card.rect;
+        assert!(rect.origin.x + rect.width <= map.width);
+        for other in &map.cards[i + 1..] {
+            if other.rect.origin.y == rect.origin.y {
+                assert!(rect.origin.x + rect.width <= other.rect.origin.x);
+            }
+        }
+    }
+}
+
+#[test]
+fn flow_trees_keeps_a_branch_start_outside_its_storage_parents_leaf_span() {
+    let mut branch = page(3, Some(1));
+    branch.branch_start = true;
+    let forest = forest(
+        vec![
+            page(1, None),
+            page(2, Some(1)),
+            branch,
+            page(4, Some(1)),
+            page(5, Some(3)),
+            page(6, None),
+        ],
+        vec![tab(1, 5), tab(6, 6)],
+    );
+    let map = flow_trees(
+        &forest,
+        TreeId(id(1)),
+        &[TreeId(id(1)), TreeId(id(6))],
+        Some(id(5)),
+        ROOM,
+    );
+    assert_eq!(
+        map.cards
+            .iter()
+            .map(|c| (c.visit, c.parent, c.on_path))
+            .collect::<Vec<_>>(),
+        [
+            (id(1), None, false),
+            (id(2), Some(id(1)), false),
+            (id(4), Some(id(1)), false),
+            (id(3), None, true),
+            (id(5), Some(id(3)), true),
+            (id(6), None, false),
+        ]
+    );
+    let branch = map.cards[3].rect;
+    assert_eq!(branch.origin.y, map.cards[0].rect.origin.y);
+    assert!(branch.origin.x >= map.cards[2].rect.origin.x + branch.width);
+    assert!(branch.origin.x + branch.width <= map.cards[5].rect.origin.x);
+    assert_eq!(map.edges.len(), 3);
+    assert_eq!(
+        map.edges
+            .iter()
+            .filter(|e| e.on_path)
+            .map(|e| (e.from, e.to))
+            .collect::<Vec<_>>(),
+        [(id(3), id(5))]
+    );
+    assert_eq!(forest.visit(id(3)).unwrap().parent, Some(id(1)));
 }
 
 #[test]

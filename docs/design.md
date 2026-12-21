@@ -2,7 +2,11 @@
 
 Canopy keeps the context of a browsing session. A visit has a URL, a title and an optional parent. Each root starts a tree.
 
-On the GPUI desktop, each open tree is a session. The sidebar lists the open tabs in that session. Each tab shows one visit. Navigation replaces the visit in place, even when a link after Back creates a fork. Opening a link in the background adds a tab and keeps the original tab selected. Map shows the full tree. Each device saves the tab order, current visits and navigation boundaries in `sidebar.json`.
+On the GPUI desktop, **New tree** (Ctrl+N) starts an independent tree. **New branch** (Ctrl+T) starts a separate navigation history in the current tree. Both open **New page**. Following a link replaces the current visit in that tab, even when a link after Back creates a fork. Opening a background link adds a tab to the same tree. A single tab takes one row. An arrow on the first row folds the linked tabs.
+
+A session is an optional named group of trees. The sidebar stores an ordered list of standalone trees and groups in the profile’s `sessions.json`. Each tree has one place in that list. Dragging a tree onto another creates a session. Grouping and ungrouping preserve visit IDs, parents, tabs, and panes. Dragging an indented branch to another tree moves its subtree under the destination root. The existing `sidebar.json` keeps linked tab order, tree folds, and navigation boundaries. Session membership and names stay on this device.
+
+Map shows the current tree or all trees in its session. A closed tree stays on the session map while another member is open. Reopening a member from Map or History restores its place. Only navigation adds edges between visits.
 
 On Android, Open tabs groups the tabs on this device by session. Map shows the current session’s visit tree. A tab can outlive its WebView, so the Rust core keeps the ordered visit IDs for each session and saves them locally. Closing a tab leaves the visit on the map. Closing the last tab moves the session to History.
 

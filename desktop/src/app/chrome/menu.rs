@@ -37,7 +37,14 @@ enum Action {
     Hide(VisitId, Hide),
     Restore(VisitId),
     Place(VisitId, panes::Placement),
-    NewTab(TreeId),
+    NewPage(Scope),
+    NewSession(TreeId),
+    RenameGroup(TreeId),
+    Ungroup(TreeId),
+    MoveTree(TreeId, Option<TreeId>),
+    MoveBranch(VisitId, TreeId),
+    TreeOptions(TreeId, Point<Pixels>),
+    BranchOptions(VisitId, Point<Pixels>),
     Change(Change),
     Back,
     Forward,
@@ -137,9 +144,9 @@ impl Shell {
         if let Some(tree) = tree {
             menu.add(
                 if self.mute.is_tree_muted(tree) {
-                    "Unmute session"
+                    "Unmute tree"
                 } else {
-                    "Mute session"
+                    "Mute tree"
                 },
                 Action::MuteTree(tree),
             );
@@ -250,7 +257,57 @@ impl Shell {
         cx.notify();
     }
 
-    pub(in crate::app) fn session_menu(
+    pub(super) fn rail_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.pending_page = None;
+        let mut menu = Menu::new(at.x.into(), at.y.into());
+        menu.add(
+            "New tree",
+            Action::NewPage(Scope::Search(PaletteScope::NewTree)),
+        );
+        if let Some(tree) = self.active() {
+            menu.add("New branch", Action::NewPage(Scope::Branch(tree.id)));
+        }
+        menu.divider();
+        menu.add("New session", Action::NewPage(Scope::NewSession));
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    pub(super) fn group_menu(&mut self, member: TreeId, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let mut menu = Menu::new(at.x.into(), at.y.into());
+        menu.add("New branch", Action::NewPage(Scope::Branch(member)));
+        menu.add(
+            "New tree in session",
+            Action::NewPage(Scope::InSession(member)),
+        );
+        menu.divider();
+        menu.add("Rename session", Action::RenameGroup(member));
+        menu.add("Ungroup", Action::Ungroup(member));
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    fn membership_actions(&self, menu: &mut Menu, tree: TreeId) {
+        menu.divider();
+        menu.add("New branch", Action::NewPage(Scope::Branch(tree)));
+        if self.organization.layout.group(tree).is_some() {
+            menu.add("Remove from session", Action::MoveTree(tree, None));
+        } else {
+            menu.add("New session with this tree", Action::NewSession(tree));
+        }
+        for entry in self.organization.layout.rows(&self.forest) {
+            if let groups::Entry::Group(g) = entry
+                && !g.trees.contains(&tree)
+            {
+                menu.add(
+                    format!("Move tree to {}", g.title),
+                    Action::MoveTree(tree, Some(g.trees[0])),
+                );
+            }
+        }
+    }
+
+    pub(in crate::app) fn tree_menu(
         &mut self,
         id: TreeId,
         at: Point<Pixels>,
@@ -263,29 +320,27 @@ impl Shell {
             return;
         };
         let mut menu = Menu::new(at.x.into(), at.y.into());
-        menu.add("Rename session", Action::Rename(SidebarItem::Session(id)));
-        if self.active().is_some_and(|t| t.id == id) {
-            menu.add("New tab", Action::NewTab(id));
-        }
+        menu.add("Rename tree", Action::Rename(SidebarItem::Tree(id)));
+        self.membership_actions(&mut menu, id);
         menu.divider();
         menu.add(
             if tree.place.pinned() {
-                "Unpin session"
+                "Unpin tree"
             } else {
-                "Pin session"
+                "Pin tree"
             },
             Action::Change(Change::PinTree(id)),
         );
         menu.add(
             if self.mute.is_tree_muted(id) {
-                "Unmute session"
+                "Unmute tree"
             } else {
-                "Mute session"
+                "Mute tree"
             },
             Action::MuteTree(id),
         );
         menu.divider();
-        menu.add("Close session", Action::Change(Change::Close(id)));
+        menu.add("Close tree", Action::Change(Change::Close(id)));
         self.menu = Some(menu);
         cx.notify();
     }
@@ -304,7 +359,7 @@ impl Shell {
             );
         }
         if menu.items.is_empty() {
-            self.notice("No hidden pages in this session.".into());
+            self.notice("No hidden pages in this tree.".into());
         } else {
             self.menu = Some(menu);
         }
@@ -339,7 +394,23 @@ impl Shell {
                 }
             }
         }
-        menu.add("Move to new session", Action::Change(Change::MoveTab(id)));
+        if let Some(tree) = self.forest.tree_of(id) {
+            self.membership_actions(&mut menu, tree);
+            menu.add("Tree options…", Action::TreeOptions(tree, position));
+            if id != tree.root() && self.organization.tabs(tree).len() > 1 {
+                menu.add("Detach tab", Action::Change(Change::MoveTab(id)));
+                if self.forest.tabs().iter().any(|t| {
+                    self.organization
+                        .branch_to_move(&self.forest, id, Some(t.id))
+                        .is_some()
+                }) {
+                    menu.add(
+                        "Move branch into tree…",
+                        Action::BranchOptions(id, position),
+                    );
+                }
+            }
+        }
         menu.divider();
         menu.add("Copy address", Action::Copy(v.url.to_string()));
         menu.add(
@@ -426,7 +497,7 @@ impl Shell {
                 Action::Open(url.clone(), NavigationTarget::ChildOf(id)),
             );
             menu.add(
-                "Open link in a new session",
+                "Open link in a standalone tab",
                 Action::Open(url.clone(), NavigationTarget::Root),
             );
             if self.panes.enabled {
@@ -454,7 +525,7 @@ impl Shell {
         if let Ok(url) = web_url(&image) {
             menu.divider();
             menu.add(
-                "Open image in a new session",
+                "Open image in a standalone tab",
                 Action::Open(url.clone(), NavigationTarget::Root),
             );
             menu.add("Copy image address", Action::Copy(image));
@@ -586,7 +657,28 @@ impl Shell {
                 }
             }
             Action::Place(id, side) => self.place(id, side, cx),
-            Action::NewTab(id) => self.open(Scope::Branch(id), false, cx),
+            Action::NewPage(scope) => self.open(scope, false, cx),
+            Action::NewSession(id) => self.group_tree(id, cx),
+            Action::RenameGroup(id) => self.rename_group(id, cx),
+            Action::Ungroup(id) => {
+                self.organize(Some("Session ungrouped"), cx, |o| o.layout.ungroup(id))
+            }
+            Action::MoveTree(id, to) => self.move_tree(id, to, cx),
+            Action::MoveBranch(page, to) => self.move_branch(page, Some(to), None, cx),
+            Action::TreeOptions(id, at) => self.tree_menu(id, at, cx),
+            Action::BranchOptions(head, at) => {
+                let mut menu = Menu::new(at.x.into(), at.y.into());
+                for tree in self.forest.tabs() {
+                    if self
+                        .organization
+                        .branch_to_move(&self.forest, head, Some(tree.id))
+                        .is_some()
+                    {
+                        menu.add(tree.title.clone(), Action::MoveBranch(head, tree.id));
+                    }
+                }
+                self.menu = Some(menu);
+            }
             Action::Change(action) => self.change(action, cx),
             Action::File(path) if path.is_file() => cx.open_with_system(&path),
             Action::File(_) => self.notice("This file was moved or deleted".into()),

@@ -35,13 +35,18 @@ check_focus() {
 [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
 "$V" key ctrl+4
 "$V" key ctrl+3
-"$V" click 1261 22
-"$V" click 147 232
+"$V" key ctrl+alt+s
+"$V" click 147 204
+for _ in {1..50}; do
+    if [[ $(cursor) == "Tokio tutorial · Shared state" ]]; then break; fi
+    sleep .1
+done
+"$V" shot second-page window
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" key ctrl+alt+s
-"$V" click 146 232
+"$V" click 146 204
 "$V" shot occupied window
-"$V" click 144 200
+"$V" click 144 172
 sleep .5
 "$V" shot from-sidebar window
 if [[ $(cursor) != 'Tokio tutorial · Shared state' ]]; then
@@ -50,7 +55,7 @@ if [[ $(cursor) != 'Tokio tutorial · Shared state' ]]; then
 fi
 check_focus
 echo 'PASS sidebar adds a third page, skips occupied rows and preserves the second page'
-"$V" click 140 264 middle
+"$V" click 140 236 middle
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" key ctrl+alt+Left
 [[ $(cursor) == 'Tokio tutorial · Getting started' ]]
@@ -63,12 +68,12 @@ echo 'PASS closing the first pane keeps the other two and Undo restores third-pa
 check_focus
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 echo 'PASS Add pane leaves a full comparison intact'
-"$V" click 129 296
+"$V" click 129 268
 check_focus 'RwLock in tokio::sync'
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" shot sidebar-third window
 "$V" key ctrl+e
-"$V" click 144 200
+"$V" click 144 172
 check_focus
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 echo 'PASS the same sidebar navigates pane 3 with the map open or closed'
@@ -99,11 +104,11 @@ echo 'PASS leaving the map restores keyboard focus to pane 3'
 "$V" resize 740 480
 "$V" click 695 261
 "$V" shot maximized-third window
-"$V" click 574 20
+"$V" click 542 20
 [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
-"$V" click 574 20
+"$V" click 542 20
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
-"$V" click 574 20
+"$V" click 542 20
 check_focus
 "$V" click 663 20
 "$V" hover 450 140 .2

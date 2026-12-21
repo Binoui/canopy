@@ -2,7 +2,7 @@
 
 Canopy uses GPUI for its windows and CEF (Chromium Embedded Framework) for web pages. The desktop currently runs on x86-64 Linux with X11 or Wayland.
 
-## Browse with sessions
+## Browse with tabs
 
 Install the [Linux prerequisites](../README.md#quick-start) and run this from the checkout. The first launch downloads the pinned 340 MB CEF 158.0.7 SDK, verifies its SHA-256 digest and builds the helper under `desktop/target/cef`. Run `desktop/cef/build` ahead of time to prepare the runtime without opening a profile. Cargo builds and unit tests need no CEF download. That SDK has no H.264 or AAC, so when the system `cef` package (Arch `extra/cef`) is the same 158.0.7 build, the runtime copies it instead and sites such as Reddit and X can play their video.
 
@@ -12,80 +12,91 @@ cargo run --locked
 
 Type an address and press **Enter**. Follow a link, press **Alt+Left**, then follow another link. The sidebar still shows one tab. Press **Ctrl+E** to see both branches in **Map**. Opening a past page from Map adds a tab or focuses the tab that already shows it.
 
-Middle-click or **Ctrl+click** a link to open a background tab in this session. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened. Click a session to resume its tabs, layout and keyboard focus. Sessions you visit stay expanded in the sidebar until you collapse them or quit Canopy. Click the arrow beside a session name to hide or show its tabs without switching sessions. Click **New tab** under any expanded session to add a tab there.
+Click **New tree** or press **Ctrl+N** to start a fresh tree. Click **+** on a tree to add a branch there. **Ctrl+T** adds a branch to the current tree. Both shortcuts open **New page**. Switch between them to change the destination without losing your search.
 
-Use **Find** above the list to search sessions and renamed pages.
+Middle-click or **Ctrl+click** a link to open a linked tab in the background. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened.
 
-### Keep favorite sites above Sessions
+The arrow on a tab folds its linked tabs. Hover over the folded row to see their titles. Click the title to resume reading. Use **Find** at the top of the sidebar to search by tree, session, or page name.
 
-Choose **Add to favorites** from a page’s **…** menu. You can also right-click a page in the sidebar or a bookmark on **New session**. The first favorite adds a row above **Sessions**. A letter stands in for a missing site icon.
+### Group trees in a session
 
-Click a favorite to resume its open session where you left off. If the session has closed, Canopy opens the saved address in a new session. To go straight to the original page, right-click the favorite and choose **Open saved address**.
+Drag one tree onto the center of another to put both in a session. Each tree keeps its own history. To start with one tree, right-click it and choose **New session with this tree**. Type a name and press **Enter**.
+
+To start with a new page, right-click empty space in the sidebar and choose **New session**. Enter an address or pick a bookmark. Canopy saves the session when the page loads.
+
+Click **New branch** below a session to add a branch to its active tree. In another session, the button uses its most recently used tree. To add an independent tree, right-click the folder and choose **New tree in session**.
+
+Click the folder to fold or expand the session. Drag a tree onto the folder to join it. To take a tree out, drag it onto **New tree** or below the list. Choose **Ungroup** on the folder to release all its trees in place.
+
+### Keep favorite sites above your tabs
+
+Choose **Add to favorites** from a page’s **…** menu. You can also right-click a page in the sidebar or a bookmark on **New page**. The first favorite adds a row above the tabs. A letter stands in for a missing site icon.
+
+Click a favorite to resume its open tree where you left off. If the tree has closed, Canopy opens the saved address in a standalone tab. To go straight to the original page, right-click the favorite and choose **Open saved address**.
 
 Right-click a favorite to move it left or right or to remove it. Removing the last one hides the row. Your bookmarks and pinned pages stay as they were. Canopy saves favorites in `favorites.json` on this device.
 
-### Organize a session
+### Organize tabs
 
-- Hover over a tab or session to show **×** and **…**. Click **×** or middle-click the row to close it. Closing the last tab moves the session to **History**. Press **Ctrl+Shift+T** to undo the last close.
-- Double-click a page name or choose **Rename** from its **…** menu. To rename the session, choose **Rename session** on its row. Press **Enter** to save or **Esc** to cancel. Clear the name to use the original title.
-- Drag a tab before or after another tab to change the order. Press **Esc** to cancel.
-- To move a branch, drag its tab onto another session's name. You can drop it on a collapsed session. The tab and all its descendants move together. The first page of a session stays in place.
-- Drag a tab or the six-dot handle in the page header onto **New session**. Release when the button lights up, or press **Esc** to cancel. You can also choose **Move to new session** from the tab's **…** menu. Other tabs stay in the original session. For the first page of a tree, a waiting page or the only tab, Canopy reopens the address. Save any edits first.
-- Choose **Hide page** or drag a tab to **Hidden**. The open panes stay in place. Click **Undo** to reverse the last reorder or hide. Click **Hidden** to restore a tab later.
+- Hover over a tab to show **×** and **…**. Click **×** or middle-click the row to close it. Closing the last tab moves the tree to **History**. Press **Ctrl+Shift+T** to undo the last close.
+- Double-click a page name or choose **Rename** from its **…** menu. Press **Enter** to save or **Esc** to cancel. Clear the name to use the original title.
+- To rename, pin, mute, or close the whole tree, choose **Tree options**. To rename a session, choose **Rename session** on its own **…** menu.
+- Drag a tree or branch to a row edge to reorder it. The line shows where it will go. Press **Esc** to cancel.
+- Drag an indented branch onto another tree to move the branch and its descendants. The destination tree expands. To give an open branch its own tree, drop it on **New tree**.
+- Choose **Hide page** or drag a tab to **Hidden**. The open panes stay in place. Click **Undo** to reverse the last change. Click **Hidden** to restore a tab later.
 
-Canopy saves session names with the session. Open tabs, their order, page nicknames and the rows you hid or closed stay on this device in `sidebar.json`. Include that file when you back up the profile. A database backup alone skips it.
+To reverse a sidebar move, click **Undo** before you click the page or make another change. The notice lasts up to six seconds. Undo also works after you group trees or drop a branch on **New tree**. It returns the branch and its descendants to their original place in the tree and sidebar. **Ctrl+Shift+T** still reopens the last tab you closed.
 
-The map and **Back** still follow the links you took. The map shows page nicknames and can find a page by either name.
+Canopy saves session names, membership, order, and session folds in `sessions.json`. The profile’s `sidebar.json` keeps tree folds, linked tab order, page nicknames, and hidden or closed tabs. Include both files when you back up the profile. These settings stay on this device.
 
-### Open and switch sessions
+### Open and switch tabs
 
-Launching again brings the existing window forward. Each supplied URL opens in a new session. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
-
-Press **Ctrl+T** for a new tab in the current session or **Ctrl+N** for a new session. Switch between **New tab** and **New session** as you type to keep your text and selection. With no open session, **Ctrl+T** starts one.
+Launching again brings the existing window forward. Each supplied URL opens in a standalone tab. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
 
 Canopy fills six shortcuts automatically. It counts the days you visited each bookmark over the past 30 days, breaking ties by the last visit day and then by when you saved it. With no visits, your newest bookmarks come first. Under **More bookmarks**, click **Newest** to switch to **A to Z**.
 
-To keep a shortcut in place, click its pin. Drag a bookmark onto a shortcut to put it there, or choose **Arrange**, select a bookmark and click a position. Unpin it to let Canopy choose again. Pins and sort order stay on this device in `launcher.json`. They are separate from sidebar favorites. Sessions show the root page’s site icon when available. Bookmarks and favorites use the same local icons and show a letter when an icon is missing.
+To keep a shortcut in place, click its pin. Drag a bookmark onto a shortcut to put it there, or choose **Arrange**, select a bookmark and click a position. Unpin it to let Canopy choose again. Pins and sort order stay on this device in `launcher.json`. They are separate from sidebar favorites. Tabs show the page’s site icon when available. Bookmarks and favorites use the same local icons and show a letter when an icon is missing.
 
 **Often visited** shows up to three pages you visited on at least two different days in the past month. Each row shows how often you came back. Click the bookmark icon to save the page or **×** to dismiss it. Canopy counts days in UTC.
 
-Type a known site name such as `reddit` and press **Enter** to open its home page. An exact bookmark name takes priority over that home page in **New session** and **Quick Open**. If the name matches several domains, Canopy highlights a web search.
+Type a known site name such as `reddit` and press **Enter** to open its home page. An exact bookmark name takes priority over that home page in **New page** and **Quick Open**. If the name matches several domains, Canopy highlights a web search.
 
 | Control | Action |
 | --- | --- |
-| **Ctrl+K** | Open **Quick Open** over the current page. Pick a shortcut, browse **All bookmarks** or type to search. A bookmark opens a new session. An address opens a child of the current page. |
+| **Ctrl+K** | Open **Quick Open** over the current page. Pick a shortcut, browse **All bookmarks** or type to search. A bookmark opens a standalone tab. An address opens a child of the current page. |
 | Click a pane title | Open **Quick Open** with that page’s full address selected. |
 | **Ctrl+L** | Edit the address or open a bookmark in the current tab. |
-| **Ctrl+T** or **New tab** | Open another tab in this session. |
-| **Ctrl+N** or **New session** | Start a separate session. |
-| **Ctrl+Tab**, **Ctrl+E** | Switch to the next visible tab or open Map to see the whole tree. |
-| **Up**, **Down**, **Enter**, **Esc** | Select and open a search result or dismiss the palette. **Alt+Enter** opens a page in a new session. **Shift+Enter** searches Google. |
-| **Ctrl+1** to **Ctrl+9**, **F6** | Switch sessions by number, or focus the session list and use the arrow keys and Enter. |
-| **Ctrl+Shift+E** | Focus the active session’s pages. Use Up, Down and Enter to open one. |
+| **Ctrl+T** | Start a branch in the current tree. With no open tree, start a new one. |
+| **Ctrl+N** or **New tree** | Start an independent tree. |
+| **New session** | Start a folder with a new page. |
+| **Ctrl+Tab**, **Ctrl+E** | Cycle through tabs in sidebar order or open Map. |
+| **Up**, **Down**, **Enter**, **Esc** | Select and open a search result or dismiss the palette. **Alt+Enter** opens a standalone tab. **Shift+Enter** searches Google. |
+| **Ctrl+1** to **Ctrl+9**, **F6** | Switch trees by number, or focus the tree list and use the arrow keys and Enter. |
+| **Ctrl+Shift+E** | Focus the active tree’s pages. Use Up, Down and Enter to open one. |
 | **F2**, **Shift+F10** | Rename the selected row or open its menu. |
-| **Ctrl+D**, **Ctrl+Shift+K** | Toggle a bookmark or pin the page in its session. |
-| **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close the focused tab. Add Shift while reading to close the whole session. |
+| **Ctrl+D**, **Ctrl+Shift+K** | Toggle a bookmark or pin the page in its tree. |
+| **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close the focused tab. Add Shift while reading to close the whole tree. |
 | **Ctrl+Shift+L** or the key button | Fill the saved login for this site. If several accounts match, choose one. |
 | **Ctrl+F**, **Enter**, **Shift+Enter** | Find text and move between matches. Use **F3** or **Ctrl+G** to continue searching. **Esc** closes Find. |
 | **Ctrl++**, **Ctrl+−**, **Ctrl+0**, **Ctrl+wheel** | Zoom in, zoom out or reset. Canopy remembers the size for each scheme, host and port. |
-| **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire session. |
+| **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire tree. |
 | **Ctrl+J** | Show this visit’s downloads. Choose a filename to open it or its details to open the folder. |
 | **Ctrl+,** or **…** then **Settings** | Open Settings and privacy. |
 | **Ctrl+Shift+S** or **Sync** | Create or enter a sync code, sign in with email, or manage devices. |
-| **Ctrl+H**, **Ctrl+Shift+T** | Find closed sessions or undo the most recent close. |
-| **Alt+Right**, **Alt+Left** in History | Expand or collapse the selected session. Use Up and Down to select a page, then Enter to reopen it. |
-| **Shift+Delete** in History | Delete the selected page, branch or session. Release Shift between deletions. |
+| **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
+| **Alt+Right**, **Alt+Left** in History | Expand or collapse the selected tree. Use Up and Down to select a page, then Enter to reopen it. |
+| **Shift+Delete** in History | Delete the selected page, branch or tree. Release Shift between deletions. |
 | **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go Back, go Forward, reload or quit. |
 
-In **History**, search by page title or URL, or click the arrow beside a closed session to see its pages. **Delete page** removes just that visit. **Delete branch** also removes every page opened from it. **Delete session** removes the entire session. **Undo** restores the last deletion until you leave History or delete something else. Bookmarks and downloaded files stay in place.
+In **History**, search by page title or URL, or click the arrow beside a closed tree to see its pages. **Delete page** removes just that visit. **Delete branch** also removes every page opened from it. **Delete tree** removes the entire tree. **Undo** restores the last deletion until you leave History or delete something else. Bookmarks and downloaded files stay in place.
 
-Choose **Find** beside **Sessions** to edit a session note or to continue a session from another device. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen, stops a pending load or restores maximized panes. Otherwise, while reading, **Esc** goes to the website.
+Choose **Find** to edit a tree note or to continue a tree from another device. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen, stops a pending load or restores maximized panes. Otherwise, while reading, **Esc** goes to the website.
 
 **Sync** works with Android. Enter the server URL or check the preset. Choose **Create a new sync code** on your first device. Save the code and server address outside Canopy before starting sync. On another device, enter both and choose **Connect this device**. Existing email accounts can use **Sign in with email**. See [setup and recovery](../docs/guide.md#sync-across-devices).
 
 To add an Android device, choose **Pair with QR code** and enter your saved code. Scan the QR in Canopy on the other device. Choose **Hide QR code** when done. If the code or QR was exposed, choose **Replace sync code** and save the new code before confirming. Other devices will need it to reconnect.
 
-On a copied profile, check the server and enter the original sync code or account password. The choice applies to every open session, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred sessions under Elsewhere after sync. Canopy skips sessions that another device has closed or moved. Use **Continue here** on a remote session to move it individually.
+On a copied profile, check the server and enter the original sync code or account password. The choice applies to every open tree, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred trees under Elsewhere after sync. Canopy skips trees that another device has closed or moved. Use **Continue here** on a remote tree to move it individually.
 
 ### Arrange pages
 
@@ -93,7 +104,7 @@ On a copied profile, check the server and enter the original sync code or accoun
 
 **Find a page on the map**
 
-Choose **Map** beside the session title or press **Ctrl+E** in either window. Hover over the site name on a card to see the full title and address. Type part of a title or address to search. **Tab** and the arrow keys move between matches. **Enter** opens the selected page. **Esc** clears a search, then returns to the pane you were reading. The other window stays usable.
+Choose **Map** in the sidebar or press **Ctrl+E** in either window. For a grouped tab, Map shows the whole session. Closed members stay on Map while any member is open. Hover over the site name on a card to see the full title and address. Type part of a title or address to search. **Tab** and the arrow keys move between matches. **Enter** opens the selected page. **Esc** clears a search, then returns to the pane you were reading. The other window stays usable.
 
 Choose **Fit** or press **0** to see how the branches connect. The map stays fitted as you resize the window until you pan, zoom or choose **Pages**. On dense maps, Canopy labels major forks where there’s room. Click a label to open that page, or hover over a small card to read its title. **Pages** returns to the original zoom. Drag the background to pan or use the wheel to zoom.
 
@@ -107,27 +118,27 @@ Drop a web link inside the reading area to choose **Left**, **Right**, **Float**
 - In the placement menu, use the arrow keys or **Tab** to choose a destination. Press **Enter** to move the page or **Esc** to cancel.
 - Drag the title to move the page. Drag any edge or corner to resize it. Press **Esc** during a drag to undo it. Moving to an edge leaves the page floating.
 - Click the chevron to collapse the page to its title. Click the four corners to restore it. **Ctrl+Alt+M** toggles collapse.
-- Switch sessions or press **Ctrl+E** to open the map. You can still scroll and type in the floating page. Its session stays where you left it.
-- Choose **Dock** to return the page to its session. If two pages already share the space, the reference becomes a third pane. **Ctrl+Alt+F** switches between floating and docked views.
-- Click **×** to dismiss the reference. The page stays in its session. If the reference was your only page, it fills the reading area again.
+- Switch trees or press **Ctrl+E** to open the map. You can still scroll and type in the floating page. Its tree stays where you left it.
+- Choose **Dock** to return the page to its tree. If two pages already share the space, the reference becomes a third pane. **Ctrl+Alt+F** switches between floating and docked views.
+- Click **×** to dismiss the reference. The page stays in its tree. If the reference was your only page, it fills the reading area again.
 
 **Work side by side**
 
 - Drag a page from the sidebar to the left or right side of the reading area. The green outline shows where it will open. Drop on **Float** to keep it above the other pages. Press **Esc** to cancel.
-- Click **+** in the pane header or press **Ctrl+Alt+S**. Type a search or address in the new pane, choose a bookmark, or select another page in the same session from the sidebar. The first page stays visible. You can also right-click a link and choose **Open beside**.
-- With two pages open, click **+** or press **Ctrl+Alt+S** again. Select a third page in the sidebar or on the map. Use the arrow keys or **Tab** to skip pages marked **Already open**, then press **Enter**. To open a new address, choose **Enter address**. If the session has only two pages, the address field opens directly. On a narrow window, the second and third pages share the right column. Choose **Float** on the third pane to move it above the other two.
+- Click **+** in the pane header or press **Ctrl+Alt+S**. Type a search or address in the new pane, choose a bookmark, or select another page in the same tree from the sidebar. The first page stays visible. You can also right-click a link and choose **Open beside**.
+- With two pages open, click **+** or press **Ctrl+Alt+S** again. Select a third page in the sidebar or on the map. Use the arrow keys or **Tab** to skip pages marked **Already open**, then press **Enter**. To open a new address, choose **Enter address**. If the tree has only two pages, the address field opens directly. On a narrow window, the second and third pages share the right column. Choose **Float** on the third pane to move it above the other two.
 - Drag the divider to adjust the split. Double-click it to give both sides the same width.
-- Click the four corners in a pane header or press **Ctrl+Alt+Enter** to fill the reading area. The other pages stay open. Choose **Restore panes** or press **Esc** to return to the same split. Press **Ctrl+Alt+Shift+S** to keep only the focused page in view. The other pages stay in the session.
+- Click the four corners in a pane header or press **Ctrl+Alt+Enter** to fill the reading area. The other pages stay open. Choose **Restore panes** or press **Esc** to return to the same split. Press **Ctrl+Alt+Shift+S** to keep only the focused page in view. The other pages stay in the tree.
 - Click a page to focus it. The sidebar and map show the pane numbers. The green line marks the page that receives **Back**, **Forward**, **Reload** and **Ctrl+L**. Use **Ctrl+Alt+Left** and **Ctrl+Alt+Right** to switch sides, or choose **Focus next pane** in the pane menu. The cycle button stays visible while maximized. Scrolling leaves keyboard focus where it was.
-- Choose another page in the same session from the sidebar, map or search. It opens in the focused pane. If the page is already visible, Canopy focuses its pane.
+- Choose another page in the same tree from the sidebar, map or search. It opens in the focused pane. If the page is already visible, Canopy focuses its pane.
 - On the map, drag a card to **Left**, **Right**, or **Float**, or choose a destination for the selected page. Drop a visible page on the opposite side to swap the two pages.
 - After closing a session, press **Ctrl+Shift+T** to restore its position, pin and available panes. Opening the session from **History** starts a fresh layout.
 
 **Use another screen**
 
-Click the six-dot handle and choose **Window**, or press **Ctrl+Alt+P**. You can keep the separate window open while you switch sessions. Choose **Dock** or press **Ctrl+Alt+P** again to return the page to its session. While that session is open, you can also drag the handle back to **Dock left** or **Dock right** in the main window. To add a third pane, dock the separate window first.
+Click the six-dot handle and choose **Window**, or press **Ctrl+Alt+P**. You can keep the separate window open while you switch sessions. Choose **Dock** or press **Ctrl+Alt+P** again to return the page to its tree. While that session is open, you can also drag the handle back to **Dock left** or **Dock right** in the main window. To add a third pane, dock the separate window first.
 
-Canopy keeps one reference at a time. If another session has a third pane, choose **Show reference** to return to it or **Dismiss reference** to free the pane. The page stays in its session. Canopy saves each session’s split and divider position on this device. A docked third page reopens with its session. Canopy remembers which pane had focus. Floating references stay open until you dismiss them or quit Canopy. Separate windows reopen as part of the split. Turn off **Page windows** to clear all splits.
+Canopy keeps one reference at a time. If another session has a third pane, choose **Show reference** to return to it or **Dismiss reference** to free the pane. The page stays in its tree. Canopy saves each session’s split and divider position on this device. A docked third page reopens with its session. Canopy remembers which pane had focus. Floating references stay open until you dismiss them or quit Canopy. Separate windows reopen as part of the split. Turn off **Page windows** to clear all splits.
 
 ### Everyday browsing
 
@@ -252,7 +263,7 @@ Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu
 
 Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
 
-With `jq` installed, run `desktop/check-session-tabs` to check navigation, background tabs, the launcher, close and undo, restart and moving a tab to a new session. Run `desktop/check-sessions` to check renaming, reordering tabs, moving branches between sessions, hiding tabs, and restoring them after a restart in a private profile. Run `desktop/check-workspace` for the third pane, map, keyboard focus, and Undo. Run `desktop/check-window-map` for input in the uncovered window.
+With `jq` installed, run `desktop/check-session-tabs` to check navigation, background tabs, the launcher, folding, ungrouping and restart. It also checks that Undo restores moved and detached branches and that Ctrl+Shift+T reopens the last closed tab. Run `desktop/check-sessions` to check renaming, reordering tabs, grouping independent trees, hiding tabs, and restoring them after a restart in a private profile. Run `desktop/check-workspace` for the third pane, map, keyboard focus, and Undo. Run `desktop/check-window-map` for input in the uncovered window.
 
 Run `desktop/check-pane-restore` to verify page order, focus, widths and request counts across restarts. It also checks that quitting while a third page is still reopening preserves that pane and its focus.
 
@@ -290,7 +301,7 @@ Run `desktop/check-passwords` to check CSV confirmation, file permissions and pa
 
 Both desktops use the shared Rust palette, tab summaries and session page order. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load, including an explicit reload, it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
 
-Before Chromium starts, Canopy reads site icons from the selected profile’s Chromium and WebKit databases. It groups icons by the page’s origin. Opening New session does not contact the bookmarked sites.
+Before Chromium starts, Canopy reads site icons from the selected profile’s Chromium and WebKit databases. It groups icons by the page’s origin. Opening New page does not contact the bookmarked sites.
 
 For a missing site icon, the window sends `favicon <document>`. CEF checks the visible document and downloads its icon without cookies. The icon can come from another host. An HTTPS page requires an HTTPS icon. The window checks that the document is still live before it displays the image.
 

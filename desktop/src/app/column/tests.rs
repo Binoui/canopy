@@ -245,20 +245,47 @@ fn legacy_hidden_branches_turn_into_individually_restorable_tabs() -> Result<()>
 
 #[test]
 fn invalid_sidebar_files_are_preserved_before_recovery() -> Result<()> {
-    for bytes in ["{", r#"{"future":true}"#] {
-        let profile = tempfile::tempdir()?;
-        let dir = profile.path();
-        fs::write(dir.join(FILE), bytes)?;
-        let mut org = Organization::load(dir);
-        let (tree, _, _) = start()?;
-        org.reconcile(&tree.forest()?);
-        org.save(dir)?;
-        org.save(dir)?;
-        let files = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(files.len(), 2);
-        let backup = files.iter().find(|f| f.file_name() != FILE).unwrap();
-        assert_eq!(fs::read_to_string(backup.path())?, bytes);
+    for file in [FILE, SESSIONS] {
+        for bytes in ["{", r#"{"future":true}"#] {
+            let profile = tempfile::tempdir()?;
+            let dir = profile.path();
+            fs::write(dir.join(file), bytes)?;
+            let mut org = Organization::load(dir);
+            let (tree, _, _) = start()?;
+            org.reconcile(&tree.forest()?);
+            org.save(dir)?;
+            org.save(dir)?;
+            let backups = fs::read_dir(dir)?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|f| f.file_name().to_string_lossy().contains("-recovery-"))
+                .collect::<Vec<_>>();
+            assert_eq!(backups.len(), 1);
+            assert_eq!(fs::read_to_string(backups[0].path())?, bytes);
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn older_sidebar_readers_can_edit_tabs_without_erasing_sessions() -> Result<()> {
+    let (tree, id, _) = start()?;
+    let profile = tempfile::tempdir()?;
+    let dir = profile.path();
+    let mut org = Organization::default();
+    org.reconcile(&tree.forest()?);
+    org.layout.create(&[id], "Trip".into());
+    org.rename(id.root(), "Trains");
+    org.save(dir)?;
+    let legacy = fs::read(dir.join(FILE))?;
+    let mut old: Organization = serde_json::from_slice(&legacy)?;
+    assert!(old.layout.is_empty());
+    assert_eq!(old.label(id.root()), Some("Trains"));
+    old.rename(id.root(), "Timetable");
+    fs::write(dir.join(FILE), serde_json::to_vec(&old)?)?;
+    let restored = Organization::load(dir);
+    assert_eq!(restored.label(id.root()), Some("Timetable"));
+    assert_eq!(restored.layout.group(id).unwrap().title, "Trip");
     Ok(())
 }
 
@@ -284,14 +311,10 @@ fn moving_a_branch_keeps_queued_and_hidden_tabs_without_opening_them() -> Result
     sidebar.rename(head, "Reading");
     sidebar.hide(*hidden, Hide::Page);
 
-    let action = Change::MoveBranch {
-        head,
-        to: destination,
-    };
-    assert_eq!(
-        tree.change_with_panes(&before, action, &mut Panes::default(), &mut sidebar)?,
-        Landing::Unchanged
-    );
+    let mut panes = Panes::default();
+    let moved = tree
+        .move_branch(&before, &mut sidebar, &panes, head, Some(destination))?
+        .unwrap();
     let after = tree.forest()?;
     assert!(sidebar.reconcile(&after));
     assert_eq!(after.current(), Some(head));
@@ -312,6 +335,12 @@ fn moving_a_branch_keeps_queued_and_hidden_tabs_without_opening_them() -> Result
             .request(&mut tree.browser, &tree.audible, &sidebar, Act::Back, &[])?
             .is_none()
     );
+    assert!(tree.undo_branch(moved, &mut panes)?);
+    let restored = tree.forest()?;
+    assert_eq!(restored, before);
+    sidebar.reconcile(&restored);
+    assert_eq!(sidebar.hidden(&restored, source), [(*hidden, Hide::Page)]);
+    assert_eq!(sidebar.label(head), Some("Reading"));
     Ok(())
 }
 
@@ -329,16 +358,137 @@ fn dropping_a_root_or_dropping_on_the_same_session_keeps_both_trees_intact() -> 
     sidebar.reconcile(&before);
     sidebar.arrive(source, None, source.root());
     for (head, to) in [(source.root(), destination), (leaf, source)] {
-        tree.change_with_panes(
-            &before,
-            Change::MoveBranch { head, to },
-            &mut Panes::default(),
-            &mut sidebar,
-        )?;
+        assert!(
+            tree.move_branch(&before, &mut sidebar, &Panes::default(), head, Some(to))?
+                .is_none()
+        );
         let after = tree.forest()?;
         assert_eq!(after.tabs().len(), 2);
         assert_eq!(after.visit(leaf).unwrap().parent, Some(child));
         assert!(!sidebar.reconcile(&after));
     }
+    Ok(())
+}
+
+#[test]
+fn moving_a_navigated_branch_keeps_its_history_and_other_tabs_in_place() -> Result<()> {
+    let (mut tree, from, url) = start()?;
+    let mut sidebar = Organization::default();
+    sidebar.reconcile(&tree.forest()?);
+    tree.browser.add_roots(&[url.join("other")?])?;
+    let to = tree.forest()?.tabs()[1].id;
+    let branch = url.join("branch")?;
+    tree.act(Act::Go(branch.clone(), NavigationTarget::Branch(from)))?;
+    tree.commit(true, branch)?;
+    let start = tree.current().unwrap().visit;
+    sidebar.arrive(from, None, start);
+    tree.commit(false, url.join("next")?)?;
+    let next = tree.current().unwrap().visit;
+    sidebar.arrive(from, Some(start), next);
+    let before = tree.forest()?;
+    sidebar.reconcile(&before);
+    let mut panes = Panes::default();
+    tree.move_branch(&before, &mut sidebar, &panes, next, Some(to))?
+        .unwrap();
+    let after = tree.forest()?;
+    sidebar.reconcile(&after);
+    assert_eq!(after.current(), Some(next));
+    assert_eq!(after.visit(next).unwrap().navigation_parent(), Some(start));
+    assert_eq!(after.tree_of(start), Some(to));
+    assert_eq!(sidebar.tabs(from), [from.root()]);
+    assert_eq!(sidebar.tabs(to), [to.root(), next]);
+    assert!(sidebar.starts_tab(start));
+    let moved = tree
+        .move_branch(&after, &mut sidebar, &panes, next, None)?
+        .unwrap();
+    let detached = tree.forest()?;
+    sidebar.reconcile(&detached);
+    let own = detached.tree_of(next).unwrap();
+    assert_eq!(own.root(), start);
+    assert_eq!(detached.current(), Some(next));
+    assert_eq!(
+        detached.visit(next).unwrap().navigation_parent(),
+        Some(start)
+    );
+    assert_eq!(sidebar.tabs(to), [to.root()]);
+    assert_eq!(sidebar.tabs(own), [next]);
+    assert!(tree.undo_branch(moved, &mut panes)?);
+    assert_eq!(tree.forest()?, after);
+    Ok(())
+}
+
+#[test]
+fn reopening_a_closed_child_follows_its_branch_even_after_undo() -> Result<()> {
+    for undo in [false, true] {
+        let (mut tree, from, url) = start()?;
+        tree.browser.add_roots(&[url.join("other")?])?;
+        let to = tree.forest()?.tabs()[1].id;
+        let branch = url.join("branch")?;
+        tree.act(Act::Go(branch.clone(), NavigationTarget::Branch(from)))?;
+        tree.commit(true, branch)?;
+        let head = tree.current().unwrap().visit;
+        tree.queue(url.join("queued")?)?;
+        let before = tree.forest()?;
+        let child = before.children(head)[0];
+        let mut sidebar = Organization::default();
+        let mut panes = Panes::default();
+        sidebar.reconcile(&before);
+        tree.change_with_panes(&before, Change::ClosePage(child), &mut panes, &mut sidebar)?;
+        let closed = tree.forest()?;
+        assert!(!closed.is_waiting(child));
+        let moved = tree
+            .move_branch(&closed, &mut sidebar, &panes, head, Some(to))?
+            .unwrap();
+        if undo {
+            assert!(tree.undo_branch(moved, &mut panes)?);
+        }
+        let forest = tree.forest()?;
+        sidebar.reconcile(&forest);
+        tree.change_with_panes(&forest, Change::Undo, &mut panes, &mut sidebar)?;
+        let restored = tree.forest()?;
+        assert!(restored.is_waiting(child));
+        assert_eq!(
+            sidebar.tabs(if undo { from } else { to }).last(),
+            Some(&child)
+        );
+        assert_eq!(restored.visit(child).unwrap().parent, Some(head));
+    }
+    Ok(())
+}
+
+#[test]
+fn undoing_a_move_keeps_a_newer_close_in_another_tree() -> Result<()> {
+    let (mut tree, from, url) = start()?;
+    tree.browser
+        .add_roots(&[url.join("other")?, url.join("third")?])?;
+    let branch = url.join("branch")?;
+    tree.act(Act::Go(branch.clone(), NavigationTarget::Branch(from)))?;
+    tree.commit(true, branch)?;
+    let head = tree.current().unwrap().visit;
+    tree.queue(url.join("queued")?)?;
+    let before = tree.forest()?;
+    let to = before.tabs()[1].id;
+    let third = before.tabs()[2].id;
+    let mut sidebar = Organization::default();
+    let mut panes = Panes::default();
+    sidebar.reconcile(&before);
+    let queued = before.children(head)[0];
+    tree.change_with_panes(&before, Change::ClosePage(queued), &mut panes, &mut sidebar)?;
+    let moved = tree
+        .move_branch(&tree.forest()?, &mut sidebar, &panes, head, Some(to))?
+        .unwrap();
+    tree.change_with_panes(
+        &tree.forest()?,
+        Change::Close(third),
+        &mut panes,
+        &mut sidebar,
+    )?;
+    assert!(tree.undo_branch(moved, &mut panes)?);
+    let after = tree.forest()?;
+    assert!(!after.tree(third).unwrap().place.is_tab());
+    tree.change_with_panes(&after, Change::Undo, &mut panes, &mut sidebar)?;
+    let reopened = tree.forest()?;
+    assert!(reopened.tree(third).unwrap().place.is_tab());
+    assert!(!reopened.is_waiting(queued));
     Ok(())
 }

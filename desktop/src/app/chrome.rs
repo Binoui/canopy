@@ -16,7 +16,7 @@ pub(crate) mod reading;
 mod sessions;
 pub(crate) mod settings;
 mod start;
-pub(super) use sessions::SidebarItem;
+pub(super) use sessions::{RailRow, SidebarItem};
 mod theme;
 pub(crate) mod vault;
 pub(crate) use fields::edit;
@@ -192,6 +192,9 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         "column" => {
             r#"<rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/><path d="M10 4v16" stroke-width="1.8"/>"#
         }
+        "folder" => {
+            r#"<path d="M3 19V5a1 1 0 0 1 1-1h5l2 3h8a1 1 0 0 1 1 1v2M3 19l3-9h16l-3 9z" stroke-width="1.8"/>"#
+        }
         "session" => {
             r#"<path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5" stroke-width="1.7"/>"#
         }
@@ -349,7 +352,7 @@ impl Shell {
             .border_b_1()
             .border_color(rgb(c.border));
         let (bar, width) = self.toolbar_start(bar, self.requested.0 as f32, cx);
-        let narrow = width < 720.;
+        let narrow = width < 752.;
         let title = match &self.mode {
             Mode::Find(p) if p.quick() => Some(("Quick Open", "search")),
             Mode::Find(p) => Some((
@@ -357,8 +360,10 @@ impl Shell {
                 match p.scope {
                     Scope::History => "history",
                     Scope::Trees => "session",
-                    Scope::Search(PaletteScope::NewTree) => "session",
-                    Scope::Branch(_) => "file",
+                    Scope::Search(PaletteScope::NewTree)
+                    | Scope::Branch(_)
+                    | Scope::InSession(_)
+                    | Scope::NewSession => "file",
                     _ => "search",
                 },
             )),
@@ -377,43 +382,37 @@ impl Shell {
         };
         if let Some((title, symbol)) = title {
             let mut heading = row().h(px(33.)).px(px(7.)).gap(px(5.));
+            heading = heading
+                .child(icon(symbol, 16., c.green))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
             if let Mode::Find(p) = &self.mode
                 && p.launching()
-                && let Some(active) = self.active()
             {
-                let tab = match p.scope {
-                    Scope::Branch(tree) => tree,
-                    _ => active.id,
+                let destination = match p.scope {
+                    Scope::Branch(id) => self
+                        .forest
+                        .tree(id)
+                        .map(|tree| format!("New branch in {}", tree.title)),
+                    Scope::InSession(id) => self
+                        .organization
+                        .layout
+                        .group(id)
+                        .map(|g| format!("New tree in {}", g.title)),
+                    Scope::NewSession => Some("New session".into()),
+                    _ => Some("New tree".into()),
                 };
-                for (scope, shortcut) in [
-                    (Scope::Branch(tab), "Ctrl T"),
-                    (Scope::Search(PaletteScope::NewTree), "Ctrl N"),
-                ] {
-                    let selected = p.scope == scope;
-                    heading = heading.child(
-                        button(scope.title(), cx, move |s, cx| {
-                            if !selected {
-                                s.open(scope, false, cx);
-                            }
-                        })
-                        .h(px(30.))
-                        .px_2()
-                        .text_color(rgb(if selected { c.ink } else { c.muted }))
-                        .when(selected, |b| {
-                            b.bg(rgb(c.active)).font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .child(scope.title())
-                        .when(!narrow, |b| b.child(c.shortcut(shortcut))),
+                if let Some(text) = destination {
+                    heading = heading.child(c.muted().child("·")).child(
+                        c.muted()
+                            .max_w(px(if narrow { 145. } else { 350. }))
+                            .truncate()
+                            .child(text),
                     );
                 }
-            } else {
-                heading = heading
-                    .child(icon(symbol, 16., c.green))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
             }
             return bar
                 .child(
-                    heading.when(self.current().is_some() || title != "New session", |d| {
+                    heading.when(self.current().is_some() || title != "New page", |d| {
                         d.child(
                             button("dismiss", cx, Self::dismiss)
                                 .size(px(20.))

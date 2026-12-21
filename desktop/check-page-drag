@@ -13,7 +13,7 @@ origin=$(current)
 queued=$(sql 'select id from visits where opened_at is null')
 [[ -n $queued ]]
 
-xdotool mousemove 110 165 mousedown 1 sleep .15 mousemove 960 340 sleep .2 mouseup 1
+xdotool mousemove 110 140 mousedown 1 sleep .15 mousemove 960 340 sleep .2 mouseup 1
 expect 'Zoom 100'
 [[ $(sql 'select id from visits where opened_at is null') == "$queued" ]]
 echo 'PASS sidebar drops respect the saved opt-out'
@@ -23,7 +23,7 @@ echo 'PASS sidebar drops respect the saved opt-out'
 "$V" key Escape
 [[ $(cat "$profile/experimental-page-windows") == on ]]
 
-xdotool mousemove 110 165 mousedown 1 sleep .15 mousemove 140 165 sleep .15 mousemove 470 390 sleep .25
+xdotool mousemove 110 140 mousedown 1 sleep .15 mousemove 140 140 sleep .15 mousemove 470 390 sleep .25
 "$V" shot drag-left window
 xdotool mousemove 1060 338 sleep .25
 "$V" shot drag-right window
@@ -37,7 +37,7 @@ echo 'PASS the preview follows the pointer and clears on Escape'
 [[ $(current) == "$origin" && $(sql 'select id from visits where opened_at is null') == "$queued" ]]
 echo 'PASS Escape leaves the page waiting'
 
-"$V" drag 110 165 1060 338
+"$V" drag 110 140 1060 338
 expect Target
 [[ $(current) == "$queued" ]]
 "$V" shot beside window
@@ -62,13 +62,16 @@ echo 'PASS the grip swaps both pages without new visits'
 timeout 5 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' >/dev/null
 echo 'PASS the page placement menu offers a separate window'
 "$V" key ctrl+alt+p
-"$V" click 110 160
+"$V" click 110 140
 expect Target
 "$V" key ctrl+alt+shift+s
-"$V" drag 283 20 110 226
+"$V" drag 283 20 110 778
+"$V" type Work
+"$V" key Return
 expect Target
 [[ $(current) == "$queued" ]]
-[[ $(sql "select count(*) from tree_state where place='tab'") == 2 ]]
-[[ $(sql "select count(*) from visits where parent_id is null") == 2 ]]
-echo 'PASS the page handle moves the same visit to New session'
+[[ $(sql "select count(*) from tree_state where place='tab'") == 1 ]]
+[[ $(sql "select count(*) from visits where parent_id is null") == 1 ]]
+[[ $(sql "select json_extract(readfile('$profile/sessions.json'),'\$[0].Group.title')") == Work ]]
+echo 'PASS the page handle groups the whole tree and keeps the selected visit'
 close_window

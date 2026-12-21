@@ -27,6 +27,7 @@ expect_current() {
 position
 "$V" shot sessions window
 sidebar="$RUN/data/sidebar.json"
+sessions="$RUN/data/sessions.json"
 page_id() { sql "SELECT id FROM visits WHERE title='Tokio tutorial · $1'"; }
 async=$(page_id 'Async in depth')
 shared=$(page_id 'Shared state')
@@ -47,23 +48,24 @@ import sys
 from PIL import Image
 
 shots = Path(sys.argv[1])
-selected = Image.open(shots / "sessions.png").getpixel((170, 264))
+selected = Image.open(shots / "sessions.png").getpixel((170, 236))
 tab = Image.open(shots / "new-tab.png")
 session = Image.open(shots / "new-session.png")
-assert tab.getpixel((170, 264)) == selected, "Ctrl+T hid the current page"
-assert tab.getpixel((170, 328)) == selected, "New tab not selected below the pages"
-assert session.getpixel((170, 264)) == selected, "Ctrl+N hid the current page"
+assert tab.getpixel((170, 300)) == selected, "Ctrl+T did not select New page under the active tree"
+assert tab.getpixel((170, 64)) != selected, "Ctrl+T opened a separate tree"
+assert session.getpixel((170, 64)) == selected, "Ctrl+N did not select New tree"
+assert session.getpixel((170, 236)) == selected, "Ctrl+N hid the current page"
 PYTHON
 expect_current "$async"
-"$V" click 140 232
+"$V" click 140 204
 expect_current "$shared"
 "$V" key ctrl+t
-"$V" click 140 264
+"$V" click 140 236
 expect_current "$async"
 "$V" key ctrl+n Escape
 expect_current "$async"
 expect_tabs "$root" "$shared" "$async" "$last"
-echo 'PASS Ctrl+T and Ctrl+N keep the current session pages visible and clickable'
+echo 'PASS Ctrl+T and Ctrl+N keep the current tabs visible and clickable'
 position
 before=$(trail)
 place="SELECT place FROM tree_state JOIN visits ON root_id=id WHERE title='Rust book'"
@@ -71,20 +73,20 @@ seat="SELECT coalesce(seat,'closed') FROM visits WHERE title='Tokio tutorial · 
 for button in middle left; do
     x=140
     if [[ $button == left ]]; then x=240; fi
-    "$V" click "$x" 470 "$button"
+    "$V" click "$x" 396 "$button"
     [[ $(sql "$place") == history ]] || { echo "FAIL session $button-click"; exit 1; }
     expect_current "$async"
     "$V" key ctrl+shift+t
     [[ $(sql "$place") == tab ]]
     echo "PASS session $button-click"
-    "$V" click "$x" 232 "$button"
+    "$V" click "$x" 204 "$button"
     [[ $(sql "$seat") == closed ]] || { echo "FAIL page $button-click"; exit 1; }
     expect_current "$async"
     expect_tabs "$root" "$async" "$last"
     "$V" key ctrl+shift+t
     [[ $(sql "$seat") == pinned ]]
     expect_tabs "$root" "$shared" "$async" "$last"
-    "$V" click 140 264
+    "$V" click 140 236
     expect_current "$async"
     [[ $(trail) == "$before" ]]
     echo "PASS page $button-click"
@@ -99,8 +101,8 @@ done
 "$V" shot renamed window
 [[ $(trail) == "$before" ]]
 expect_current "$async"
-echo 'PASS session rename and local page alias preserve titles and parents'
-"$V" drag 82 232 1070 345
+echo 'PASS tree rename and local page alias preserve titles and parents'
+"$V" drag 82 204 1070 345
 expect_current "$shared"
 "$V" shot pair window
 "$V" key ctrl+4
@@ -111,7 +113,7 @@ expect_current "$shared"
 expect_current "$async"
 "$V" key ctrl+alt+Right
 expect_current "$shared"
-echo 'PASS session switch restores both panes and focus'
+echo 'PASS switching trees restores both panes and focus'
 
 jq -e --arg id "$async" '.labels[$id] == "Async internals"' "$sidebar"
 check_title() {
@@ -130,7 +132,7 @@ check_title 939 "$shared"
 echo 'PASS Quick Open selects each pane URL and closes on backdrop click or Escape'
 
 before=$(trail)
-xdotool mousemove 144 200 click --repeat 2 --delay 85 1
+xdotool mousemove 144 172 click --repeat 2 --delay 85 1
 sleep .35
 "$V" type 'Tokio start'
 "$V" key Return
@@ -142,7 +144,7 @@ jq -e --arg id "$root" '.labels[$id] == "Tokio start"' "$sidebar"
 jq -e --arg id "$shared" '.labels[$id] == null' "$sidebar"
 echo 'PASS double-click renames a background tab without opening it and Escape cancels'
 
-"$V" click 214 232
+"$V" click 214 204
 "$V" key Down Return
 jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"
 "$V" shot hidden window
@@ -151,14 +153,14 @@ jq -e '.hidden == {}' "$sidebar"
 expect_current "$shared"
 echo 'PASS hiding a tab and undoing it keep the reading panes in place'
 
-xdotool mousemove 135 296 mousedown 1 sleep .15 mousemove 132 260 sleep .15 mousemove 130 190 sleep .2
+xdotool mousemove 135 268 mousedown 1 sleep .15 mousemove 132 230 sleep .15 mousemove 130 164 sleep .2
 "$V" shot insertion window
 xdotool key Escape mouseup 1 sleep .25
 expect_tabs "$root" "$shared" "$async" "$last"
-"$V" drag 135 296 130 190
+"$V" drag 135 268 130 164
 expect_tabs "$last" "$root" "$shared" "$async"
 "$V" shot reordered window
-"$V" drag 135 264 67 777
+"$V" drag 135 236 67 734
 jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"
 [[ $(trail) == "$before" ]]
 echo 'PASS cancelling, reordering and dropping a tab onto Hidden preserve history'
@@ -171,13 +173,13 @@ xdotool search --onlyvisible --name Canopy windowfocus --sync
 expect_current "$shared"
 expect_tabs "$last" "$root" "$shared" "$async"
 jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"
-"$V" click 134 200
+"$V" click 134 172
 expect_current "$last"
-"$V" click 61 778
+"$V" click 61 734
 "$V" shot restore-menu window
 "$V" key Return
 jq -e '.hidden == {}' "$sidebar"
-"$V" click 218 60
+"$V" click 198 21
 "$V" type 'Tokio start'
 "$V" shot found window
 "$V" key Return
@@ -190,37 +192,45 @@ echo 'PASS restart keeps hidden rows and finds the page by its new name'
 "$V" key ctrl+6
 [[ $(cursor) == 'Design systems · detail' ]]
 "$V" shot short-session window
-"$V" click 214 384
-"$V" key Return
+"$V" key F6 F2
 "$V" type 'Design notes'
 "$V" key Return
 [[ $(sql "SELECT count(*) FROM tree_state WHERE name='Design notes' AND root_id=(SELECT id FROM visits WHERE title='Design systems')") == 1 ]]
-echo 'PASS a short session keeps its header visible after leaving a long tab list'
+echo 'PASS F6 targets the selected tree in a short window'
 "$V" quit
 "$V" start
 "$V" doctor
 position
 "$V" key ctrl+3
-"$V" click 134 296
+"$V" click 134 268
 expect_current "$async"
 expect_tabs "$last" "$root" "$shared" "$async"
 target=$(sql "SELECT id FROM visits WHERE title='canopy · Pull requests'")
-existing=$(sql "SELECT id FROM visits WHERE parent_id='$target'")
-parent=$(sql "SELECT parent_id FROM visits WHERE id='$shared'")
 before=$(trail)
-xdotool mousemove 130 264 mousedown 1 sleep .2 mousemove 130 240 sleep .2 mousemove 130 130 sleep .3
-"$V" shot branch-hover window
+xdotool mousemove 130 172 mousedown 1 sleep .2 mousemove 130 150 sleep .2 mousemove 130 140 sleep .3
+"$V" shot group-hover window
 xdotool key Escape sleep .2 mouseup 1 sleep .3
 [[ $(trail) == "$before" ]]
-"$V" drag 130 264 130 130
-"$V" shot moved-branch window
+jq -e 'all(.[];has("Tree"))' "$sessions"
+"$V" drag 130 172 130 140
+jq -e --arg a "$target" --arg b "$root" '.[1].Group.trees == [$a,$b]' "$sessions"
+"$V" click 98 142 right
+"$V" key Down Down Return
+"$V" type Research
+"$V" key Return
+"$V" shot grouped window
 expect_current "$async"
-[[ $(trail) == "${before/$shared|$parent/$shared|$target}" ]]
-expect_tabs "$root"
-root=$target expect_tabs "$existing" "$last" "$shared" "$async"
+[[ $(trail) == "$before" ]]
+expect_tabs "$last" "$root" "$shared" "$async"
+check_group() {
+    jq -e --arg a "$target" --arg b "$root" '.[1].Group | .title == "Research" and .trees == [$a,$b]' "$sessions"
+}
+check_group
 "$V" quit
 "$V" start
 "$V" doctor
 expect_current "$async"
-root=$target expect_tabs "$existing" "$last" "$shared" "$async"
-echo 'PASS dragging a branch onto a collapsed session preserves the current page and tab order across restart'
+check_group
+expect_tabs "$last" "$root" "$shared" "$async"
+[[ $(trail) == "$before" ]]
+echo 'PASS grouping a tree with linked tabs preserves the current page, tree order and parents across restart'

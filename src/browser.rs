@@ -24,7 +24,7 @@ pub use bookmarks::{
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 #[cfg(any(feature = "desktop", test))]
 pub(crate) use moves::OwnTreeMove;
-pub use moves::{MoveOutcome, MoveSet, MoveTo, TabPlacement};
+pub use moves::{BranchReceipt, MoveOutcome, MoveSet, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
 pub use settle::{tidy_page_count, BranchBatch, DormantBatch, PutAway, TidyScope};
 pub use standing::{

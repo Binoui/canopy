@@ -299,7 +299,7 @@ impl Shell {
         let value = p.address.text();
         let hint = match p.scope {
             Scope::History => "Search history",
-            Scope::Trees => "Search sessions and renamed pages",
+            Scope::Trees => "Find tabs by title, address or session",
             Scope::Pane(_) if width < 310 => "Search or URL",
             _ => "Search everything or enter a URL",
         };
@@ -384,7 +384,7 @@ impl Shell {
                         .child(if p.quick() && p.start() {
                             "Type a title or address to search."
                         } else if p.scope == Scope::History && self.forest.history().is_empty() {
-                            "Sessions you close will appear here."
+                            "Closed trees appear here."
                         } else {
                             "No matching results"
                         }),
@@ -393,8 +393,8 @@ impl Shell {
             .children(p.items.iter().enumerate().map(|(i, (g, item))| {
                 let group = match g {
                     Group::Trees if p.scope.directory() => p.scope.title(),
-                    Group::Trees => "Sessions",
-                    Group::Pending => "Waiting in this session",
+                    Group::Trees => "Trees",
+                    Group::Pending => "Waiting in this tree",
                     Group::Elsewhere if !p.scope.directory() => Group::Web.title(),
                     _ => g.title(),
                 };
@@ -551,6 +551,8 @@ impl Shell {
                     t.title.clone(),
                     if t.place.open_elsewhere().is_some() {
                         "Continue here".to_owned()
+                    } else if let Some(group) = self.organization.layout.group(t.id) {
+                        format!("{} · {}", group.title, t.root_host)
                     } else {
                         format!("{} · {}", t.root_host, count(t.page_count))
                     },

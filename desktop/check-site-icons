@@ -34,7 +34,7 @@ from PIL import Image
 failed = False
 for view in ("unbookmarked", "launcher", "restarted"):
     image = Image.open(Path(sys.argv[1]) / f"{view}.png").convert("RGB")
-    areas = {"session": (14, 78, 38, 102)}
+    areas = {"tab": (28, 96, 50, 120)}
     if view != "unbookmarked":
         areas["shortcut"] = (306, 166, 394, 225)
     for name, area in areas.items():

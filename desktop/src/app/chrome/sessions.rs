@@ -1,16 +1,46 @@
 use super::*;
-use crate::app::column::Hide;
+use crate::app::{
+    column::Hide,
+    groups::{Entry, Group},
+};
 use gpui::ClickEvent;
 
 const ROW_HEIGHT: f32 = 32.;
-const SESSION_HEIGHT: f32 = 36.;
 const ACTION_WIDTH: f32 = 23.;
 const ACTION_GAP: f32 = 3.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum SidebarItem {
-    Session(TreeId),
+    Tree(TreeId),
     Page(VisitId),
+}
+
+pub(in crate::app) enum RailRow {
+    Group(Group),
+    Page(PageRow),
+    Hidden(TreeId),
+    AddBranch(TreeId),
+    Draft(TreeId),
+}
+
+impl RailRow {
+    pub(in crate::app) fn tree(&self) -> TreeId {
+        match self {
+            Self::Group(group) => group.trees[0],
+            Self::Page(page) => page.tree,
+            Self::Hidden(tree) | Self::AddBranch(tree) | Self::Draft(tree) => *tree,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::app) struct PageRow {
+    pub(in crate::app) tree: TreeId,
+    pub(in crate::app) id: VisitId,
+    index: usize,
+    count: usize,
+    folded: bool,
+    grouped: bool,
 }
 
 impl Shell {
@@ -31,68 +61,154 @@ impl Shell {
         name
     }
 
-    pub(in crate::app) fn session_expanded(&self, id: TreeId) -> bool {
-        self.mode.shows_pages() && self.expanded_sessions.contains(&id)
+    pub(super) fn tab_title(&self, tree: &TreeSummary, id: VisitId) -> String {
+        if let Some(name) = self.organization.label(id) {
+            return name.to_owned();
+        }
+        if tree.custom_name {
+            return tree.title.clone();
+        }
+        let visit = self.forest.visit(id).unwrap();
+        canopy::naming::page_name(&visit.title, &visit.url)
     }
 
-    pub(in crate::app) fn session_positions(
-        &self,
-    ) -> impl Iterator<Item = (TreeId, usize, Pixels)> {
-        let mut rows = 0;
-        self.forest
-            .tabs()
-            .iter()
-            .enumerate()
-            .map(move |(i, session)| {
-                let top = SESSION_HEIGHT * i as f32 + ROW_HEIGHT * rows as f32;
-                let position = (session.id, i + rows, px(top));
-                if self.session_expanded(session.id) {
-                    rows += self.organization.visible_tabs(session.id).count() + 1;
-                }
-                position
+    pub(in crate::app) fn ordered_trees(&self) -> Vec<TreeId> {
+        self.organization
+            .layout
+            .rows(&self.forest)
+            .into_iter()
+            .flat_map(|entry| match entry {
+                Entry::Tree(tree) => vec![tree],
+                Entry::Group(group) => group.trees,
             })
+            .collect()
     }
 
-    fn session_position(&self, id: TreeId) -> Option<(usize, Pixels)> {
-        self.session_positions()
-            .find_map(|(tree, index, top)| (tree == id).then_some((index, top)))
+    fn group_destination(&self, group: &Group) -> TreeId {
+        let active = self.active().map(|t| t.id);
+        group
+            .trees
+            .iter()
+            .filter_map(|&id| self.forest.tree(id))
+            .max_by_key(|t| (Some(t.id) == active, t.last_event_at))
+            .unwrap()
+            .id
+    }
+
+    pub(in crate::app) fn rail_rows(&self) -> Vec<RailRow> {
+        let mut rows = vec![];
+        let launch = self.mode.launch_scope();
+        for entry in self.organization.layout.rows(&self.forest) {
+            let mut destination = None;
+            let trees = match entry {
+                Entry::Tree(id) => vec![id],
+                Entry::Group(mut group) => {
+                    if matches!(launch, Some(Scope::Branch(id) | Scope::InSession(id)) if group.trees.contains(&id))
+                    {
+                        group.folded = false;
+                    }
+                    let folded = group.folded;
+                    let trees = group.trees.clone();
+                    destination = Some(self.group_destination(&group));
+                    rows.push(RailRow::Group(group));
+                    if folded {
+                        continue;
+                    }
+                    trees
+                }
+            };
+            for tree in trees {
+                let count = self.organization.visible_tabs(tree).count();
+                if count == 0 {
+                    rows.push(RailRow::Hidden(tree));
+                    continue;
+                }
+                let folded = count > 1 && self.organization.folded(tree);
+                let limit = if folded { 1 } else { count };
+                for (index, id) in self.organization.visible_tabs(tree).take(limit).enumerate() {
+                    let id = if folded {
+                        self.folded_page(tree).unwrap_or(id)
+                    } else {
+                        id
+                    };
+                    rows.push(RailRow::Page(PageRow {
+                        tree,
+                        id,
+                        index,
+                        count,
+                        folded,
+                        grouped: destination.is_some(),
+                    }));
+                }
+                if launch == Some(Scope::Branch(tree)) {
+                    rows.push(RailRow::Draft(tree));
+                }
+            }
+            if let Some(tree) = destination {
+                if let Some(Scope::InSession(id)) = launch
+                    && self
+                        .organization
+                        .layout
+                        .group(tree)
+                        .is_some_and(|g| g.trees.contains(&id))
+                {
+                    rows.push(RailRow::Draft(tree));
+                }
+                rows.push(RailRow::AddBranch(tree));
+            }
+        }
+        rows
+    }
+
+    fn folded_page(&self, tree: TreeId) -> Option<VisitId> {
+        let resume = self.main_visit(self.forest.tree(tree)?);
+        self.organization
+            .visible_tabs(tree)
+            .find(|&id| id == resume)
+            .or_else(|| self.organization.visible_tabs(tree).next())
     }
 
     pub(in crate::app) fn visible_page(&self, id: VisitId) -> Option<(TreeId, usize)> {
         let tree = self.forest.tree_of(id)?;
-        if !self.session_expanded(tree) {
+        let index = self.organization.visible_tabs(tree).position(|v| v == id)?;
+        if self
+            .organization
+            .layout
+            .group(tree)
+            .is_some_and(|g| g.folded)
+            || (self.organization.folded(tree) && self.folded_page(tree) != Some(id))
+        {
             return None;
         }
-        let index = self.organization.visible_tabs(tree).position(|v| v == id)?;
         Some((tree, index))
     }
 
     pub(in crate::app) fn scroll_to_page(&self, tree: TreeId, i: usize) {
-        let Some((header, session_top)) = self.session_position(tree) else {
-            return;
-        };
-        let scroll = &self.sidebar_scroll;
-        let through_page = px(SESSION_HEIGHT + ROW_HEIGHT * (i + 1) as f32);
-        if -scroll.offset().y > session_top && through_page <= scroll.bounds().size.height {
-            scroll.scroll_to_top_of_item(header);
-        } else {
-            scroll.scroll_to_item(header + 1 + i);
+        if let Some(position) = self.rail_rows().iter().position(|row| match row {
+            RailRow::Group(group) => group.folded && group.trees.contains(&tree),
+            RailRow::Page(page) => page.tree == tree && (page.index == i || page.folded),
+            RailRow::Hidden(id) => *id == tree,
+            RailRow::AddBranch(_) | RailRow::Draft(_) => false,
+        }) {
+            self.sidebar_scroll.scroll_to_item(position);
         }
     }
 
-    pub(in crate::app) fn scroll_to_session(&self, id: TreeId) {
-        if let Some((header, _)) = self.session_position(id) {
-            self.sidebar_scroll.scroll_to_item(header);
-        }
+    pub(in crate::app) fn scroll_to_tree(&self, tree: TreeId) {
+        self.scroll_to_page(tree, 0);
     }
 
     pub(in crate::app) fn rename_sidebar(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
         let name = match item {
-            SidebarItem::Session(id) => {
+            SidebarItem::Tree(id) => {
+                if self.organization.layout.group(id).is_some_and(|g| g.folded) {
+                    self.organization.layout.reveal(id);
+                    self.save_sidebar();
+                }
                 let Some(t) = self.forest.tree(id) else {
                     return;
                 };
-                self.scroll_to_session(id);
+                self.scroll_to_tree(id);
                 t.title.clone()
             }
             SidebarItem::Page(id) => {
@@ -109,7 +225,67 @@ impl Shell {
         cx.notify();
     }
 
+    pub(in crate::app) fn move_tree(
+        &mut self,
+        tree: TreeId,
+        destination: Option<TreeId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.organize(
+            Some(if destination.is_some() {
+                "Moved to session"
+            } else {
+                "Removed from session"
+            }),
+            cx,
+            |o| {
+                o.layout.move_to(tree, destination);
+                o.layout.reveal(tree);
+            },
+        );
+    }
+
+    pub(in crate::app) fn group_tree(&mut self, tree: TreeId, cx: &mut Context<Self>) {
+        self.organize(Some("Session created"), cx, |o| {
+            o.layout.create(&[tree], o.layout.new_title());
+        });
+        self.rename_group(tree, cx);
+    }
+
+    pub(super) fn rename_group(&mut self, member: TreeId, cx: &mut Context<Self>) {
+        let Some(group) = self.organization.layout.group(member) else {
+            return;
+        };
+        self.pending_page = None;
+        self.map = None;
+        self.mode = Mode::RenameSession(member, Address::selected(group.title.clone()));
+        if let Some(index) = self
+            .rail_rows()
+            .iter()
+            .position(|row| matches!(row, RailRow::Group(g) if g.trees.contains(&member)))
+        {
+            self.sidebar_scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
     pub(in crate::app) fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        if let Mode::RenameSession(id, input) = &self.mode {
+            let id = *id;
+            let name = input.text().trim().to_owned();
+            self.mode = Mode::Read;
+            if !name.is_empty()
+                && self
+                    .organization
+                    .layout
+                    .group(id)
+                    .is_some_and(|g| g.title != name)
+            {
+                self.organize(Some("Session renamed"), cx, |o| o.layout.rename(id, name));
+            }
+            cx.notify();
+            return;
+        }
         let Mode::Rename(item, input) = &self.mode else {
             return;
         };
@@ -117,7 +293,7 @@ impl Shell {
         let name = input.text().trim().to_owned();
         self.mode = Mode::Read;
         match item {
-            SidebarItem::Session(id) => {
+            SidebarItem::Tree(id) => {
                 if self.forest.tree(id).is_some_and(|t| t.title != name)
                     && let Err(e) = self
                         .tree
@@ -147,7 +323,7 @@ impl Shell {
         self.mode = Mode::Read;
         let value = if reset_to_auto { "" } else { name.as_str() };
         match item {
-            SidebarItem::Session(id) => {
+            SidebarItem::Tree(id) => {
                 if let Err(e) = self
                     .tree
                     .browser
@@ -176,7 +352,7 @@ impl Shell {
 
     fn rename_suggestions(&self, item: SidebarItem) -> Vec<(String, bool)> {
         match item {
-            SidebarItem::Session(id) => {
+            SidebarItem::Tree(id) => {
                 let (Some(tree), Some(ctx)) =
                     (self.forest.tree(id), self.forest.tree_naming_context(id))
                 else {
@@ -296,6 +472,46 @@ impl Shell {
         )
     }
 
+    pub(in crate::app) fn move_branch(
+        &mut self,
+        page: VisitId,
+        to: Option<TreeId>,
+        beside: Option<(VisitId, column::DropAt)>,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.organization.clone();
+        let result =
+            self.tree
+                .move_branch(&self.forest, &mut self.organization, &self.panes, page, to);
+        match result {
+            Ok(Some(moved)) => {
+                if let Err(error) = self.apply_refresh(cx) {
+                    self.failure(error.to_string(), cx);
+                    return;
+                }
+                if let (Some(tree), Some((row, at))) = (to, beside) {
+                    self.organization.position_branch(
+                        tree,
+                        previous.tabs(moved.receipt.source()),
+                        row,
+                        at,
+                    );
+                    self.save_sidebar();
+                    self.rebuild_column();
+                }
+                let message = if to.is_some() {
+                    "Branch moved"
+                } else {
+                    "Branch detached"
+                };
+                self.organization_notice(Some(message), previous, Some(moved), cx);
+            }
+            Ok(None) => return,
+            Err(error) => self.notice(error.to_string()),
+        }
+        cx.notify();
+    }
+
     pub(in crate::app) fn organize(
         &mut self,
         undo: Option<&'static str>,
@@ -318,7 +534,7 @@ impl Shell {
             self.notice(format!("Could not save sidebar changes. {e}"));
         } else {
             let old = std::mem::replace(&mut self.organization, next);
-            self.organization_notice(undo, old, cx);
+            self.organization_notice(undo, old, None, cx);
             self.rebuild_column();
             if let Mode::Row { id, .. } = self.mode
                 && !self.column.rows.contains(&id)
@@ -359,7 +575,7 @@ impl Shell {
             self.mode = Mode::Read;
         }
         let change = match item {
-            SidebarItem::Session(id) => Change::Close(id),
+            SidebarItem::Tree(id) => Change::Close(id),
             SidebarItem::Page(id) => Change::ClosePage(id),
         };
         self.change(change, cx);
@@ -373,7 +589,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (id, tip) = match item {
-            SidebarItem::Session(id) => (format!("close-session-{}", id.root()), "Close session"),
+            SidebarItem::Tree(id) => (format!("close-tree-{}", id.root()), "Close tree"),
             SidebarItem::Page(id) => (format!("close-page-{id}"), "Close page"),
         };
         let c = colors(cx);
@@ -396,7 +612,7 @@ impl Shell {
                     .group_hover("close-item", |s| s.text_color(rgb(c.danger))),
             );
         let keyboard = match self.mode {
-            Mode::Tab(id) => item == SidebarItem::Session(id),
+            Mode::Tab(id) => item == SidebarItem::Tree(id),
             Mode::Row { id, .. } => item == SidebarItem::Page(id),
             _ => false,
         };
@@ -413,11 +629,7 @@ impl Shell {
                 .relative()
                 .justify_end()
                 .flex_shrink_0()
-                .min_w(px(if menu {
-                    2. * ACTION_WIDTH + ACTION_GAP
-                } else {
-                    ACTION_WIDTH
-                }))
+                .min_w(px(2. * ACTION_WIDTH + ACTION_GAP))
                 .h(px(26.))
                 .child(
                     info.pr(px(5.))
@@ -445,7 +657,7 @@ impl Shell {
     fn more(&self, item: SidebarItem, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = colors(cx);
         let id = match item {
-            SidebarItem::Session(id) => format!("session-menu-{}", id.root()),
+            SidebarItem::Tree(id) => format!("tree-menu-{}", id.root()),
             SidebarItem::Page(id) => format!("page-menu-{id}"),
         };
         row()
@@ -461,7 +673,7 @@ impl Shell {
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 match item {
-                    SidebarItem::Session(id) => s.session_menu(id, e.position(), cx),
+                    SidebarItem::Tree(id) => s.tree_menu(id, e.position(), cx),
                     SidebarItem::Page(id) => s.sidebar_menu(id, e.position(), cx),
                 }
             }))
@@ -534,52 +746,8 @@ impl Shell {
             })
     }
 
-    fn launch_row(&self, scope: Scope, cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = colors(cx);
-        let tab = matches!(scope, Scope::Branch(_));
-        let id = match scope {
-            Scope::Branch(tree) => format!("new-tab-{}", tree.root()),
-            _ => "new".into(),
-        };
-        let selected = self.mode.launch_destination() == Some(scope);
-        let control = if selected {
-            row()
-                .id(id)
-                .rounded(px(8.))
-                .bg(rgb(c.active))
-                .text_color(rgb(c.ink))
-                .font_weight(FontWeight::SEMIBOLD)
-        } else {
-            button(id, cx, move |s, cx| s.open(scope, false, cx)).text_color(rgb(c.muted))
-        };
-        let control = control.gap(px(7.));
-        if tab {
-            control
-                .h(px(ROW_HEIGHT))
-                .when(!selected, |r| {
-                    r.rounded_none().border_b_1().border_color(rgb(c.border))
-                })
-                .pl(px(32.))
-                .text_size(px(12.))
-                .child(icon("plus", 14., if selected { c.green } else { c.muted }))
-        } else {
-            control
-                .w_full()
-                .h(px(SESSION_HEIGHT))
-                .pl(px(7.))
-                .text_size(px(13.))
-                .child(row().w(px(22.)).justify_center().child(icon(
-                    "plus",
-                    16.,
-                    if selected { c.green } else { c.ink },
-                )))
-        }
-        .child(scope.title())
-    }
-
     pub(in crate::app) fn rail(&self, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
-        let tabs = self.forest.tabs();
         let active = self.active().map(|t| t.id);
         let focus = self
             .map
@@ -587,28 +755,139 @@ impl Shell {
             .filter(|m| !m.detached)
             .and_then(|m| m.origin)
             .or_else(|| self.focused_page().map(|p| p.id));
-        let mut list = div()
+        let launch = self.mode.launch_scope();
+        let draft = |indent: f32, cx: &mut Context<Self>| {
+            row()
+                .id("draft-page")
+                .rounded(px(8.))
+                .h(px(ROW_HEIGHT))
+                .pl(px(indent))
+                .pr(px(6.))
+                .gap(px(7.))
+                .bg(rgb(c.active))
+                .text_color(rgb(c.ink))
+                .child(icon("file", 15., c.ink))
+                .child(div().flex_1().child("New page"))
+                .child(
+                    button("close-draft", cx, Self::dismiss)
+                        .size(px(22.))
+                        .justify_center()
+                        .child(icon("close", 14., c.muted)),
+                )
+        };
+        let list = div()
             .id("sessions")
             .flex_1()
             .min_h_0()
             .mx(px(8.))
             .overflow_y_scroll()
-            .track_scroll(&self.sidebar_scroll);
-        for session in tabs {
-            let selected = Some(session.id) == active;
-            let expanded = self.session_expanded(session.id);
-            list = list.child(self.session_row(session, selected, expanded, cx));
-            if expanded {
-                list = list.children(
-                    self.organization
-                        .visible_tabs(session.id)
-                        .map(|id| self.page_row(id, Some(id) == focus, cx)),
-                );
-                list = list.child(self.launch_row(Scope::Branch(session.id), cx));
-            }
-        }
-        let new_session = self.launch_row(Scope::Search(PaletteScope::NewTree), cx);
-        list = list.child(self.new_session_target(new_session, cx));
+            .track_scroll(&self.sidebar_scroll)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                    s.rail_menu(e.position, cx);
+                }),
+            )
+            .children(self.rail_rows().into_iter().map(|entry| match entry {
+                RailRow::Group(group) => self.group_row(group, active, cx),
+                RailRow::Draft(tree) => draft(
+                    if matches!(launch, Some(Scope::InSession(_))) {
+                        40.
+                    } else if self.organization.layout.group(tree).is_some() {
+                        60.
+                    } else {
+                        42.
+                    },
+                    cx,
+                ),
+                RailRow::AddBranch(tree) => {
+                    let tip = format!("New branch in {}", self.forest.tree(tree).unwrap().title);
+                    button(format!("branch-in-{}", tree.root()), cx, move |s, cx| {
+                        s.open(Scope::Branch(tree), false, cx);
+                    })
+                    .h(px(ROW_HEIGHT))
+                    .pl(px(24.))
+                    .mb(px(5.))
+                    .bg(rgb(c.tile))
+                    .rounded_t_none()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted))
+                    .child(icon("plus", 15., c.muted))
+                    .child("New branch")
+                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                }
+                RailRow::Hidden(tree) => {
+                    let t = self.forest.tree(tree).unwrap();
+                    let page = self.main_visit(t);
+                    button(format!("hidden-{}", tree.root()), cx, move |s, cx| {
+                        if active == Some(tree) {
+                            s.hidden_menu(cx)
+                        } else {
+                            s.navigate(Act::Select(page), cx)
+                        }
+                    })
+                    .h(px(ROW_HEIGHT))
+                    .pl(px(10.))
+                    .text_color(rgb(c.muted))
+                    .child(icon("hide", 15., c.muted))
+                    .child(label(t.title.clone()))
+                }
+                RailRow::Page(page) => self.page_row(
+                    page,
+                    !matches!(
+                        launch,
+                        Some(Scope::Branch(_) | Scope::InSession(_) | Scope::NewSession)
+                    ) && (Some(page.id) == focus || (page.folded && active == Some(page.tree))),
+                    cx,
+                ),
+            }))
+            .when(launch == Some(Scope::NewSession), |list| {
+                list.child(
+                    stack()
+                        .bg(rgb(c.tile))
+                        .rounded(px(8.))
+                        .child(
+                            row()
+                                .h(px(36.))
+                                .pl(px(8.))
+                                .gap(px(5.))
+                                .child(icon("folder", 17., c.green))
+                                .child(self.organization.layout.new_title()),
+                        )
+                        .child(draft(40., cx)),
+                )
+            });
+        let new_tree = button("new", cx, |s, cx| {
+            s.open(Scope::Search(PaletteScope::NewTree), false, cx)
+        })
+        .h(px(36.))
+        .px(px(11.))
+        .gap(px(8.))
+        .bg(rgb(c.tile))
+        .when(launch == Some(Scope::Search(PaletteScope::NewTree)), |r| {
+            r.bg(rgb(c.active))
+        })
+        .text_color(rgb(c.ink))
+        .child(icon("plus", 16., c.green))
+        .child(
+            div()
+                .flex_1()
+                .font_weight(FontWeight::MEDIUM)
+                .child("New tree"),
+        )
+        .child(c.shortcut("Ctrl N"));
+        let new_session = button("new-session", cx, |s, cx| {
+            s.open(Scope::NewSession, false, cx)
+        })
+        .h(px(32.))
+        .flex_1()
+        .px(px(6.))
+        .gap(px(6.))
+        .when(launch == Some(Scope::NewSession), |r| {
+            r.bg(rgb(c.active)).text_color(rgb(c.ink))
+        })
+        .child(icon("folder", 16., c.muted))
+        .child("New session");
         let hidden = active.map_or(0, |tree| self.organization.hidden(&self.forest, tree).len());
         stack()
             .h_full()
@@ -622,8 +901,6 @@ impl Shell {
                     .flex_shrink_0()
                     .pl(px(14.))
                     .pr(px(8.))
-                    .border_b_1()
-                    .border_color(rgb(c.border))
                     .gap(px(7.))
                     .child(icon("forest", 21., c.green))
                     .child(
@@ -633,32 +910,55 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Canopy"),
                     )
-                    .child(Self::collapse(cx)),
-            )
-            .when(!self.favorites.items().is_empty(), |rail| {
-                rail.child(self.favorites_row(active, cx))
-            })
-            .child(
-                row()
-                    .h(px(34.))
-                    .flex_shrink_0()
-                    .px(px(14.))
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(rgb(c.muted))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Sessions"))
-                    .child(c.muted().flex_1().child(tabs.len().to_string()))
                     .child(
                         button("sessions-search", cx, |s, cx| {
                             s.open(Scope::Trees, false, cx)
                         })
                         .h(px(25.))
-                        .px(px(4.))
+                        .px(px(5.))
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted))
                         .child(icon("search", 14., c.muted))
                         .child("Find"),
-                    ),
+                    )
+                    .child(Self::collapse(cx)),
+            )
+            .when(!self.favorites.items().is_empty(), |r| {
+                r.child(self.favorites_row(active, cx))
+            })
+            .child(
+                div()
+                    .px(px(9.))
+                    .pt(px(4.))
+                    .pb(px(10.))
+                    .flex_shrink_0()
+                    .child(self.session_target(new_tree, false, cx)),
             )
             .child(self.tab_list_target(list, cx))
+            .when(!self.mode.overlay() && active.is_some(), |r| {
+                r.child(
+                    row()
+                        .mx(px(10.))
+                        .h(px(36.))
+                        .flex_shrink_0()
+                        .gap(px(5.))
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted))
+                        .child(
+                            self.hidden_target(
+                                button("hidden", cx, Self::hidden_menu)
+                                    .h(px(30.))
+                                    .flex_1()
+                                    .px(px(6.))
+                                    .child(icon("hide", 15., c.muted))
+                                    .child("Hidden")
+                                    .child(hidden.to_string()),
+                                cx,
+                            ),
+                        )
+                        .child(Self::map_button(cx)),
+                )
+            })
             .child(
                 row()
                     .h(px(46.))
@@ -669,180 +969,137 @@ impl Shell {
                     .gap(px(6.))
                     .text_size(px(12.))
                     .text_color(rgb(c.muted))
-                    .when(!self.mode.overlay() && active.is_some(), |r| {
-                        r.child(
-                            self.hidden_target(
-                                button("hidden", cx, Self::hidden_menu)
-                                    .h(px(32.))
-                                    .flex_1()
-                                    .px(px(7.))
-                                    .gap(px(7.))
-                                    .child(icon("hide", 16., c.muted))
-                                    .child("Hidden")
-                                    .child(hidden.to_string()),
-                                cx,
-                            ),
-                        )
-                    })
+                    .child(self.session_target(new_session, true, cx))
                     .child(
                         button("history", cx, |s, cx| s.open(Scope::History, false, cx))
                             .h(px(32.))
                             .px(px(7.))
-                            .gap(px(6.))
                             .child(icon("history", 15., c.muted))
                             .child("History"),
                     ),
             )
     }
 
-    fn session_row(
+    fn group_row(
         &self,
-        t: &TreeSummary,
-        active: bool,
-        expanded: bool,
+        group: Group,
+        active: Option<TreeId>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = colors(cx);
-        let id = t.id;
-        let target = SidebarItem::Session(id);
-        let page = self.main_visit(t);
-        let image = self
-            .forest
-            .visit(id.root())
-            .and_then(|root| self.site_image(&root.url, 20.));
-        let tint = if active { c.ink } else { c.site(&t.root_host) };
-        let mut head = row()
-            .id(format!("session-{}", id.root()))
-            .group("sidebar-row")
-            .h(px(SESSION_HEIGHT))
-            .rounded(px(8.))
-            .pl(px(7.))
+        let member = group.trees[0];
+        let selected = active.is_some_and(|id| group.trees.contains(&id));
+        let folded = group.folded;
+        if let Mode::RenameSession(id, input) = &self.mode
+            && group.trees.contains(id)
+        {
+            return row()
+                .id(format!("edit-group-{}", member.root()))
+                .h(px(36.))
+                .pl(px(8.))
+                .child(icon("folder", 17., c.green))
+                .child(self.inline_name(input, cx))
+                .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
+        }
+        let destination = self.group_destination(&group);
+        let resume = self.main_visit(self.forest.tree(destination).unwrap());
+        let peek = self.peek(
+            group
+                .trees
+                .iter()
+                .map(|&id| self.main_visit(self.forest.tree(id).unwrap())),
+        );
+        row()
+            .id(format!("group-{}", member.root()))
+            .h(px(36.))
+            .gap(px(4.))
+            .pl(px(2.))
             .pr(px(3.))
-            .gap(px(3.))
-            .when(expanded, |r| {
-                r.rounded_none().border_t_1().border_color(rgb(c.border))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|r| r.bg(rgb(c.hover)))
+            .when(selected && folded, |r| r.bg(rgb(c.active)))
+            .when(
+                folded && matches!(self.mode,Mode::Tab(id) if group.trees.contains(&id)),
+                |r| r.border_1().border_color(rgb(c.green)),
+            )
+            .when(!folded, |r| r.bg(rgb(c.tile)).rounded_b_none())
+            .child(
+                button(format!("fold-group-{}", member.root()), cx, move |s, cx| {
+                    s.organize(None, cx, |o| o.layout.toggle(member));
+                })
+                .pl(px(5.))
+                .pr(px(2.))
+                .h(px(28.))
+                .min_w_0()
+                .child(icon("folder", 17., c.green))
+                .child(
+                    label(group.title)
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(icon(
+                    if folded { "forward" } else { "chevron" },
+                    14.,
+                    c.muted,
+                )),
+            )
+            .child(div().flex_1())
+            .when(folded, |r| {
+                r.child(c.muted().child(group.trees.len().to_string()))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(peek.clone())).into())
             })
-            .when(active, |r| r.text_color(rgb(c.ink)))
-            .when(active && !expanded, |r| r.bg(rgb(c.active)))
-            .when(matches!(self.mode,Mode::Tab(v) if v==id), |r| {
-                r.border_1().border_color(rgb(c.green))
+            .when(folded, |r| {
+                r.child(
+                    button(format!("add-{}", member.root()), cx, move |s, cx| {
+                        s.open(Scope::Branch(destination), false, cx);
+                    })
+                    .size(px(ACTION_WIDTH))
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(icon("plus", 15., c.green))
+                    .tooltip(|_, cx| cx.new(|_| Tip("New branch".into())).into()),
+                )
             })
             .child(
                 row()
-                    .size(px(22.))
-                    .flex_shrink_0()
-                    .rounded(px(7.))
+                    .id(format!("group-menu-{}", member.root()))
+                    .size(px(23.))
+                    .rounded(px(6.))
                     .justify_center()
-                    .map(|tile| match image {
-                        Some(image) => tile.child(image),
-                        None => tile
-                            .bg(if active {
-                                rgb(c.green)
-                            } else {
-                                rgb(tint).alpha(theme::SITE_TINT)
-                            })
-                            .child(icon("session", 16., if active { c.bg } else { tint })),
-                    }),
-            );
-        if let Mode::Rename(item, input) = &self.mode
-            && *item == target
-        {
-            let mut box_view = stack()
-                .id(format!("rename-session-{}", id.root()))
-                .child(head.child(self.inline_name(input, cx)))
-                .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
-            if let Some(chips) = self.rename_chips(target, 30., cx) {
-                box_view = box_view.child(chips);
-            }
-            return box_view;
-        }
-        head = head
-            .when(self.mode.shows_pages(), |r| {
-                let tip = if expanded {
-                    "Collapse session"
-                } else {
-                    "Expand session"
-                };
-                r.child(
-                    button(
-                        format!("disclose-{}-{expanded}", id.root()),
-                        cx,
-                        move |s, cx| {
-                            if !s.expanded_sessions.remove(&id) {
-                                s.expanded_sessions.insert(id);
-                            } else if matches!(s.mode, Mode::Row { .. }) && active {
-                                s.mode = Mode::Tab(id);
-                            }
-                            cx.notify();
-                        },
-                    )
-                    .w(px(18.))
-                    .h(px(26.))
-                    .flex_shrink_0()
-                    .justify_center()
-                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
-                    .child(icon(
-                        if expanded { "chevron" } else { "forward" },
-                        16.,
-                        c.muted,
-                    )),
-                )
-            })
-            .cursor_pointer()
-            .hover(|r| r.bg(rgb(c.hover)))
-            .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-                if e.click_count() == 2 && !s.mode.overlay() {
-                    s.rename_sidebar(target, cx);
-                } else if s.active().is_some_and(|t| t.id == id)
-                    && s.error.is_none()
-                    && s.document.is_some()
-                {
-                    s.expanded_sessions.insert(id);
-                    if s.map_in(false) {
-                        s.close_map(cx)
-                    } else {
-                        s.dismiss(cx)
-                    }
-                } else {
-                    s.navigate(Act::Select(page), cx)
-                }
-            }))
+                    .hover(|r| r.bg(rgb(c.border)))
+                    .child(icon("more", 15., c.muted))
+                    .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        s.group_menu(destination, e.position(), cx);
+                    })),
+            )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |s, e: &MouseDownEvent, _, cx| s.session_menu(id, e.position, cx)),
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    s.group_menu(destination, e.position, cx)
+                }),
             )
-            .child(
-                label(t.title.clone())
-                    .flex_1()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .when(
-                self.tree
-                    .audible
-                    .iter()
-                    .any(|v| self.forest.tree_of(*v) == Some(id)),
-                |r| r.child(icon("speaker", 14., c.voice)),
-            )
-            .when(self.detached_main(id).is_some(), |r| {
-                r.child(icon("pop-out", 14., c.ink))
-            })
-            .when(active && expanded && t.place.pinned(), |r| {
-                r.child(icon("pinned", 13., c.muted))
-            })
-            .when(active && expanded, |r| {
-                r.child(Self::map_button(cx).text_size(px(11.5)))
-            });
-        let summary = (!active || !expanded).then(|| {
-            row()
-                .gap_2()
-                .when(t.place.pinned(), |r| r.child(icon("pinned", 13., c.muted)))
-                .child(
-                    c.muted()
-                        .child(self.organization.tabs(t.id).len().to_string()),
-                )
-        });
-        self.row_actions(head, target, summary, cx)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if folded {
+                    s.organize(None, cx, |o| o.layout.reveal(member));
+                }
+                if !selected {
+                    s.select_page(resume, false, cx)
+                } else if s.map_in(false) {
+                    s.close_map(cx)
+                } else {
+                    s.dismiss(cx)
+                }
+            }))
+    }
+
+    fn peek(&self, tabs: impl Iterator<Item = VisitId>) -> String {
+        tabs.take(10)
+            .map(|id| self.page_label(id))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     // Give a second click on the same row time to start editing without opening the page.
@@ -865,14 +1122,25 @@ impl Shell {
         cx.notify();
     }
 
-    fn page_row(&self, id: VisitId, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn page_row(&self, page: PageRow, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = colors(cx);
+        let PageRow {
+            tree,
+            id,
+            index,
+            count,
+            folded,
+            grouped,
+        } = page;
+        let t = self.forest.tree(tree).unwrap();
+        let first = index == 0;
         let item = SidebarItem::Page(id);
         let visit = self.forest.visit(id).unwrap();
         let adding = self.map.as_ref().is_some_and(|m| m.adding)
             || (self.map.is_none() && self.vacant_pane().is_some())
             || matches!(&self.mode, Mode::Find(p) if matches!(p.scope, Scope::Third(_)));
-        let keyboard = matches!(self.mode, Mode::Row { id: v, .. } if v == id);
+        let keyboard = matches!(self.mode, Mode::Row { id: v, .. } if v == id)
+            || (first && matches!(self.mode, Mode::Tab(v) if v==tree));
         let occupied = adding && self.pane_label(id).is_some();
         let row = row()
             .id(format!("page-{id}"))
@@ -887,14 +1155,16 @@ impl Shell {
                 self.pending_page.as_ref().is_some_and(|(v, _)| *v == id),
                 |r| r.bg(rgb(c.hover)),
             )
+            .when(grouped, |r| r.bg(rgb(c.tile)).rounded_none())
             .when(active, |r| {
-                r.bg(rgb(c.active))
+                r.rounded(px(8.))
+                    .bg(rgb(c.active))
                     .text_color(rgb(c.ink))
                     .font_weight(FontWeight::MEDIUM)
             })
             .when(keyboard, |r| r.border_1().border_color(rgb(c.green)));
         if let Mode::Rename(target, input) = &self.mode
-            && *target == item
+            && (*target == item || (first && *target == SidebarItem::Tree(tree)))
         {
             let mut box_view = stack()
                 .id(format!("rename-page-{id}"))
@@ -904,7 +1174,7 @@ impl Shell {
                         .child(self.inline_name(input, cx)),
                 )
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
-            if let Some(chips) = self.rename_chips(item, 26., cx) {
+            if let Some(chips) = self.rename_chips(*target, 26., cx) {
                 box_view = box_view.child(chips);
             }
             return box_view;
@@ -920,7 +1190,7 @@ impl Shell {
                 |r| r.on_mouse_down_out(cx.listener(|s, _, _, _| s.pending_page = None)),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
-                if !adding && s.map.is_none() && s.mode.launch_destination().is_none() {
+                if !adding && s.map.is_none() && !s.mode.overlay() {
                     s.page_click(id, cx);
                 } else if !occupied {
                     s.select_page(id, false, cx)
@@ -928,41 +1198,97 @@ impl Shell {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |s, e: &MouseDownEvent, _, cx| s.sidebar_menu(id, e.position, cx)),
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    s.sidebar_menu(id, e.position, cx)
+                }),
             )
-            .pl(px(12.))
-            .child(
-                icon("grip", 13., c.muted)
-                    .opacity(0.)
-                    .group_hover("sidebar-row", |s| s.opacity(1.)),
-            )
+            .pl(px(2.
+                + if grouped { 18. } else { 0. }
+                + if first { 0. } else { 20. }))
+            .when(first && count > 1, |r| {
+                r.child(
+                    button(format!("fold-{}", tree.root()), cx, move |s, cx| {
+                        s.pending_page = None;
+                        s.organize(None, cx, |o| o.toggle_fold(tree));
+                    })
+                    .w(px(18.))
+                    .h(px(26.))
+                    .justify_center()
+                    .child(icon(
+                        if folded { "forward" } else { "chevron" },
+                        15.,
+                        c.muted,
+                    )),
+                )
+            })
+            .when(!first || count == 1, |r| {
+                r.child(
+                    super::row().w(px(18.)).justify_center().child(
+                        icon("grip", 13., c.muted)
+                            .opacity(0.)
+                            .group_hover("sidebar-row", |s| s.opacity(1.)),
+                    ),
+                )
+            })
+            .when(folded, |r| {
+                let peek = self.peek(self.organization.visible_tabs(tree));
+                r.tooltip(move |_, cx| cx.new(|_| Tip(peek.clone())).into())
+            })
             .child(self.site_icon(&visit.url, 16., cx))
             .when(self.forest.is_waiting(id), |r| {
                 r.child(div().rounded_full().bg(rgb(c.waiting)).size(px(5.)))
             })
-            .child(label(self.page_label(id)).ml(px(3.)).flex_1());
+            .child(
+                label(if first {
+                    self.tab_title(t, id)
+                } else {
+                    self.page_label(id)
+                })
+                .ml(px(3.))
+                .flex_1(),
+            );
         let summary = super::row()
             .gap(px(3.))
-            .when_some(
-                self.pane_label(id)
-                    .or_else(|| (active && self.panes.enabled).then_some("1")),
-                |r, side| {
-                    r.when(occupied, |r| {
-                        r.child(c.muted().text_size(px(11.)).child("Open"))
-                    })
-                    .child(if matches!(side, "1" | "2" | "3") {
-                        pane_number(side, active, cx)
-                    } else {
-                        c.muted().child(side)
-                    })
-                },
-            )
+            .when(folded, |r| r.child(c.muted().child(count.to_string())))
+            .when(first && t.place.pinned(), |r| {
+                r.child(icon("pinned", 12., c.muted))
+            })
+            .when(first && self.detached_main(tree).is_some(), |r| {
+                r.child(icon("pop-out", 14., c.ink))
+            })
+            .when_some(self.pane_label(id), |r, side| {
+                r.when(occupied, |r| {
+                    r.child(c.muted().text_size(px(11.)).child("Open"))
+                })
+                .child(if matches!(side, "1" | "2" | "3") {
+                    pane_number(side, active, cx)
+                } else {
+                    c.muted().child(side)
+                })
+            })
             .when(self.tree.audible.contains(&id), |r| {
                 r.child(icon("speaker", 14., c.voice))
             })
             .when(self.forest.standing(id) == Some(Standing::Pinned), |r| {
                 r.child(icon("pinned", 12., c.muted))
             });
+        if first {
+            row = row.child(
+                button(format!("branch-{}", tree.root()), cx, move |s, cx| {
+                    s.open(Scope::Branch(tree), false, cx);
+                })
+                .size(px(ACTION_WIDTH))
+                .flex_shrink_0()
+                .justify_center()
+                .when(
+                    matches!(&self.mode, Mode::Find(p) if p.scope == Scope::Branch(tree)),
+                    |b| b.bg(rgb(c.active)),
+                )
+                .child(icon("plus", 15., c.muted))
+                .tooltip(|_, cx| cx.new(|_| Tip("New branch    Ctrl+T".into())).into()),
+            );
+        }
         row = self.row_actions(row, item, Some(summary), cx);
         if !adding {
             row = self.draggable_row(row, id, cx);

@@ -1,5 +1,9 @@
 use super::*;
-use crate::app::column::{DropAt, Hide};
+use crate::app::{
+    chrome::RailRow,
+    column::{DropAt, Hide},
+    groups::Anchor,
+};
 use gpui::{Entity, Stateful, WindowId, anchored, point, size};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,14 +16,18 @@ pub(super) struct PageDrag {
 }
 
 enum SidebarDrop {
-    Reorder {
+    Row {
         row: VisitId,
         at: DropAt,
-        bounds: Bounds<Pixels>,
     },
-    Branch {
+    Place {
+        anchor: Anchor,
+        at: DropAt,
+    },
+    Join(TreeId),
+    Transfer {
         tree: TreeId,
-        bounds: Bounds<Pixels>,
+        beside: Option<(VisitId, DropAt)>,
     },
 }
 
@@ -175,23 +183,32 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         list.on_drop(cx.listener(|s, drag: &PageDrag, w, cx| {
-            match s.tab_drop(*drag, w.mouse_position()) {
-                Some(SidebarDrop::Reorder { row, at, .. }) => {
+            let Some((action, _)) = s.tab_drop(*drag, w.mouse_position()) else {
+                return;
+            };
+            match action {
+                SidebarDrop::Row { row, at } => {
                     let mut next = s.organization.clone();
                     if next.move_row(&s.forest, drag.visit, row, at) {
                         s.save_organization(next, Some("Moved in sidebar"), cx);
                     }
                 }
-                Some(SidebarDrop::Branch { tree, .. }) => {
-                    s.change(
-                        Change::MoveBranch {
-                            head: drag.visit,
-                            to: tree,
-                        },
-                        cx,
-                    );
+                SidebarDrop::Place { anchor, at } => {
+                    s.organize(Some("Moved in sidebar"), cx, |o| {
+                        o.layout.place(drag.source, anchor, at == DropAt::After);
+                    });
                 }
-                None => {}
+                SidebarDrop::Join(tree) => {
+                    let message = if s.organization.layout.group(tree).is_some() {
+                        "Moved to session"
+                    } else {
+                        "Session created"
+                    };
+                    s.organize(Some(message), cx, |o| o.layout.join(drag.source, tree));
+                }
+                SidebarDrop::Transfer { tree, beside } => {
+                    s.move_branch(drag.visit, Some(tree), beside, cx);
+                }
             }
         }))
         .on_drag_move(cx.listener(|s, e: &gpui::DragMoveEvent<PageDrag>, _, cx| {
@@ -213,9 +230,10 @@ impl Shell {
         }))
     }
 
-    pub(in crate::app) fn new_session_target(
+    pub(in crate::app) fn session_target(
         &self,
         row: Stateful<Div>,
+        create: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let available = |s: &Self| s.loading.is_none() && s.panes.returning.is_none();
@@ -231,7 +249,18 @@ impl Shell {
                 && s.page_drag(drag.visit, drag.sidebar) == Some(*drag)
                 && (!drag.sidebar || s.visible_page(drag.visit).is_some())
             {
-                s.change(Change::MoveTab(drag.visit), cx);
+                if !s.dragging_tree(*drag) {
+                    if !create {
+                        s.move_branch(drag.visit, None, None, cx);
+                    }
+                    return;
+                }
+                let grouped = s.organization.layout.group(drag.source).is_some();
+                if create && !grouped {
+                    s.group_tree(drag.source, cx);
+                } else if !create && grouped {
+                    s.move_tree(drag.source, None, cx);
+                }
             }
         }))
     }
@@ -260,55 +289,125 @@ impl Shell {
             }))
     }
 
-    fn tab_drop(&self, drag: PageDrag, pointer: Point<Pixels>) -> Option<SidebarDrop> {
+    fn dragging_tree(&self, drag: PageDrag) -> bool {
+        !drag.sidebar
+            || self.organization.folded(drag.source)
+            || self.organization.visible_tabs(drag.source).next() == Some(drag.visit)
+            || drag.visit == drag.source.root()
+    }
+
+    fn tab_drop(
+        &self,
+        drag: PageDrag,
+        pointer: Point<Pixels>,
+    ) -> Option<(SidebarDrop, Bounds<Pixels>)> {
         let scroll = &self.sidebar_scroll;
         if !drag.sidebar
             || !scroll.bounds().contains(&pointer)
             || self.page_drag(drag.visit, true) != Some(drag)
-            || !self.session_expanded(drag.source)
+            || self.visible_page(drag.visit).is_none()
+            || self.loading.is_some()
+            || self.panes.returning.is_some()
         {
             return None;
         }
-        let (index, mut bounds) = (scroll.top_item()..=scroll.bottom_item()).find_map(|i| {
+        let rows = self.rail_rows();
+        let bounds_at = |i| {
             let mut bounds = scroll.bounds_for_item(i)?;
             bounds.origin += scroll.offset();
+            Some(bounds)
+        };
+        let hit = (scroll.top_item()..=scroll.bottom_item()).find_map(|i| {
+            let bounds = bounds_at(i)?;
             bounds.contains(&pointer).then_some((i, bounds))
-        })?;
-        let (tree, header, _) = self
-            .session_positions()
-            .take_while(|&(_, i, _)| i <= index)
-            .last()?;
-        if index == header {
-            return (self.loading.is_none()
-                && self.panes.returning.is_none()
-                && self
-                    .organization
-                    .can_move_branch(&self.forest, drag.visit, tree))
-            .then(|| SidebarDrop::Branch {
-                tree,
-                bounds: bounds.intersect(&scroll.bounds()),
-            });
-        }
-        if tree != drag.source || self.visible_page(drag.visit).is_none() {
-            return None;
-        }
-        let row = self
-            .organization
-            .visible_tabs(tree)
-            .nth(index - header - 1)?;
+        });
+        let Some((index, mut bounds)) = hit else {
+            let last = rows.len().checked_sub(1)?;
+            let bounds = bounds_at(last)?;
+            if pointer.y < bounds.bottom() || !self.dragging_tree(drag) {
+                return None;
+            }
+            let target = rows[last].tree();
+            let anchor = if self.organization.layout.group(target).is_some() {
+                Anchor::Session(target)
+            } else if target != drag.source {
+                Anchor::Tree(target)
+            } else {
+                return None;
+            };
+            return Some((
+                SidebarDrop::Place {
+                    anchor,
+                    at: DropAt::After,
+                },
+                bounds,
+            ));
+        };
+        let target = rows.get(index)?;
+        let tree = target.tree();
         let delta = pointer.y - bounds.top();
+        let edge = delta < px(7.) || delta > bounds.size.height - px(7.);
         let at = if delta < bounds.size.height * 0.5 {
             DropAt::Before
         } else {
             DropAt::After
         };
-        if drag.visit == row {
+        if let RailRow::Page(page) = target
+            && tree == drag.source
+        {
+            if drag.visit == page.id {
+                return None;
+            }
+            return Some((SidebarDrop::Row { row: page.id, at }, bounds));
+        }
+        if !self.dragging_tree(drag) {
+            if matches!(target, RailRow::Group(_) | RailRow::AddBranch(_))
+                || self
+                    .organization
+                    .branch_to_move(&self.forest, drag.visit, Some(tree))
+                    .is_none()
+            {
+                return None;
+            }
+            let beside = match target {
+                RailRow::Page(page) if edge && !self.organization.folded(tree) => {
+                    Some((page.id, at))
+                }
+                _ => None,
+            };
+            return Some((SidebarDrop::Transfer { tree, beside }, bounds));
+        }
+        let group = self.organization.layout.group(tree);
+        let same_group = group.is_some_and(|g| g.trees.contains(&drag.source));
+        if !same_group && !edge {
+            return Some((SidebarDrop::Join(tree), bounds));
+        }
+        let anchor = if matches!(target, RailRow::Group(_) | RailRow::AddBranch(_)) {
+            if !edge {
+                return None;
+            }
+            Anchor::Session(tree)
+        } else {
+            Anchor::Tree(tree)
+        };
+        let pinned = |id| self.forest.tree(id).is_some_and(|t| t.place.pinned());
+        if (pinned(drag.source) && !pinned(tree) && at == DropAt::After)
+            || (!pinned(drag.source) && pinned(tree) && at == DropAt::Before)
+        {
             return None;
         }
-        let indent = px(16.);
-        bounds.origin.x += indent;
-        bounds.size.width -= indent;
-        Some(SidebarDrop::Reorder { row, at, bounds })
+        let within = |row: &RailRow| match anchor {
+            Anchor::Session(_) => group.is_some_and(|g| g.trees.contains(&row.tree())),
+            Anchor::Tree(_) => {
+                matches!(row, RailRow::Page(_) | RailRow::Hidden(_)) && row.tree() == tree
+            }
+        };
+        let boundary = match at {
+            DropAt::Before => rows.iter().position(within)?,
+            DropAt::After => rows.iter().rposition(within)?,
+        };
+        bounds = bounds_at(boundary)?;
+        Some((SidebarDrop::Place { anchor, at }, bounds))
     }
 
     fn drop_area(&self, window: &Window) -> DropArea {
@@ -442,9 +541,34 @@ impl Render for Preview {
         if detached && !shell.page_bounds(window).contains(&pointer) {
             return overlay;
         }
-        let hint = match shell.tab_drop(self.drag, pointer) {
-            Some(SidebarDrop::Reorder { row, at, bounds }) => {
-                let mark = div().w(bounds.size.width).h(px(2.)).bg(rgb(c.green));
+        let hint = if let Some((action, bounds)) = shell.tab_drop(self.drag, pointer) {
+            let (at, text) = match action {
+                SidebarDrop::Row { row, at } => (Some(at), shell.page_label(row)),
+                SidebarDrop::Place { anchor, at } => {
+                    let name = match anchor {
+                        Anchor::Tree(tree) => shell.forest.tree(tree).unwrap().title.clone(),
+                        Anchor::Session(tree) => {
+                            shell.organization.layout.group(tree).unwrap().title.clone()
+                        }
+                    };
+                    (Some(at), name)
+                }
+                SidebarDrop::Join(tree) => (
+                    None,
+                    shell.organization.layout.group(tree).map_or_else(
+                        || "Create session".to_owned(),
+                        |g| format!("Move tree to {}", g.title),
+                    ),
+                ),
+                SidebarDrop::Transfer { tree, beside } => match beside {
+                    Some((row, at)) => (Some(at), shell.page_label(row)),
+                    None => (
+                        None,
+                        format!("Move branch to {}", shell.forest.tree(tree).unwrap().title),
+                    ),
+                },
+            };
+            if let Some(at) = at {
                 let (y, verb) = match at {
                     DropAt::Before => (bounds.top(), "Move before"),
                     DropAt::After => (bounds.bottom(), "Move after"),
@@ -452,25 +576,22 @@ impl Render for Preview {
                 if y >= shell.sidebar_scroll.bounds().top()
                     && y <= shell.sidebar_scroll.bounds().bottom()
                 {
+                    let mark = div().w(bounds.size.width).h(px(2.)).bg(rgb(c.green));
                     overlay =
                         overlay.child(anchored().position(point(bounds.left(), y)).child(mark));
                 }
-                Some(format!("{verb} {}", shell.page_label(row)))
-            }
-            Some(SidebarDrop::Branch { tree, bounds }) => {
+                Some(format!("{verb} {text}"))
+            } else {
+                let bounds = bounds.intersect(&shell.sidebar_scroll.bounds());
                 overlay = overlay.child(
                     anchored()
                         .position(bounds.origin)
                         .child(outline(bounds).rounded_lg()),
                 );
-                let count = shell.forest.descendant_count(page.id).unwrap_or_default() + 1;
-                let unit = if count == 1 { "page" } else { "pages" };
-                shell
-                    .forest
-                    .tree(tree)
-                    .map(|t| format!("Move {count} {unit} to {}", t.title))
+                Some(text)
             }
-            None => None,
+        } else {
+            None
         };
         let target = area.target(pointer, detached).filter(|_| {
             shell.panes.enabled && Some(self.drag.source) == shell.forest.tree_of(self.drag.current)

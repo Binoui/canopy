@@ -33,7 +33,7 @@ Both commands build `target/debug/canopy` and prepare CEF with `desktop/cef/buil
 
 Launch creates a private `rt/` and `data/` in `~/.cache/canopy-test-rt/v-<id>`, starts Xvfb on a free display from :200 up, and serves the fixtures on a free port. For the default stress seed it opens Canopy, quits, runs `fixtures/seed.py` and reopens the profile. A visible window plus two seconds does not guarantee that the page has painted.
 
-The seed has 135 visits, 20 open sessions and three History trees. Ask HN and Pull requests are pinned first. Ctrl+3 selects Tokio (the initial session), Ctrl+4 the keyboard research with nine waiting pages and Ctrl+5 Bonsai with 46 visits. A sidebar count can be smaller than the tree. Open Map to see past visits.
+The seed has 135 visits, 20 open trees and three History trees. Ask HN and Pull requests are pinned first. Ctrl+3 selects Tokio (the initial tree), Ctrl+4 the keyboard research with nine waiting pages and Ctrl+5 Bonsai with 46 visits. A sidebar count can be smaller than the tree. Open Map to see past visits.
 
 ## Doctor
 
@@ -41,10 +41,10 @@ Run `$V doctor` before driving, after every restart and after any unexpected res
 
 ## Drive
 
-Use the [feature map](features/README.md) to choose a recipe. The [desktop guide](../../../desktop/README.md) lists GPUI controls. On GPUI, Ctrl+T adds a tab to the current session, Ctrl+N starts a session and Ctrl+K opens Quick Open. Ctrl+E opens Map. Ctrl+W closes a tab while reading and Ctrl+Shift+W closes a session.
+Use the [feature map](features/README.md) to choose a recipe. The [desktop guide](../../../desktop/README.md) lists GPUI controls. On GPUI, Ctrl+T starts a branch, Ctrl+N starts a tree, and Ctrl+K opens Quick Open. Right-click the sidebar to create a session. Ctrl+E opens Map. Ctrl+W closes a tab while reading and Ctrl+Shift+W closes a tree.
 
 ```sh
-$V open "$($V url Repotting)"       # external URL, new session
+$V open "$($V url Repotting)"       # external URL, standalone tab
 $V key ctrl+t
 $V type "$(CANOPY_HOST=wiki $V url Within)"
 $V key Return
@@ -72,7 +72,7 @@ $V db "SELECT id,parent_id,title,url FROM visits JOIN session ON current_id=id" 
 $V db "SELECT root_id,last_visit_id,name,place,position,pinned FROM tree_state" 04-trees
 ```
 
-The seed expects schema 23. `tree_state.place='tab'` means an open **session** on GPUI. `visits.opened_at IS NULL` marks an unopened page. `later_at` marks an opened page kept for later. Allow writes to commit. Never modify the database to set up a journey.
+The seed expects schema 23. `tree_state.place='tab'` means an open **tree** on GPUI. `visits.opened_at IS NULL` marks an unopened page. `later_at` marks an opened page kept for later. Allow writes to commit. Never modify the database to set up a journey.
 
 GPUI also keeps local files beside `forest.sqlite3`. Read the relevant one after the action that creates it. In Bash, use the run's own paths.
 
@@ -81,7 +81,7 @@ source <("$V" env)
 jq '{tabs,labels,hidden}' "$RUN/data/sidebar.json" > "$EVIDENCE/05-sidebar.json"
 ```
 
-`tabs` maps session roots to ordered visit IDs. Page nicknames are in `labels`. For pane slots and split positions, run `$V quit` before reading `page-splits.json`. GPUI saves the layout on shutdown. Look in `favorites.json` for sidebar favorites and `launcher.json` for shortcut pins and sort order. Copy relevant evidence before teardown.
+`tabs` maps tree roots to ordered visit IDs. `sessions.json` holds the sidebar order and named sessions. Page nicknames are in `labels`. For pane slots and split positions, run `$V quit` before reading `page-splits.json`. GPUI saves the layout on shutdown. Look in `favorites.json` for sidebar favorites and `launcher.json` for shortcut pins and sort order. Copy relevant evidence before teardown.
 
 For **GTK only**, `$V session --json` reads the shown page and trees. Add `--text` for visible text. `$V cli session --json` is equivalent. Use `$V cli WORD ARGS...` for supported command lines on the run's binary. It supplies the private data and runtime directories.
 

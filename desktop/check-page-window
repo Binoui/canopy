@@ -29,13 +29,13 @@ expect 'left 335 0 0'
 echo 'PASS maximize follows focus and restores the original divider by Escape and by click'
 "$V" key ctrl+alt+shift+s
 expect 'left 1016 0 0'
-"$V" drag 110 165 1030 320
+"$V" drag 110 140 1030 320
 expect 'right 507 0 0'
 "$V" click 750 20
 expect 'right 1016 0 0'
 echo 'PASS End split keeps the focused page and close keeps its neighbor'
 
-"$V" drag 110 131 440 450
+"$V" drag 110 108 440 450
 expect 'left 507 0 0'
 xdotool mousemove 772 400 mousedown 1 sleep .1 mousemove 600 400 mouseup 1
 expect 'left 335 0 0'

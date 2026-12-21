@@ -1,4 +1,4 @@
-use super::local;
+use super::{groups::Layout, local};
 use canopy::{
     browser::{Standing, TreeId, VisitId, VisitState},
     forest::ForestProjection,
@@ -15,6 +15,7 @@ use std::{
 mod tests;
 
 const FILE: &str = "sidebar.json";
+const SESSIONS: &str = "sessions.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Hide {
@@ -39,6 +40,10 @@ struct Position {
 pub(super) struct Organization {
     #[serde(skip)]
     preserve_original: bool,
+    #[serde(skip)]
+    preserve_sessions: bool,
+    #[serde(skip)]
+    pub(super) layout: Layout,
     labels: HashMap<VisitId, String>,
     hidden: HashMap<VisitId, Hide>,
     #[serde(skip_serializing_if = "HashSet::is_empty")]
@@ -75,10 +80,15 @@ pub(super) struct TabArrival {
 
 impl Organization {
     pub fn load(dir: &Path) -> Self {
-        local::load(dir, FILE).unwrap_or_else(|_| Self {
+        let mut sidebar = local::load(dir, FILE).unwrap_or_else(|_| Self {
             preserve_original: true,
             ..Self::default()
-        })
+        });
+        match local::load(dir, SESSIONS) {
+            Ok(layout) => sidebar.layout = layout,
+            Err(_) => sidebar.preserve_sessions = true,
+        }
+        sidebar
     }
 
     pub fn save(&mut self, dir: &Path) -> anyhow::Result<()> {
@@ -96,6 +106,13 @@ impl Organization {
             (!empty).then_some(&*self),
         )?;
         self.preserve_original = false;
+        local::save(
+            dir,
+            SESSIONS,
+            self.preserve_sessions,
+            (!self.layout.is_empty()).then_some(&self.layout),
+        )?;
+        self.preserve_sessions = false;
         Ok(())
     }
 
@@ -166,10 +183,27 @@ impl Organization {
         self.starts.insert(id);
     }
 
-    pub fn can_move_branch(&self, forest: &ForestProjection, head: VisitId, to: TreeId) -> bool {
-        let Some(from) = forest.tree_of(head) else {
-            return false;
-        };
+    pub fn branch_to_move(
+        &self,
+        forest: &ForestProjection,
+        page: VisitId,
+        to: Option<TreeId>,
+    ) -> Option<VisitId> {
+        let from = forest.tree_of(page)?;
+        if Some(from) == to || page == from.root() || !self.visible_tabs(from).any(|id| id == page)
+        {
+            return None;
+        }
+        let mut head = page;
+        for id in forest.path(page).into_iter().rev() {
+            if id == from.root() || (id != page && self.tabs(from).contains(&id)) {
+                break;
+            }
+            if self.starts_tab(id) || forest.visit(id)?.branch_start {
+                head = id;
+                break;
+            }
+        }
         let open = |tree| forest.tree(tree).is_some_and(|t| t.place.is_tab());
         let opened = |id| {
             forest
@@ -177,21 +211,42 @@ impl Organization {
                 .is_some_and(|v| v.state == VisitState::Opened)
         };
         let opened_in_branch = |id| forest.opened_descendant_count(id) + usize::from(opened(id));
-        from != to
-            && head != from.root()
+        let valid = match to {
+            Some(target) => {
+                open(target) && opened(target.root()) && !forest.is_settled(target.root())
+            }
+            None => opened_in_branch(head) > 0,
+        };
+        (valid
             && open(from)
-            && open(to)
-            && opened(to.root())
-            && !forest.is_settled(to.root())
             && forest.is_drawn(head)
-            && opened_in_branch(from.root()) > opened_in_branch(head)
-            && self.visible_tabs(from).any(|id| id == head)
+            && opened_in_branch(from.root()) > opened_in_branch(head))
+        .then_some(head)
+    }
+
+    pub fn folded(&self, tree: TreeId) -> bool {
+        self.folded.contains(&tree.root())
+    }
+
+    pub fn toggle_fold(&mut self, tree: TreeId) {
+        if !self.folded.remove(&tree.root()) {
+            self.folded.insert(tree.root());
+        }
+    }
+
+    pub fn reveal(&mut self, tree: TreeId) {
+        self.folded.remove(&tree.root());
+        self.layout.reveal(tree);
     }
 
     pub fn reconcile(&mut self, forest: &ForestProjection) -> bool {
         let before = self.starts.len();
         self.starts.retain(|&id| forest.visit(id).is_some());
-        let mut changed = before != self.starts.len();
+        let first_layout = self.layout.is_empty();
+        let mut changed = self.layout.reconcile(forest) || before != self.starts.len();
+        let folds = self.folded.len();
+        self.folded.retain(|&id| forest.visit(id).is_some());
+        changed |= folds != self.folded.len();
         let mut moved: HashMap<TreeId, Vec<VisitId>> = HashMap::new();
         self.tabs.retain(|&tree, tabs| {
             let mut seen = HashSet::new();
@@ -259,6 +314,14 @@ impl Organization {
             self.tabs.insert(tree.id, rows);
             changed = true;
         }
+        if first_layout {
+            let current = forest.current().and_then(|id| forest.tree_of(id));
+            for tree in forest.tabs() {
+                if Some(tree.id) != current && self.visible_tabs(tree.id).nth(1).is_some() {
+                    self.folded.insert(tree.id.root());
+                }
+            }
+        }
         changed
     }
 
@@ -311,6 +374,19 @@ impl Organization {
         Column {
             rows: self.visible_tabs(tree).collect(),
         }
+    }
+
+    pub fn position_branch(&mut self, tree: TreeId, source: &[VisitId], row: VisitId, at: DropAt) {
+        let Some(tabs) = self.tabs.get_mut(&tree) else {
+            return;
+        };
+        let incoming: HashSet<_> = source.iter().copied().collect();
+        let moved: Vec<_> = tabs.extract_if(.., |id| incoming.contains(id)).collect();
+        let index = tabs
+            .iter()
+            .position(|&id| id == row)
+            .map_or(tabs.len(), |i| i + usize::from(at == DropAt::After));
+        tabs.splice(index..index, moved);
     }
 
     pub fn move_row(

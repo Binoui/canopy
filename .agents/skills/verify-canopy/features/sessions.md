@@ -1,30 +1,27 @@
 # Sessions and tabs
 
-The GPUI sidebar groups open tabs by session. Following a link replaces the page in one tab. Other visits remain in Map.
+The GPUI sidebar shows standalone tabs by default. Following a link replaces the page in one tab. A background link adds a linked tab to the same tree. A named session groups independent trees.
 
 ## Sub-features
 
-Session switching and folding, tab cycling, moving a tab to a new session, local nicknames, close and undo.
+Tree and session folding, tab cycling, session membership, local nicknames, close and undo.
 
 ## How to get to it (user POV)
 
-Use Ctrl+1 through Ctrl+9 or F6 and the arrow keys to select a session. Ctrl+Shift+E focuses its pages. F2 renames the selected row. Hover a row for its menu and close button.
+Use Ctrl+1 through Ctrl+9 or F6 and the arrow keys to select a tree. Ctrl+Shift+E focuses its pages. F2 renames the selected row. Hover over a tab for its menu and close button.
 
-Switching sessions leaves the previous session expanded. Click its arrow to fold or expand it. Drag a tab onto **New session** at the bottom of the list to move it.
+Ctrl+T starts a branch in the current tree. Ctrl+N starts a fresh tree. Both open **New page**. Right-click empty space to create a session. Click **New branch** below a session or **+** on a specific tree. Use the arrow beside a tree or a session to fold it without changing pages.
 
 ## Driving it with canopy-verify
 
-Preconditions: Stress seed, GPUI, clean doctor. Read the [profile evidence instructions](../SKILL.md#evidence).
+Start GPUI with the stress seed and run `$V doctor`. Read the [profile evidence instructions](../SKILL.md#evidence).
 
-1. Run `$V key ctrl+4` and check for NuPhy Halo75 V2. Capture both sets of tabs with `$V shot expanded`. Click the arrow beside Tokio twice, checking that its tabs disappear and return while NuPhy stays selected. Return with `$V key ctrl+3`. Save `$V db "SELECT id,title,parent_id FROM visits JOIN session ON current_id=id" before-name`.
-2. Run `$V key ctrl+shift+e`, `$V key F2`, `$V type "Async internals"` and `$V key Return`. Take `$V shot nickname`. Repeat the query with a new name. The visit stays the same and `sidebar.json` contains the nickname under `labels` for that ID.
-3. Start a session with `$V open "$($V url Separate)"`. Press Ctrl+T, run `$V type "$($V url Within)"` and press Return. Save `$V db "SELECT v.title,p.title AS root,v.branch_start FROM visits v JOIN visits p ON v.parent_id=p.id WHERE v.title='Within'" within`. Expect Within, Separate and 1.
-4. Check the two IDs in `sidebar.json` under `tabs` for the Separate root. Ctrl+W returns to Separate. Ctrl+Shift+T restores Within. Capture the restored rows.
-5. Scroll the sidebar until **Within** and **New session** are both visible. Take `$V shot before-move` and save `$V db "SELECT id,title,parent_id,id=current_id AS shown,(SELECT count(*) FROM tree_state WHERE place='tab') AS sessions FROM visits,session WHERE title IN ('Separate','Within')" before-move`.
-6. Use `$V drag FROM_X FROM_Y TO_X TO_Y` from Within to **New session**. Repeat the query as `after-move`. Expect one more session. Within keeps its ID, has no parent and stays selected. In `sidebar.json`, Separate and Within now each have their own entry under `tabs`.
+1. Run `$V key ctrl+4` and check for NuPhy Halo75 V2. Fold and unfold the Tokio tabs while NuPhy stays selected. Return with `$V key ctrl+3`.
+2. Run `$V key ctrl+shift+e F2`, `$V type "Async internals"`, and `$V key Return`. Take `$V shot nickname`. Check the current visit ID and its entry under `labels` in `sidebar.json`.
+3. Run `$V open "$($V url Trains)"`, `$V key ctrl+n`, `$V type "$($V url Hotels)"`, and `$V key Return`. Save `$V db "SELECT id,title,parent_id,id=current_id AS shown FROM visits,session WHERE title IN ('Trains','Hotels') ORDER BY id" before-group`. Both visits have null parents.
+4. Drag Hotels onto Trains. Check that the session appears immediately. Right-click the folder and choose **Rename session**. Type Trip and press Return. Repeat the query as `after-group`. Check that both IDs belong to Trip in `sessions.json`. Hotels stays selected.
+5. Press Ctrl+E. Check that the map shows both trees with no connecting edge. Close Hotels and reopen it from the Trip map. Restart, choose **Ungroup** on Trip, and compare the IDs and parents again.
 
 ## Gotchas
 
-Use an opened child with another tab in the session for the ID check. Moving the root, a waiting page or the only tab reopens its address as a new visit.
-
-F2 on a session edits `tree_state.name`. A page nickname is local. For tab ordering and persistence run `desktop/check-session-tabs` and `desktop/check-sessions`.
+F2 after F6 edits the tree name. Rename a session from its **…** menu. Session membership and page nicknames stay on this device. Run `desktop/check-session-tabs` and `desktop/check-sessions` for the private profile checks.
