@@ -145,6 +145,11 @@ pub enum Event {
         document: u32,
         hand: bool,
     },
+    ChooseFiles {
+        document: u32,
+        id: u32,
+        multiple: bool,
+    },
     Download {
         id: u32,
         name: String,

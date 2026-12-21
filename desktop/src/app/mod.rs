@@ -1306,7 +1306,18 @@ impl Shell {
                 self.apply_mute();
                 return Ok(());
             }
+            Event::ChooseFiles {
+                document,
+                id,
+                multiple,
+            } => {
+                self.choose_files(document, id, multiple, cx);
+                return Ok(());
+            }
             Event::DesktopEnd { document } => {
+                if let Some(run) = self.page.run() {
+                    run.uploads.end_document(document);
+                }
                 self.capture.end_document(document);
                 self.permissions.end_document(document);
                 return Ok(());

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+private_bus
+mkdir "$RUN/other"
+printf first > "$RUN/my clip.mp4"
+printf second > "$RUN/other/my clip.mp4"
+python3 -I "$d/chooser_fixture.py" "$RUN" "" "my clip.mp4" "my clip.mp4,other/my clip.mp4" &
+chooser=$!
+trap 'kill "$chooser" || true; wait "$chooser" || true; cleanup' EXIT
+for _ in {1..100}; do [[ ! -e "$RUN/ready" ]] || break; sleep .05; done
+[[ -e "$RUN/ready" ]]
+open_window "$url/upload"
+expect Upload
+"$V" click 780 390
+expect Cancelled
+"$V" click 780 390
+expect 'my clip.mp4 first'
+"$V" click 780 390
+expect 'my clip.mp4 first, my clip.mp4 second'
+close_window
