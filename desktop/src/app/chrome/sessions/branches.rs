@@ -176,27 +176,38 @@ fn stroke(
 }
 
 fn leaf_tip(lit: bool, color: u32) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .with_spring("leaf", spring(lit).from(false.into()), move |d, t| {
+            d.when(t.0 > 0., |d| d.child(leaf(21., 16., color, t.0)))
+        })
+}
+
+fn leaf(x: f32, y: f32, color: u32, open: f32) -> impl IntoElement {
     drawing(
         r#"<path fill="currentColor" stroke="none" d="M0 5Q2 -1 9 0Q7 6 0 5"/>"#,
         9.,
         6.,
     )
     .absolute()
-    .left(px(21.))
-    .top(px(11.))
+    .left(px(x - 4.5 * (1. - open)))
+    .top(px(y - 3. - 2. * open))
     .text_color(rgb(color))
-    .with_spring("leaf", spring(lit).from(false.into()), |leaf, t| {
-        leaf.opacity(t.0)
-    })
+    .with_transformation(
+        Transformation::scale(gpui::size(open, open))
+            .with_rotation(radians(0.5 * (1. - open)))
+            .with_alpha(open),
+    )
 }
 
 impl RailRow {
-    pub(in crate::app) fn branch_slot(rows: &[Self], index: usize) -> Option<VisitId> {
+    pub(in crate::app) fn branch_slot(rows: &[Self], index: usize) -> Option<PageRow> {
         let [Self::Page(last), Self::AddBranch(tree)] = rows.get(index.checked_sub(1)?..=index)?
         else {
             return None;
         };
-        (last.tree == *tree).then_some(last.id)
+        (last.tree == *tree).then_some(*last)
     }
 }
 
@@ -234,21 +245,16 @@ impl Shell {
         &self,
         rows: &[RailRow],
         visit: &Visit,
-        tree: TreeId,
+        destination: Option<(TreeId, Bounds<Pixels>)>,
         beside: Option<(VisitId, DropAt)>,
-        hovered: Bounds<Pixels>,
         cx: &App,
     ) -> Option<Div> {
         let (i, source) = rows.iter().enumerate().find_map(|(i, r)| match r {
             RailRow::Page(page) if page.id == visit.id && page.index > 0 => Some((i, *page)),
             _ => None,
         })?;
-        let landing = Landing::find(rows, tree, beside)?;
-        let RailRow::Page(target) = rows[landing.index] else {
-            return None;
-        };
-        let bounds = self.sidebar_bounds(landing.index)?;
-        let list = self.sidebar_scroll.bounds();
+        let scroll = &self.sidebar_scroll;
+        let list = scroll.bounds();
         let c = colors(cx);
         let mut layer = div()
             .relative()
@@ -260,47 +266,23 @@ impl Shell {
             layer = layer.child(cut_branch(source, from.top() - list.top(), selected, c));
         }
 
-        let incoming = row()
-            .h(px(27.))
-            .gap(px(6.))
-            .px(px(7.))
-            .rounded(px(7.))
-            .bg(rgb(c.active))
-            .text_color(rgb(c.ink))
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .child(self.site_icon(&visit.url, 16., cx))
-            .child(label(self.page_label(visit.id)).flex_1());
-
-        let mut preview = div();
-        if landing.inline
-            && bounds.bottom() >= list.top()
-            && bounds.bottom() + px(ROW_HEIGHT) <= list.bottom()
-        {
-            layer = layer.child(inline_branch(
-                landing.index,
-                bounds.bottom() - list.top(),
-                target,
-                incoming,
-                c,
-            ));
-        } else {
+        let mut slot = None;
+        if let Some((tree, hovered)) = destination {
+            let landing = Landing::find(rows, tree, beside)?;
+            let RailRow::Page(target) = rows[landing.index] else {
+                return None;
+            };
+            let bounds = self.sidebar_bounds(landing.index)?;
             let edge = match landing.at {
                 DropAt::Before => bounds.top(),
                 DropAt::After => bounds.bottom(),
             };
-            let y = if beside.is_some() && (list.top()..=list.bottom()).contains(&edge) {
-                layer = layer.child(
-                    div()
-                        .absolute()
-                        .top(edge - list.top() - px(1.))
-                        .left(px(target.indent() + STEM_X))
-                        .right_0()
-                        .h(px(2.))
-                        .rounded_full()
-                        .bg(rgb(c.green)),
-                );
-                edge
+            if landing.inline && edge >= list.top() && edge + px(ROW_HEIGHT) <= list.bottom() {
+                slot = Some(landing.index + 1);
+            } else if (list.top()..=list.bottom()).contains(&edge)
+                && (beside.is_some() || !target.folded)
+            {
+                layer = layer.child(insertion(edge - list.top(), target.indent(), c));
             } else {
                 layer = layer.child(
                     div()
@@ -313,24 +295,57 @@ impl Shell {
                         .border_1()
                         .border_color(rgb(c.green).alpha(0.6)),
                 );
-                hovered.center().y
-            };
-            let tip = branch_tip(landing.index, incoming, c);
-            preview = preview.child(
-                gpui::anchored()
-                    .position(point(list.right() - px(3.), y - px(16.)))
-                    .snap_to_window_with_margin(px(6.))
-                    .child(tip),
-            );
+            }
         }
-        Some(preview.child(gpui::anchored().position(list.origin).child(layer)))
+
+        // A quick return to a visible slot reverses the same spring.
+        let mut title = None;
+        for index in scroll.top_item()..=scroll.bottom_item() {
+            let Some(page) = RailRow::branch_slot(rows, index) else {
+                continue;
+            };
+            let Some(bounds) = self.sidebar_bounds(index) else {
+                continue;
+            };
+            let name =
+                title.get_or_insert_with(|| gpui::SharedString::from(self.page_label(visit.id)));
+            let incoming = row()
+                .h(px(27.))
+                .gap(px(6.))
+                .px(px(7.))
+                .rounded(px(8.))
+                .bg(fade(rgb(c.active), rgb(c.active).alpha(0.35)))
+                .text_color(rgb(c.ink))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .child(self.site_icon(&visit.url, 16., cx))
+                .child(label(name.clone()).flex_1());
+            layer = layer.child(inline_branch(
+                index,
+                bounds.top() - list.top(),
+                page,
+                slot == Some(index),
+                incoming,
+                c,
+            ));
+        }
+        Some(div().child(gpui::anchored().position(list.origin).child(layer)))
     }
+}
+
+pub(super) fn fade(left: gpui::Rgba, right: gpui::Rgba) -> gpui::Background {
+    gpui::linear_gradient(
+        90.,
+        gpui::linear_color_stop(left, 0.),
+        gpui::linear_color_stop(right, 1.),
+    )
 }
 
 fn inline_branch(
     index: usize,
     top: Pixels,
     page: PageRow,
+    active: bool,
     incoming: Div,
     c: theme::Colors,
 ) -> impl IntoElement {
@@ -342,72 +357,98 @@ fn inline_branch(
     } else {
         16.
     };
-    let twig = Guide {
-        stem: None,
-        elbow: Some(Elbow::Leaf),
-    };
-    let branch = div()
-        .absolute()
-        .top(px(-length))
-        .w_full()
-        .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .left(px(stem - 0.9))
-                .w(px(1.8))
-                .h(px(length))
-                .bg(rgb(c.green)),
-        )
-        .child(twig.draw(page.indent(), false, c).top(px(length)))
-        .with_spring("grow", spring(true).from(false.into()), move |d, t| {
-            d.h(px((length + ROW_HEIGHT) * t.0))
-        });
+    let growth = SpringAnimation::new(SpringConfig::new(361., 38., 1.))
+        .to(AnimationPhase::from(active))
+        .from(false.into());
     div()
-        .id(("branch-slot", index))
         .absolute()
         .top(top)
         .w_full()
         .h(px(ROW_HEIGHT))
-        .bg(rgb(c.tile))
         .rounded_b(px(8.))
-        .when(page.count == 1, |slot| {
-            slot.child(
-                div()
+        .with_spring(("branch-slot", index), growth, move |slot, t| {
+            if t.0 == 0. {
+                return slot;
+            }
+            let cover = t.interpolate_between_clamped(0.12..=0.41, 0., 1.);
+            let reach = t.interpolate_between_clamped(0.0..=0.65, 0., 1.);
+            let open = t.interpolate_between_clamped(0.59..=0.94, 0., 1.);
+            let reveal = t.interpolate_between_clamped(0.41..=1., 0., 1.);
+            let branch = div()
+                .absolute()
+                .top(px(-length))
+                .w_full()
+                .h(px(length + ROW_HEIGHT))
+                .opacity(t.interpolate_between_clamped(0.0..=0.27, 0., 1.))
+                .child(stroke(AnimationPhase(1.), c, move |path, origin| {
+                    let at = |x, y| origin + point(px(stem + x), px(y));
+                    let bend = length + 8.;
+                    let end = (bend + 12.) * reach;
+                    path.move_to(at(0., 0.));
+                    path.line_to(at(0., end.min(bend)));
+                    if end > bend {
+                        let p = (end - bend) / 12.;
+                        path.curve_to(
+                            at(11. * p * p, bend + 8. * p * (2. - p)),
+                            at(0., bend + 8. * p),
+                        );
+                    }
+                }))
+                .child(leaf(stem + 10., length + 16., c.green, open))
+                .when(page.count == 1, |branch| {
+                    branch.child(
+                        div()
+                            .absolute()
+                            .left(px(stem - 2.5))
+                            .top(px(-2.5))
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(rgb(c.green)),
+                    )
+                });
+            slot.bg(rgb(c.tile).alpha(cover)).child(branch).child(
+                incoming
                     .absolute()
-                    .left(px(stem - 2.5))
-                    .top(px(-length - 2.5))
-                    .size(px(5.))
-                    .rounded_full()
-                    .bg(rgb(c.green)),
+                    .top(px(2.5))
+                    .right(px(6.))
+                    .left(px(page.indent() + 26. + 10. * reveal))
+                    .opacity(reveal),
             )
         })
-        .child(branch)
-        .child(incoming.absolute().top(px(2.5)).right(px(6.)).with_spring(
-            "incoming",
-            spring(true).from(false.into()),
-            move |tab, t| {
-                let reveal = t.interpolate_between_clamped(0.35..=1., 0., 1.);
-                tab.left(px(page.indent() + 27. + 9. * reveal))
-                    .opacity(reveal)
-            },
-        ))
 }
 
-fn branch_tip(index: usize, incoming: Div, c: theme::Colors) -> impl IntoElement {
-    row()
-        .child(drawing(r#"<path d="M1 6C14 6 6 18 21 18" stroke-width="2"/><path d="M13 16Q13 10 21 9Q21 15 13 16" stroke="none" fill="currentColor"/>"#, 24., 24.)
-            .text_color(rgb(c.green)))
-        .child(incoming.w(px(184.)).h(px(32.)).shadow_md()
-            .border_1().border_color(rgb(c.green).alpha(0.6)))
-        .with_spring(("incoming", index), spring(true).from(false.into()), |tab, t| {
-            tab.relative().top(px(t.interpolate(4., 7.))).opacity(t.0)
+fn insertion(top: Pixels, indent: f32, c: theme::Colors) -> impl IntoElement {
+    let green = rgb(c.green);
+    let glide = SpringAnimation::new(SpringConfig::new(2304., 96., 1.))
+        .to(top)
+        .with_epsilon(0.1);
+    div()
+        .absolute()
+        .top(top - px(1.))
+        .left(px(indent + STEM_X))
+        .right(px(5.))
+        .h(px(2.))
+        .with_spring("edge", glide, move |d, y| {
+            // Only the leaf travels. Keep the line on the exact edge that a release will use.
+            let offset = f32::from(y - top);
+            let near = (1. - offset.abs() / ROW_HEIGHT).max(0.);
+            d.child(leaf(0., 1. + offset, c.green, near)).child(
+                div()
+                    .h_full()
+                    .rounded_full()
+                    .bg(fade(green, green.alpha(0.12)))
+                    .with_spring("extend", spring(true).from(false.into()), move |line, t| {
+                        let reach = t.0 * near.powi(3);
+                        line.w(gpui::relative(0.08 + 0.92 * reach))
+                            .opacity(0.5 + 0.5 * reach)
+                    }),
+            )
         })
 }
 
 fn cut_branch(page: PageRow, top: Pixels, selected: bool, c: theme::Colors) -> impl IntoElement {
     let base = rgb(if page.grouped { c.tile } else { c.chrome });
-    let dim = base.alpha(0.6);
+    let dim = base.alpha(0.52);
     let cover = if selected {
         rgb(c.active).blend(dim)
     } else {
@@ -419,15 +460,17 @@ fn cut_branch(page: PageRow, top: Pixels, selected: bool, c: theme::Colors) -> i
         .top(top)
         .w_full()
         .h(px(ROW_HEIGHT))
-        .child(div().absolute().inset_0().bg(dim))
-        .child(div().absolute().left(px(x + 1.)).top(px(7.)).w(px(21.)).h(px(18.)).bg(cover))
-        .child(drawing(r#"<path d="M1 3Q1 11 9 11H10M12 8L10 14" stroke-width="1.6"/>"#, 16., 18.)
-            .text_color(rgb(c.green)).absolute().left(px(x - 1.)).top(px(5.)))
-        .child(drawing(r#"<path d="M1 6Q0 1 7 0Q7 6 1 6M4 8Q7 6 11 10Q6 12 4 8" fill="currentColor" stroke="none"/>"#, 12., 12.)
-            .text_color(rgb(c.green)).absolute()
-            .with_spring("snip", spring(true).from(false.into()), move |leaves, t| {
-                leaves.left(px(x + t.interpolate(10., 14.))).top(px(t.interpolate(11., 3.))).opacity(t.0)
-            }))
+        .with_spring("snip", spring(true).from(false.into()), move |d, t| {
+            d.opacity(t.interpolate_between_clamped(0.0..=0.65, 0., 1.))
+                .child(div().absolute().inset_0().bg(dim))
+                .child(div().absolute().left(px(x + 1.)).top(px(7.)).w(px(21.)).h(px(18.)).bg(cover))
+                .child(drawing(r#"<path d="M1 3Q1 11 9 11H10M12 8L10 14" stroke-width="1.6"/>"#, 16., 18.)
+                    .text_color(rgb(c.green)).absolute().left(px(x - 1.)).top(px(5.)))
+                .child(drawing(r#"<path d="M1 6Q0 1 7 0Q7 6 1 6M4 8Q7 6 11 10Q6 12 4 8" fill="currentColor" stroke="none"/>"#, 12., 12.)
+                    .text_color(rgb(c.green)).absolute()
+                    .left(px(x + t.interpolate(9., 14.))).top(px(t.interpolate(11., 3.)))
+                    .with_transformation(Transformation::rotate(radians(t.interpolate(-0.7, 0.)))))
+        })
 }
 
 #[cfg(test)]
@@ -459,7 +502,7 @@ mod tests {
             inline: true,
         };
         assert_eq!(Landing::find(&rows, tree, None), Some(slot));
-        assert_eq!(RailRow::branch_slot(&rows, 2), Some(page(1).id));
+        assert_eq!(RailRow::branch_slot(&rows, 2).unwrap().id, page(1).id);
         let insert = |index, at| Landing::find(&rows, tree, Some((page(index).id, at))).unwrap();
         assert!(insert(1, DropAt::After).inline);
         assert!(!insert(0, DropAt::After).inline);

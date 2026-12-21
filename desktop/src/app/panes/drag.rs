@@ -363,7 +363,7 @@ impl Shell {
             let beside = match target {
                 RailRow::Group(_) | RailRow::Draft(_) => return None,
                 RailRow::AddBranch(_) => {
-                    let row = RailRow::branch_slot(rows, index)?;
+                    let row = RailRow::branch_slot(rows, index)?.id;
                     if tree == drag.source {
                         if row == drag.visit {
                             return None;
@@ -556,21 +556,24 @@ impl Render for Preview {
         } else {
             Vec::new()
         };
-        let hint = if let Some(DropHit { action, bounds }) =
-            shell.tab_drop(self.drag, pointer, &rows)
-        {
-            let branch = match action {
-                SidebarDrop::Transfer { tree, beside } => Some((tree, beside)),
-                SidebarDrop::Row { row, at } if !shell.dragging_tree(self.drag) => {
-                    Some((self.drag.source, Some((row, at))))
-                }
-                _ => None,
+        let hit = shell.tab_drop(self.drag, pointer, &rows);
+        if !rows.is_empty() && !shell.dragging_tree(self.drag) {
+            let (destination, beside) = match &hit {
+                Some(DropHit {
+                    action: SidebarDrop::Transfer { tree, beside },
+                    bounds,
+                }) => (Some((*tree, *bounds)), *beside),
+                Some(DropHit {
+                    action: SidebarDrop::Row { row, at },
+                    bounds,
+                }) => (Some((self.drag.source, *bounds)), Some((*row, *at))),
+                _ => (None, None),
             };
-            if let Some((tree, beside)) = branch
-                && let Some(preview) = shell.branch_preview(&rows, page, tree, beside, bounds, cx)
-            {
+            if let Some(preview) = shell.branch_preview(&rows, page, destination, beside, cx) {
                 return overlay.child(preview);
             }
+        }
+        let hint = if let Some(DropHit { action, bounds }) = hit {
             let (at, text) = match action {
                 SidebarDrop::Row { row, at } => (Some(at), shell.page_label(row)),
                 SidebarDrop::Place { anchor, at } => {

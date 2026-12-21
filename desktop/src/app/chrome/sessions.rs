@@ -19,6 +19,10 @@ fn spring(target: impl Into<AnimationPhase>) -> SpringAnimation<AnimationPhase> 
     SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(target.into())
 }
 
+fn control_opacity(t: AnimationPhase) -> f32 {
+    t.interpolate_between_clamped(0.42..=0.94, 0., 1.)
+}
+
 fn disclosure(folded: bool, size: f32, color: u32) -> impl IntoElement {
     icon("forward", size, color).with_spring("disclosure", spring(!folded), |icon, phase| {
         icon.with_transformation(Transformation::rotate(radians(
@@ -612,7 +616,8 @@ impl Shell {
         &self,
         view: Stateful<Div>,
         item: SidebarItem,
-        summary: Option<Div>,
+        summary: Div,
+        hovered: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (id, tip) = match item {
@@ -651,26 +656,26 @@ impl Shell {
             .child(close);
         // Counts and pane labels share the space with the controls. Keep the hit
         // targets in place even when a click arrives in the same frame as hover.
-        let end = match summary {
-            Some(info) if !keyboard => row()
+        let end = if keyboard {
+            row()
+                .flex_shrink_0()
+                .gap_1()
+                .child(summary)
+                .child(actions)
+                .into_any_element()
+        } else {
+            row()
                 .relative()
                 .justify_end()
                 .flex_shrink_0()
                 .min_w(px(2. * ACTION_WIDTH + ACTION_GAP))
                 .h(px(26.))
-                .child(
-                    info.pr(px(5.))
-                        .group_hover("sidebar-row", |s| s.opacity(0.)),
-                )
-                .child(
-                    actions
-                        .absolute()
-                        .right_0()
-                        .opacity(0.)
-                        .group_hover("sidebar-row", |s| s.opacity(1.)),
-                ),
-            Some(info) => row().flex_shrink_0().gap_1().child(info).child(actions),
-            None => actions,
+                .with_spring("actions", spring(hovered), move |d, t| {
+                    let opacity = control_opacity(t);
+                    d.child(summary.pr(px(5.)).opacity(1. - opacity))
+                        .child(actions.absolute().right_0().opacity(opacity))
+                })
+                .into_any_element()
         };
         view.on_aux_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
             if e.is_middle_click() {
@@ -1214,9 +1219,10 @@ impl Shell {
         let keyboard = matches!(self.mode, Mode::Row { id: v, .. } if v == id)
             || (first && matches!(self.mode, Mode::Tab(v) if v==tree));
         let occupied = adding && self.pane_label(id).is_some();
+        let hovered = routes.hovered(id);
         let fill = if active {
             1.
-        } else if routes.hovered(id) && !occupied {
+        } else if hovered && !occupied {
             0.5
         } else {
             0.
@@ -1227,7 +1233,7 @@ impl Shell {
             } else {
                 format!("page-{id}")
             })
-            .group("sidebar-row")
+            .on_hover(|_, window, _| window.refresh())
             .h(px(ROW_HEIGHT))
             .pr(px(3.))
             .w_full()
@@ -1249,13 +1255,22 @@ impl Shell {
                 "fill",
                 spring(fill),
                 move |d, phase| {
+                    if phase.0 == 0. {
+                        return d;
+                    }
+                    if phase.0 == 1. {
+                        return d.bg(rgb(c.active));
+                    }
                     let hover = rgb(c.hover);
-                    let color = if phase.0 < 0.5 {
-                        hover.alpha(phase.0 * 2.)
-                    } else {
-                        phase.interpolate_between(0.5..=1., hover, rgb(c.active))
+                    let accent = hover.blend(rgb(c.green).alpha(0.09));
+                    let tint = |color: gpui::Rgba| {
+                        if phase.0 < 0.5 {
+                            color.alpha(phase.0 * 2.)
+                        } else {
+                            phase.interpolate_between(0.5..=1., color, rgb(c.active))
+                        }
                     };
-                    d.bg(color)
+                    d.bg(branches::fade(tint(accent), tint(hover)))
                 },
             ));
         if let Mode::Rename(target, input) = &self.mode
@@ -1317,8 +1332,9 @@ impl Shell {
                     super::row().w(px(18.)).justify_center().child(
                         icon("grip", 12., c.muted)
                             .when(!first, |i| i.relative().left(px(4.)))
-                            .opacity(0.)
-                            .group_hover("sidebar-row", |s| s.opacity(1.)),
+                            .with_spring("grip", spring(hovered), |icon, t| {
+                                icon.opacity(control_opacity(t))
+                            }),
                     ),
                 )
             })
@@ -1375,14 +1391,15 @@ impl Shell {
                 .flex_shrink_0()
                 .justify_center()
                 .when(adding_branch, |b| b.bg(rgb(c.active)))
-                .when(quiet, |b| {
-                    b.opacity(0.).group_hover("sidebar-row", |s| s.opacity(1.))
-                })
-                .child(icon("plus", 15., c.muted))
+                .child(icon("plus", 15., c.muted).with_spring(
+                    "plus",
+                    spring(!quiet || hovered),
+                    |icon, t| icon.opacity(control_opacity(t)),
+                ))
                 .tooltip(|_, cx| cx.new(|_| Tip("New branch    Ctrl+T".into())).into()),
             );
         }
-        row = self.row_actions(row, item, Some(summary), cx);
+        row = self.row_actions(row, item, summary, hovered, cx);
         if !adding {
             row = self.draggable_row(row, id, cx);
         }
