@@ -6,6 +6,7 @@ use canopy_desktop::page::Frames;
 pub(super) struct HelperRun {
     pub page: Page,
     pub transfers: downloads::Transfers,
+    pub uploads: platform::uploads::Uploads,
 }
 
 pub(super) struct Streams {
@@ -37,6 +38,7 @@ impl HelperRun {
     ) -> Result<(State, capture::Capture, Streams)> {
         let mut command = helper.browser();
         let transfers = downloads::Transfers::attach(&mut command)?;
+        let uploads = platform::uploads::Uploads::attach(&mut command)?;
         let disconnected = platform::filter::attach(&mut command, blocker.clone())?;
         let audio_errors = platform::audio::attach(&mut command)?;
         let capture = capture::Capture::attach(&mut command)?;
@@ -53,7 +55,11 @@ impl HelperRun {
             audio_errors,
         };
         Ok((
-            State::Live(Box::new(Self { page, transfers })),
+            State::Live(Box::new(Self {
+                page,
+                transfers,
+                uploads,
+            })),
             capture,
             streams,
         ))

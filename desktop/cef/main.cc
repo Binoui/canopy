@@ -18,6 +18,7 @@
 #include "logins.h"
 #include "navigation.h"
 #include "permissions.h"
+#include "uploads.h"
 #include "worker.h"
 
 #include <bit>
@@ -113,6 +114,7 @@ class Session final : public CefBaseRefCounted {
 };
 
 class Page final : public CefClient,
+                   public CefDialogHandler,
                    public CefDownloadHandler,
                    public CefFocusHandler,
                    public CefRenderHandler,
@@ -169,6 +171,15 @@ class Page final : public CefClient,
 
     bool OnSetFocus(CefRefPtr<CefBrowser>, FocusSource) override {
         return !AcceptsInput();
+    }
+
+    CefRefPtr<CefDialogHandler> GetDialogHandler() override { return this; }
+
+    bool OnFileDialog(CefRefPtr<CefBrowser>, FileDialogMode mode, const CefString &, const CefString &,
+                      const std::vector<CefString> &, const std::vector<CefString> &, const std::vector<CefString> &,
+                      CefRefPtr<CefFileDialogCallback> callback) override {
+        files_.open(mode_ == Mode::Browser && AcceptsInput() ? navigation_.document() : 0, mode, callback);
+        return true;
     }
 
     CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return downloads_ ? this : nullptr; }
@@ -365,6 +376,7 @@ class Page final : public CefClient,
                      const CefString &failed_url) override {
         if (mode_ == Mode::Browser && frame->IsMain() && !closing_) {
             if (code != ERR_ABORTED) {
+                files_.cancel();
                 permissions_->document(0);
                 logins_->reset();
             }
@@ -411,6 +423,7 @@ class Page final : public CefClient,
             if (closing_ || (!Visible() && !navigation_.traversing() && session_.parked.contains(navigation_.document())) ||
                 !navigation_.allow(browser, request, redirect))
                 return true;
+            files_.cancel();
             permissions_->cancel();
             return false;
         }
@@ -596,6 +609,7 @@ class Page final : public CefClient,
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+        files_.cancel();
         if (blocker_)
             CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
         permissions_->document(0);
@@ -680,6 +694,7 @@ class Page final : public CefClient,
     void Close() {
         if (!closing_ && browser_) {
             closing_ = true;
+            files_.cancel();
             if (downloads_)
                 downloads_->active = false;
             if (logins_)
@@ -779,6 +794,7 @@ class Page final : public CefClient,
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
                                 std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            files_.cancel();
             keyboard_ = {};
             session_.Detach(this);
             if (popup_)
@@ -916,12 +932,14 @@ class Page final : public CefClient,
     }
 
     void Blur() {
+        files_.cancel();
         auto host = browser_->GetHost();
         keyboard_.Blur(*host);
         host->SetFocus(false);
     }
 
     void DocumentChanged(int previous) {
+        files_.cancel();
         keyboard_ = {};
         favicon_.clear();
         favicon_requested_ = false;
@@ -945,6 +963,7 @@ class Page final : public CefClient,
     const CefRefPtr<Blocker> blocker_;
     const CefRefPtr<Audio> audio_;
     Navigation navigation_;
+    FileChooser files_;
     Keyboard keyboard_;
     CefRefPtr<Permissions> permissions_ = new Permissions;
     const CefRefPtr<Downloads> downloads_ =
@@ -1130,6 +1149,12 @@ void Session::Input(const std::string &line) {
             reference->Input(line);
     }
     int document, request, muted, offset = 0;
+    if (sscanf(line.c_str(), "files %d %d %n", &document, &request, &offset) == 2) {
+        auto page = Focused();
+        if (page->AcceptsInput() && page->navigation_.document() == document)
+            page->files_.reply(document, request, std::string_view(line).substr(offset));
+        return;
+    }
     if (sscanf(line.c_str(), "prune %d", &document) == 1) {
         auto it = parked.find(document);
         auto page = it == parked.end() ? active : it->second;

@@ -7,6 +7,7 @@ pub(super) mod location;
 mod migration;
 pub(super) mod notifications;
 pub(super) mod pointer;
+pub(super) mod uploads;
 
 use anyhow::{Context, Result, ensure};
 use canopy::{
