@@ -5,8 +5,7 @@ key() { "$V" key "$1"; }
 settings() { key ctrl+comma; }
 open_window "$url/theme"
 expect Dark
-"$V" click 1235 20
-"$V" click 1105 331
+settings
 "$V" shot dark window
 key Right
 expect Light
@@ -94,7 +93,7 @@ expect Filled
 echo 'PASS forwarded search kept vault focus, manage while off, undo, restart and re-enable'
 settings
 "$V" resize 740 480
-key shift+Tab
+"$V" key Down Down Down Down Down Down
 "$V" shot compact window
 key Return
 "$V" shot compact-vault window
