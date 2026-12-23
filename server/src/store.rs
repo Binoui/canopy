@@ -14,13 +14,13 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use crate::config::SignupMode;
 use crate::crypto::{ct_eq_32, generate_code, generate_token, sha256};
 use crate::domain::{
-    AccountId, AuthContext, DeviceId, DeviceMetaBytes, DigestBytes, Email, ItemKind,
+    AccountId, AssetRequest, AuthContext, DeviceId, DeviceMetaBytes, DigestBytes, Email, ItemKind,
     ResetTokenPurpose, ValidatedKdf, WrappedKeyBytes,
 };
 use crate::error::ApiError;
 use crate::SCHEMA;
 
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 /// Fixed quota charge per row in `items` to bound durable row and B-tree index
 /// overhead (account_id, device_id, seq, kind, epoch, 32-byte digest, stored_at,
 /// record header, and primary-key index entry).
@@ -148,8 +148,15 @@ impl Store {
             .context("Failed to read SQLite schema version")?;
         match user_version {
             SCHEMA_VERSION => {}
-            1 => {
-                migrate_v1_to_v2(&tx).context("Failed to migrate sync server schema v1 -> v2")?;
+            1 | 2 => {
+                if user_version == 1 {
+                    migrate_v1_to_v2(&tx)
+                        .context("Failed to migrate sync server schema v1 -> v2")?;
+                }
+                tx.execute_batch(
+                    "ALTER TABLE accounts ADD COLUMN asset_used_bytes INTEGER NOT NULL DEFAULT 0;",
+                )
+                .context("Failed to migrate sync server schema v2 -> v3")?;
             }
             0 => {
                 let table_count: i64 = tx
@@ -166,10 +173,6 @@ impl Store {
                         path.display()
                     );
                 }
-                tx.execute_batch(SCHEMA)
-                    .context("Failed to initialize sync server schema")?;
-                tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
-                    .context("Failed to record sync server schema version")?;
             }
             other => {
                 bail!(
@@ -177,6 +180,12 @@ impl Store {
                     path.display()
                 );
             }
+        }
+        if user_version != SCHEMA_VERSION {
+            tx.execute_batch(SCHEMA)
+                .context("Failed to initialize sync server schema")?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .context("Failed to record sync server schema version")?;
         }
         // A restart discards pending pairings. They never enter account backups.
         tx.execute_batch(
@@ -1211,6 +1220,11 @@ impl Store {
             )
             .map_err(db_err)?;
             tx.execute(
+                "DELETE FROM assets WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
                 "DELETE FROM device_cursors WHERE account_id = ?1",
                 params![account_id],
             )
@@ -1254,7 +1268,7 @@ impl Store {
 
             tx.execute(
                 "UPDATE accounts
-                 SET key_epoch = ?1, used_bytes = ?2,
+                 SET key_epoch = ?1, used_bytes = ?2, asset_used_bytes = 0,
                      kdf = ?3, auth_hash = ?4, wrapped_key = ?5,
                      cred_version = cred_version + 1,
                      recovery_auth_hash = NULL, recovery_wrapped_key = NULL
@@ -1300,6 +1314,79 @@ impl Store {
                 has_recovery: false,
             };
             Ok((account_id, session))
+        })
+    }
+
+    pub(crate) fn put_asset(
+        &self,
+        req: &AssetRequest,
+        body: &[u8],
+    ) -> Result<PutOutcome, ApiError> {
+        self.write_tx(|tx| {
+            ensure_asset_access_tx(tx, req)?;
+            let account = &req.auth.account_id;
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assets WHERE account_id = ?1 AND id = ?2)",
+                    params![account, req.id],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if exists {
+                return Ok(PutOutcome::Duplicate);
+            }
+            let charged = tx
+                .execute(
+                    "UPDATE accounts SET asset_used_bytes = asset_used_bytes + ?2
+                     WHERE id = ?1 AND quota_bytes - asset_used_bytes >= ?2",
+                    params![account, body.len()],
+                )
+                .map_err(db_err)?;
+            if charged == 0 {
+                return Err(ApiError::insufficient_storage("asset quota exceeded"));
+            }
+            tx.execute(
+                "INSERT INTO assets (account_id, id, body) VALUES (?1, ?2, ?3)",
+                params![account, req.id, body],
+            )
+            .map_err(db_err)?;
+            Ok(PutOutcome::Created)
+        })
+    }
+
+    pub(crate) fn get_asset(&self, req: &AssetRequest) -> Result<Vec<u8>, ApiError> {
+        self.read_tx(|tx| {
+            ensure_asset_access_tx(tx, req)?;
+            tx.query_row(
+                "SELECT body FROM assets WHERE account_id = ?1 AND id = ?2",
+                params![req.auth.account_id, req.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| ApiError::not_found("asset not found"))
+        })
+    }
+
+    pub(crate) fn delete_asset(&self, req: &AssetRequest) -> Result<(), ApiError> {
+        self.write_tx(|tx| {
+            ensure_asset_access_tx(tx, req)?;
+            let size: Option<i64> = tx
+                .query_row(
+                    "DELETE FROM assets WHERE account_id = ?1 AND id = ?2 RETURNING length(body)",
+                    params![req.auth.account_id, req.id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some(size) = size {
+                tx.execute(
+                    "UPDATE accounts SET asset_used_bytes = asset_used_bytes - ?2 WHERE id = ?1",
+                    params![req.auth.account_id, size],
+                )
+                .map_err(db_err)?;
+            }
+            Ok(())
         })
     }
 
@@ -1879,6 +1966,21 @@ fn enroll_device_tx(
     .map_err(db_err)?;
 
     Ok(token)
+}
+
+fn ensure_asset_access_tx(tx: &Transaction<'_>, req: &AssetRequest) -> Result<(), ApiError> {
+    ensure_session_active_tx(tx, &req.auth)?;
+    let epoch: u32 = tx
+        .query_row(
+            "SELECT key_epoch FROM accounts WHERE id = ?1",
+            params![req.auth.account_id],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if epoch != req.epoch {
+        return Err(ApiError::gone("stale key epoch"));
+    }
+    Ok(())
 }
 
 fn ensure_session_active_tx(tx: &Transaction<'_>, auth: &AuthContext) -> Result<(), ApiError> {

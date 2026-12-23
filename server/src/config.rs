@@ -7,7 +7,7 @@ use url::Url;
 
 pub const DEFAULT_LISTEN_PORT: u16 = 8787;
 pub const DEFAULT_QUOTA_BYTES: u64 = 256 * 1024 * 1024;
-pub const DEFAULT_MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
+pub use canopy_sync_wire::DEFAULT_MAX_BODY_BYTES;
 pub const DEFAULT_SERVER_HASH_M_KIB: u32 = 19_456;
 pub const DEFAULT_SERVER_HASH_T: u32 = 2;
 pub const DEFAULT_SERVER_HASH_P: u32 = 1;

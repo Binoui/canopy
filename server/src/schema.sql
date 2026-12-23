@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     recovery_wrapped_key BLOB,
     quota_bytes INTEGER NOT NULL,
     used_bytes INTEGER NOT NULL DEFAULT 0,
+    asset_used_bytes INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     verified_at INTEGER
 );
@@ -81,6 +82,13 @@ CREATE TABLE IF NOT EXISTS items (
     digest BLOB NOT NULL,
     stored_at INTEGER NOT NULL,
     PRIMARY KEY (account_id, device_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    body BLOB NOT NULL,
+    PRIMARY KEY (account_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS reset_codes (
