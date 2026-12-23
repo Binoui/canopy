@@ -84,6 +84,7 @@ internal data class PopupChrome(
 @MainThread
 internal class PopupOverlay(
     private val layer: FrameLayout,
+    private val profile: WebViewProfile,
     private val main: Handler,
     private val requests: PageRequests,
     private val dialogs: WebDialogs,
@@ -136,7 +137,7 @@ internal class PopupOverlay(
         if (current != null) return false
         val transport = result.obj as? WebView.WebViewTransport ?: return false
 
-        val child = WebView(layer.context)
+        val child = WebView(layer.context).also(profile::bind)
         child.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true

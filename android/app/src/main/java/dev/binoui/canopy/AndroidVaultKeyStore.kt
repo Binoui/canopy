@@ -94,9 +94,11 @@ internal class AndroidVaultKeyStore internal constructor(
     private val secretsDir: File,
     private val keys: WrappingKeyStore,
     private val files: SecretFileIO,
+    private val aliasPrefix: String = DEFAULT_SECRET_PREFIX,
 ) : PlatformSecrets {
-    constructor(context: Context) : this(
-        secretsDir = File(context.noBackupFilesDir, "secrets"),
+    constructor(context: Context, storage: ProfileStorage) : this(
+        secretsDir = storage.secrets(context.noBackupFilesDir),
+        aliasPrefix = storage.secretPrefix,
         keys = SystemAndroidKeyStore(),
         files = AtomicSecretFileIO,
     )
@@ -195,11 +197,10 @@ internal class AndroidVaultKeyStore internal constructor(
 
     private fun fileFor(name: String): File = File(secretsDir, "$name.wrapped")
 
-    private fun aliasFor(name: String): String = "$ALIAS_PREFIX$name"
+    private fun aliasFor(name: String): String = "$aliasPrefix$name"
 
     private companion object {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val ALIAS_PREFIX = "dev.binoui.canopy.secrets.v1."
         const val AAD_DOMAIN = "canopy-secrets-v1"
         const val ENVELOPE_VERSION: Byte = 1
         const val IV_BYTES = 12

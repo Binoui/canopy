@@ -174,6 +174,7 @@ internal class PasswordsController internal constructor(
 
     private val surfaceIds = AtomicLong(0L)
     private val ready = CompletableDeferred<VaultBackend?>()
+    private var nativeVault: MobileVault? = null
     private val registrations = LinkedHashMap<Long, SurfaceRegistration>()
     private val activeSurfaces = LinkedHashSet<Long>()
     private val sweepDeadlines = HashMap<Long, Long>()
@@ -196,6 +197,7 @@ internal class PasswordsController internal constructor(
 
     constructor(
         application: Application,
+        storage: ProfileStorage,
         scope: CoroutineScope,
         worker: CoroutineDispatcher,
         attachVault: ((MobileVault) -> Unit)? = null,
@@ -204,8 +206,8 @@ internal class PasswordsController internal constructor(
         worker = worker,
         openBackend = {
             val vault = MobileVault.open(
-                application.filesDir.absolutePath,
-                AndroidVaultKeyStore(application),
+                storage.directory.absolutePath,
+                AndroidVaultKeyStore(application, storage),
             )
             MobileVaultBackend(vault)
         },
@@ -220,6 +222,7 @@ internal class PasswordsController internal constructor(
             val opened = try {
                 withContext(worker) {
                     val backend = openBackend()
+                    nativeVault = backend.mobileVault
                     val script = backend.loginFieldsScript()
                     val entries = backend.entries("")
                     val neverSaves = backend.neverSaves()
@@ -258,6 +261,18 @@ internal class PasswordsController internal constructor(
                 withContext(worker) { hook(opened.backend) }
             }
         }
+    }
+
+    fun closeVault() {
+        nativeVault?.close()
+        nativeVault = null
+    }
+
+    @MainThread
+    fun stop() {
+        foreground = false
+        secretClipboard.close()
+        sweepJob?.cancel()
     }
 
     @MainThread

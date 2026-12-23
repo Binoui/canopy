@@ -16,7 +16,7 @@ atlas_tabs() {
 open_window "$site/Atlas"
 expect Atlas
 atlas=$(sql 'select current_id from session')
-"$V" click 1261 20
+key ctrl+alt+s
 address "$site/Beta"
 expect Beta
 "$V" click 309 20
@@ -41,7 +41,7 @@ expect Atlas
 "$V" click 844 20
 expect Atlas
 echo 'PASS disabled Back and Forward leave the other pane focused'
-"$V" click 674 20
+"$V" click 642 20
 "$V" type "$site/Delta"
 key Return
 expect Atlas
@@ -100,7 +100,7 @@ key ctrl+alt+s
 address "$site/Golf"
 expect Golf
 key ctrl+alt+Left
-"$V" click 674 20
+"$V" click 642 20
 "$V" shot picker window
 key Right
 key Left

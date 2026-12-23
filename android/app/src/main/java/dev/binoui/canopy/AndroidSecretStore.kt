@@ -36,7 +36,7 @@ internal interface VaultCipher {
 }
 
 internal class KeystoreVaultCipher(
-    private val keyAlias: String = KEY_ALIAS,
+    private val keyAlias: String,
 ) : VaultCipher {
     override fun encrypt(plaintext: ByteArray): EncryptedVault = mapCryptoErrors {
         val key = loadOrCreateKey()
@@ -105,7 +105,6 @@ internal class KeystoreVaultCipher(
 
     private companion object {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "canopy_sync_vault_v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val AES_KEY_BITS = 256
         const val GCM_IV_BYTES = 12
@@ -115,7 +114,7 @@ internal class KeystoreVaultCipher(
 
 internal class AndroidSecretStore(
     private val filesDir: File,
-    private val cipher: VaultCipher = KeystoreVaultCipher(),
+    private val cipher: VaultCipher,
 ) : SyncSecretStore {
     private val lock = Any()
     private val vaultFile = File(filesDir, VAULT_FILE_NAME)

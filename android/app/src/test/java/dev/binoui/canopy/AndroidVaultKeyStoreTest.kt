@@ -12,6 +12,7 @@ import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import uniffi.canopy_android.LocalProfile
 import uniffi.canopy_android.SecretFailure
 
 class AndroidVaultKeyStoreTest {
@@ -45,6 +46,25 @@ class AndroidVaultKeyStoreTest {
         override fun delete(file: File) {
             file.delete()
         }
+    }
+
+    @Test
+    fun clearingOneProfilesLoginSlotPreservesTheOtherProfilesKeyAndFile() {
+        val keys = MemoryKeyStore()
+        fun store(id: String): AndroidVaultKeyStore {
+            val storage = ProfileStorage(LocalProfile(id, "User", 0u, tempFolder.root.path))
+            return AndroidVaultKeyStore(storage.secrets(tempFolder.root), keys, PlainFileIO, storage.secretPrefix)
+        }
+        val personal = store("default")
+        val work = store("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        personal.save("logins", byteArrayOf(1))
+        assertNull(work.load("logins"))
+        work.save("logins", byteArrayOf(2))
+        assertArrayEquals(byteArrayOf(1), personal.load("logins"))
+        assertArrayEquals(byteArrayOf(2), work.load("logins"))
+        work.clear("logins")
+        assertNull(work.load("logins"))
+        assertArrayEquals(byteArrayOf(1), personal.load("logins"))
     }
 
     @Test

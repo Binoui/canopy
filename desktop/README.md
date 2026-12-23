@@ -203,6 +203,18 @@ Canopy lists executable `canopy-login-NAME` helpers next to the browser or on `P
 
 ### Profile
 
+Click the colored initial in the toolbar or press **Ctrl+Shift+P**. Choose a name to switch, or choose **Add profile** to start with an empty browser. Use **Rename** to give your existing **Personal** profile a different name. You can also use the arrow keys to select a profile, **F2** to rename it and **Enter** to open it.
+
+Turn on **Ask at startup** to choose a profile before Canopy opens any page. Links sent to the startup picker wait for your choice. With this setting off, Canopy opens the last profile you used.
+
+Each profile keeps its own tabs, history, bookmarks, website data, password vault, preferences and Sync setup. Save unfinished forms and let active downloads finish before switching. Canopy reloads the page when you return. If the previous profile is still saving, try again in a moment.
+
+Anyone using the same Linux account can switch profiles. Files saved to Downloads remain accessible outside Canopy.
+
+The original profile keeps its files in place. Each additional profile has a directory under `profiles/`. The local `profiles.json` in the original directory records names, colors, the last choice and the startup setting. An explicit `--data-dir` has its own profile list.
+
+#### How Canopy finds the original profile
+
 On Linux the data home is `$XDG_DATA_HOME`, normally `~/.local/share`. Canopy opens profiles in place. The directory determines which vault and Sync installation own the forest.
 
 | What exists on first launch | What opens by default |
@@ -277,7 +289,7 @@ Run `desktop/check-background-audio` to test switching trees, returning to a liv
 
 Run `desktop/check-capture` to test device grants and shutdown with FFmpeg test sources. Run `desktop/check-capture-devices` for input selection and format negotiation. Run `desktop/check-desktop` to test notifications and location on a private D-Bus session. It requires Python's D-Bus and GLib bindings. Run `desktop/check-worker` for service worker delivery and stale replies. These tests use private profiles and require no physical devices or location provider.
 
-Run `desktop/check-input` to check French dead keys, held keys, shortcuts and plain-text clipboard operations in a page, a popup and a reference pane. Run `desktop/check-ime` with Fcitx 5, its Unicode and Classic UI addons, and Python Xlib to check candidate placement and insertion. The helper sends selected text to the desktop only after a copy or cut request. The keyboard handler uses logical keys because GPUI does not expose physical scan codes.
+Run `desktop/check-input` to check French dead keys, held keys, shortcuts and plain-text clipboard operations in a page, a popup and a reference pane. Run `desktop/check-ime` with Fcitx 5, its Unicode and Classic UI addons, and Python Xlib to check candidate placement and insertion. The helper sends selected text to the desktop for Copy and Cut. A secure page can also copy plain text with `document.execCommand("copy")` during a direct click in the focused page. This does not grant clipboard read access. For games and other sites that use `KeyboardEvent.code`, Canopy infers key positions from the active XKB layout. GPUI does not expose physical scan codes, so custom remaps, keypad keys and right-side modifiers can be ambiguous. Unknown layouts fall back to US positions.
 
 Run `desktop/check-clicks` to check that single, double and triple clicks reach a page and a popup.
 

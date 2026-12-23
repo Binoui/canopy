@@ -126,7 +126,7 @@ private val DarkColors = darkColorScheme(
 internal val LocalCanopyDarkTheme = staticCompositionLocalOf { false }
 
 @Composable
-private fun CanopyTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
+internal fun CanopyTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalCanopyDarkTheme provides darkTheme) {
         MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, content = content)
     }

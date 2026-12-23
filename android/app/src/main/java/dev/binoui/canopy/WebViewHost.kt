@@ -87,6 +87,7 @@ internal class WebViewHost(
     private val container: FrameLayout,
     private val popupsLayer: FrameLayout,
     private val pictures: MapPictures,
+    private val profile: WebViewProfile,
     private val fullscreen: FullscreenVideo,
     private val port: ActivityPort,
     private val downloads: Downloads,
@@ -122,6 +123,7 @@ internal class WebViewHost(
     )
     private val popups: PopupOverlay = PopupOverlay(
         layer = popupsLayer,
+        profile = profile,
         main = main,
         requests = requests,
         dialogs = dialogs,
@@ -327,16 +329,7 @@ internal class WebViewHost(
             live.clearCache(true)
             return true
         }
-        if (popups.clearCache()) {
-            return true
-        }
-        val temporary = WebView(container.context)
-        try {
-            temporary.clearCache(true)
-        } finally {
-            temporary.destroy()
-        }
-        return true
+        return popups.clearCache()
     }
 
     fun close() {
@@ -348,6 +341,7 @@ internal class WebViewHost(
         dialogChrome = null
         if (find.open) find.close()
         views.keys.toList().forEach(::retire)
+        main.removeCallbacksAndMessages(null)
         onChrome(EngineChrome())
     }
 
@@ -489,7 +483,7 @@ internal class WebViewHost(
             }
         }
 
-        val webView = ObservingWebView()
+        val webView = ObservingWebView().also(profile::bind)
         private val defaultUserAgent = webView.settings.userAgentString.orEmpty()
         val slot = WebViewSlot(key, webView, send)
         val blocking = RequestBlocking(blocksSubresource)
@@ -998,7 +992,7 @@ internal class WebViewHost(
             }
 
             override fun onHideCustomView() {
-                fullscreen.hide(key)
+                if (slot.alive) fullscreen.hide(key)
             }
 
             override fun onReceivedIcon(view: WebView, icon: Bitmap) {

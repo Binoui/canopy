@@ -14,6 +14,10 @@ import android.widget.FrameLayout
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import androidx.fragment.app.FragmentActivity
@@ -21,13 +25,14 @@ import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ThemeMode
 
 class MainActivity : FragmentActivity() {
-    private val browser get() = (application as CanopyApplication).browser
+    private val profiles get() = (application as CanopyApplication).profiles
+    private var attached: BrowserController? = null
+    private var started = false
     private val fullscreen = FullscreenVideo(this)
-    private val activityPort = ActivityPortImpl(this)
     private val timezoneReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_TIMEZONE_CHANGED) {
-                browser.send(BrowserInput.LocalZone(localZone()))
+                attached?.send(BrowserInput.LocalZone(localZone()))
             }
         }
     }
@@ -40,13 +45,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         resolvedDark = isSystemNight(resources.configuration)
         applySystemBars(resolvedDark)
-        val pages = PullToRefreshFrameLayout(this)
-        val popups = FrameLayout(this)
-        attachment = browser.attach(pages, popups, fullscreen, activityPort)
-        browser.setPageAppearance(attachment, resolvedDark)
         extractIncomingUrl(intent, restored = savedInstanceState != null)?.let { url ->
             setIntent(Intent(Intent.ACTION_MAIN))
-            browser.send(BrowserInput.Incoming(url))
+            profiles.links.receive(url)
         }
         ContextCompat.registerReceiver(
             this,
@@ -55,13 +56,36 @@ class MainActivity : FragmentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         setContent {
-            CanopyScreen(
-                browser = browser,
-                pages = pages,
-                popups = popups,
-                applyTheme = ::applyTheme,
-                pinch = { zoomPinch = it },
-            )
+            val screen = profiles.screen
+            val browser = screen.browser
+            if (browser != null) key(profiles.registry?.activeId, browser) {
+                val pages = remember { PullToRefreshFrameLayout(this) }
+                val popups = remember { FrameLayout(this) }
+                DisposableEffect(browser) {
+                    val port = ActivityPortImpl(this@MainActivity)
+                    val owner = browser.attach(pages, popups, fullscreen, port)
+                    attachment = owner
+                    attached = browser
+                    browser.setPageAppearance(owner, resolvedDark)
+                    if (started) browser.setForeground(owner, true)
+                    profiles.links.flush()
+                    onDispose {
+                        browser.detach(owner)
+                        port.close()
+                        attached = null
+                    }
+                }
+                CompositionLocalProvider(LocalProfileHost provides profiles) {
+                    CanopyScreen(
+                        browser = browser,
+                        pages = pages,
+                        popups = popups,
+                        applyTheme = { mode, dark -> if (attached === browser) applyTheme(mode, dark) },
+                        pinch = { zoomPinch = it },
+                    )
+                }
+            }
+            if (screen !is ProfileScreen.Browsing) ProfileChooser(profiles)
         }
     }
 
@@ -70,7 +94,7 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         extractIncomingUrl(intent, restored = false)?.let { url ->
             setIntent(Intent(Intent.ACTION_MAIN))
-            browser.send(BrowserInput.Incoming(url))
+            profiles.links.receive(url)
         }
     }
 
@@ -81,7 +105,7 @@ class MainActivity : FragmentActivity() {
             getSystemService(UiModeManager::class.java)?.setApplicationNightMode(Appearance.nightMode(mode))
         }
         applySystemBars(dark)
-        browser.setPageAppearance(attachment, dark)
+        attached?.setPageAppearance(attachment, dark)
     }
 
     private fun applySystemBars(dark: Boolean) {
@@ -93,7 +117,8 @@ class MainActivity : FragmentActivity() {
         (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (!fullscreen.active && browser.engine.value.popup == null && zoomPinch?.handle(event) {
+        if (!fullscreen.active && profiles.screen is ProfileScreen.Browsing &&
+            attached?.engine?.value?.popup == null && zoomPinch?.handle(event) {
                 val cancel = MotionEvent.obtain(event)
                 cancel.action = MotionEvent.ACTION_CANCEL
                 try {
@@ -108,7 +133,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        browser.setForeground(attachment, true)
+        started = true
+        attached?.setForeground(attachment, true)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -117,19 +143,19 @@ class MainActivity : FragmentActivity() {
         resolvedDark = Appearance.dark(themeMode, isSystemNight(newConfig))
         applySystemBars(resolvedDark)
         fullscreen.updateInsets()
-        browser.setPageAppearance(attachment, resolvedDark)
+        attached?.setPageAppearance(attachment, resolvedDark)
     }
 
     override fun onStop() {
-        browser.saveScroll(attachment)
-        browser.setForeground(attachment, false)
+        started = false
+        attached?.saveScroll(attachment)
+        attached?.setForeground(attachment, false)
         super.onStop()
     }
 
     override fun onDestroy() {
         unregisterReceiver(timezoneReceiver)
-        activityPort.close()
-        browser.detach(attachment)
+        attached?.detach(attachment)
         super.onDestroy()
     }
 }

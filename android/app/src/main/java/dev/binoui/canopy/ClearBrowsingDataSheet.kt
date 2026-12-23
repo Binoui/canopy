@@ -1,8 +1,6 @@
 package dev.binoui.canopy
 
 import android.content.Context
-import android.webkit.CookieManager
-import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.annotation.MainThread
 import androidx.compose.foundation.layout.Arrangement
@@ -150,10 +148,11 @@ internal class ClearBrowsingDataDispatcher(
 @MainThread
 internal class AndroidBrowsingDataStore(
     private val context: Context,
+    private val profile: WebViewProfile,
     private val clearAttachedWebViewsCache: () -> Boolean,
 ) : BrowsingDataStore {
     override fun clearCookies(onComplete: () -> Unit) {
-        val manager = CookieManager.getInstance()
+        val manager = profile.cookies
         manager.removeAllCookies {
             runCatching { manager.flush() }
             onComplete()
@@ -161,13 +160,14 @@ internal class AndroidBrowsingDataStore(
     }
 
     override fun clearSiteStorage() {
-        WebStorage.getInstance().deleteAllData()
+        profile.siteStorage.deleteAllData()
     }
 
     override fun clearCache() {
         if (clearAttachedWebViewsCache()) return
         val fallback = WebView(context)
         try {
+            profile.bind(fallback)
             fallback.clearCache(true)
         } finally {
             fallback.destroy()

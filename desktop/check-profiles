@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+trap 'echo "Failure on line $LINENO" >&2; "$V" shot failure window' ERR
+root=$db
+registry="$profile/profiles.json"
+open_window "$url/login"
+expect Login
+"$V" type tester
+"$V" key Tab
+"$V" type sample-test-login
+expect Filled
+"$V" key Return
+expect Welcome
+"$V" click 978 165
+logins() {
+    sqlite3 -readonly -cmd '.timeout 1500' "$(dirname "$db")/logins.sqlite3" "select count(*) from items where kind='login'"
+}
+for _ in {1..30}; do
+    [[ $(logins) == 1 ]] && break
+    sleep .1
+done
+[[ $(logins) == 1 ]]
+load "$url/state" "Remembered session local"
+page_title=$(xdotool getwindowname "$id")
+"$V" key ctrl+shift+p
+"$V" key Escape
+[[ $(xdotool getwindowname "$id") == "$page_title" ]]
+"$V" key ctrl+d
+[[ $(sql 'select count(*) from bookmarks') == 1 ]]
+"$V" click 1258 21
+"$V" key F2
+"$V" type Perso
+"$V" key Return
+"$V" key ctrl+n
+"$V" type Work
+"$V" key Return
+for _ in {1..50}; do
+    if [[ -f $registry ]] && jq -e '.active!="default"' "$registry" >/dev/null; then break; fi
+    sleep .1
+done
+work=$(jq -er '.active | select(.!="default")' "$registry")
+db="$profile/profiles/$work/forest.sqlite3"
+[[ $(sql 'select count(*) from bookmarks') == 0 ]]
+[[ $(sql 'select count(*) from visits') == 0 ]]
+load "$url/state" Anonymous
+[[ $(logins) == 0 ]]
+"$V" shot work window
+"$V" key ctrl+shift+p
+"$V" key space
+"$V" shot picker window
+"$V" click 535 342
+db=$root
+expect "Remembered session local"
+[[ $(sql 'select count(*) from bookmarks') == 1 ]]
+[[ $(logins) == 1 ]]
+load "$url/login" Login
+"$V" key ctrl+shift+l
+expect Filled
+jq -e '.active=="default" and .ask_on_startup and .profiles[0].name=="Perso"' "$registry"
+close_window
+open_window
+"$V" shot startup window
+before=$(sql 'select count(*) from visits')
+"${gpui[@]}" --data-dir "$profile" "$url/state?external"
+[[ $(sql 'select count(*) from visits') == "$before" ]]
+"$V" key End
+"$V" key Return
+db="$profile/profiles/$work/forest.sqlite3"
+expect Login
+[[ $(sql 'select url from visits join session on current_id=id') == "$url/state?external" ]]
+[[ $(sqlite3 -readonly "$root" 'select count(*) from visits') == "$before" ]]
+"$V" key ctrl+shift+p
+"$V" key space
+"$V" key Return
+close_window
+open_window
+expect Login
+jq -e --arg id "$work" '.active==$id and (.ask_on_startup|not)' "$registry"
+close_window
+echo "PASS isolated cookies, storage, saved login, bookmarks, startup prompt, forwarded links and restoration"

@@ -202,6 +202,7 @@ internal fun StartScreen(
                         Text(title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.weight(1f))
+                    ProfileButton()
                     MarkButton(Glyph.More, "Settings", onSettings)
                 }
                 if (launcher && tree != null) {

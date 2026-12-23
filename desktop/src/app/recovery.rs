@@ -103,6 +103,17 @@ impl Connection {
             run.page.begin_close();
         }
     }
+
+    pub fn take_run(&mut self) -> Option<Box<HelperRun>> {
+        match std::mem::replace(&mut self.state, State::Stopped) {
+            State::Live(run) => Some(run),
+            _ => None,
+        }
+    }
+
+    pub fn downloading(&self) -> bool {
+        matches!(&self.state, State::Live(run) if run.transfers.is_active())
+    }
 }
 
 enum Output {

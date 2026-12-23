@@ -1,6 +1,5 @@
 package dev.binoui.canopy
 
-import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -20,7 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.canopy_android.PageId
 
-internal class MapPictures(application: Application, private val scope: CoroutineScope) {
+internal class MapPictures(private val directory: File, private val scope: CoroutineScope) {
     internal enum class Kind(val directory: String, val extension: String, val capacity: Int) {
         PAGE("pictures", "webp", 128),
         ICON("icons", "png", 256),
@@ -30,7 +29,6 @@ internal class MapPictures(application: Application, private val scope: Coroutin
         val validKey: Boolean get() = key.isNotEmpty() && key.all { it.isLetterOrDigit() || it in "._-:[]" }
     }
 
-    private val directory by lazy { application.filesDir }
     private val disk = Dispatchers.IO.limitedParallelism(1)
     private val changed = MutableStateFlow(0L)
     private val memory = object : LruCache<Asset, Bitmap>(8 * 1024 * 1024) {

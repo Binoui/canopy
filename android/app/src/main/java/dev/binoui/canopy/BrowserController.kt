@@ -1,5 +1,6 @@
 package dev.binoui.canopy
 
+import android.app.ActivityManager
 import android.app.Application
 import android.graphics.Bitmap
 import android.util.Log
@@ -10,8 +11,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,8 +62,10 @@ import uniffi.canopy_android.Update
 internal class OrderedMailbox<T> {
     private val pending = Channel<T>(Channel.UNLIMITED)
 
-    fun send(message: T) {
-        pending.trySend(message).getOrThrow()
+    fun send(message: T): Boolean = pending.trySend(message).isSuccess
+
+    fun close() {
+        pending.close()
     }
 
     suspend fun receiveAll(handle: suspend (T) -> Unit) {
@@ -129,7 +134,11 @@ internal sealed interface PanelData {
 }
 
 @MainThread
-internal class BrowserController(application: Application) {
+internal class BrowserController(
+    private val application: Application,
+    private val storage: ProfileStorage,
+    downloadTracker: ActiveDownloadTracker,
+) {
     private sealed interface Message {
         data class AttachVault(val vault: MobileVault) : Message
         data class Send(
@@ -148,7 +157,12 @@ internal class BrowserController(application: Application) {
 
     private data class ChromeMessage(val attachment: Long, val effect: ChromeEffect)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val webProfile = WebViewProfile(storage)
+    private val lifetime = SupervisorJob()
+    private val scope = CoroutineScope(lifetime + Dispatchers.Main)
+    private var messages: Job? = null
+    private var memoryRecovery: Job? = null
+    private var closing = false
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Canopy store")
     }.asCoroutineDispatcher()
@@ -169,18 +183,21 @@ internal class BrowserController(application: Application) {
     private var attachment = 0L
     private var panelGeneration = 0L
     private var host: WebViewHost? = null
+    val isAttached: Boolean get() = host != null
     private val downloads = Downloads(
         context = application,
-        scope = scope,
+        profile = webProfile,
+        folder = storage.namespace,
+        tracker = downloadTracker,
         onSaved = { page, file -> sendGlobal(BrowserInput.Saved(page, file)) },
         onNotice = { noticesChannel.trySend(it) },
     )
     private val browsingData = ClearBrowsingDataDispatcher(
-        AndroidBrowsingDataStore(application) { host?.clearCache() == true },
+        AndroidBrowsingDataStore(application, webProfile) { host?.clearCache() == true },
     )
 
-    val pictures = MapPictures(application, scope)
-    val passwords = PasswordsController(application, scope, worker) { vault ->
+    val pictures = MapPictures(storage.directory, scope)
+    val passwords = PasswordsController(application, storage, scope, worker) { vault ->
         mailbox.send(Message.AttachVault(vault))
     }
     val maps = currentMaps.asStateFlow()
@@ -194,32 +211,26 @@ internal class BrowserController(application: Application) {
     val notices = noticesChannel.receiveAsFlow()
     val chrome = chromeEvents.receiveAsFlow().filter { it.attachment == attachment }.map { it.effect }
 
-    init {
+    suspend fun open() {
         val waker = object : SyncWaker {
             override fun wake() {
                 scheduleSyncPump()
             }
         }
-        scope.launch {
-            val store = try {
-                withContext(worker) {
-                    val filesDir = application.filesDir
-                    MobileBrowser.openWithSync(
-                        dataDir = filesDir.absolutePath,
-                        deviceName = resolveAndroidDeviceName(),
-                        installationId = resolveAndroidInstallationId(application),
-                        secrets = AndroidSecretStore(filesDir),
-                        waker = waker,
-                    )
-                }
-            } catch (error: BrowserException) {
-                currentError.value = error.message ?: "Could not open Canopy."
-                return@launch
-            }
-            browserStore = store
-            currentSyncStatus.value = withContext(worker) { store.syncStatus() }
-            scheduleSyncPump()
-            scheduleBlocklistRefresh()
+        val store = withContext(worker) {
+            MobileBrowser.openWithSync(
+                dataDir = storage.directory.absolutePath,
+                deviceName = resolveAndroidDeviceName(),
+                installationId = resolveAndroidInstallationId(application),
+                secrets = AndroidSecretStore(storage.directory, KeystoreVaultCipher(storage.syncKey)),
+                waker = waker,
+            )
+        }
+        browserStore = store
+        currentSyncStatus.value = withContext(worker) { store.syncStatus() }
+        downloads.attach()
+        scheduleSyncPump()
+        messages = scope.launch {
             mailbox.receiveAll { message ->
                 try {
                     when (message) {
@@ -366,12 +377,45 @@ internal class BrowserController(application: Application) {
         }
     }
 
+    suspend fun close() {
+        if (closing) return
+        closing = true
+        setForeground(attachment, false)
+        detach(attachment)
+        passwords.stop()
+        downloads.close()
+        mailbox.close()
+        val cookies = webProfile.cookies
+        withContext(Dispatchers.IO) {
+            runCatching { cookies.flush() }.onFailure { Log.w(DRIVER_TAG, "Could not save profile cookies", it) }
+        }
+        messages?.join()
+        lifetime.cancelAndJoin()
+        chromeEvents.cancel()
+        noticesChannel.cancel()
+        try {
+            withContext(worker) {
+                val store = synchronized(this@BrowserController) {
+                    browserStore.also { browserStore = null }
+                }
+                try {
+                    store?.close()
+                } finally {
+                    passwords.closeVault()
+                }
+            }
+        } finally {
+            worker.close()
+        }
+    }
+
     fun attach(
         container: FrameLayout,
         popups: FrameLayout,
         fullscreen: FullscreenVideo,
         activityPort: ActivityPort,
     ): Long {
+        check(!closing)
         detach(attachment)
         val owner = ++attachment
         currentEngine.value = EngineChrome()
@@ -379,6 +423,7 @@ internal class BrowserController(application: Application) {
             container = container,
             popupsLayer = popups,
             pictures = pictures,
+            profile = webProfile,
             fullscreen = fullscreen,
             port = activityPort,
             downloads = downloads,
@@ -393,6 +438,19 @@ internal class BrowserController(application: Application) {
         send(BrowserInput.LocalZone(localZone()))
         send(BrowserInput.Resume)
         return owner
+    }
+
+    fun trimMemory() {
+        send(BrowserInput.LiveLimit(1u))
+        memoryRecovery?.cancel()
+        memoryRecovery = scope.launch {
+            val memory = ActivityManager.MemoryInfo()
+            do {
+                delay(30_000)
+                application.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+            } while (memory.lowMemory)
+            send(BrowserInput.LiveLimit(2u))
+        }
     }
 
     fun saveScroll(owner: Long) {
@@ -436,7 +494,9 @@ internal class BrowserController(application: Application) {
 
     suspend fun sendResult(input: BrowserInput): Result<Unit> {
         val reply = CompletableDeferred<Result<Unit>>()
-        mailbox.send(Message.Send(attachment, input, reply))
+        if (!mailbox.send(Message.Send(attachment, input, reply))) {
+            return Result.failure(IllegalStateException("Profile closed."))
+        }
         return reply.await()
     }
 
@@ -445,7 +505,7 @@ internal class BrowserController(application: Application) {
     }
 
     suspend fun previewSyncCode(action: SyncCodeAction, input: String): SyncCodePreview =
-        withContext(worker) {
+        withContext(Dispatchers.IO) {
             browserStore?.previewSyncCode(action, input) ?: throw BrowserException.Store("Sync is unavailable.")
         }
 
@@ -453,6 +513,7 @@ internal class BrowserController(application: Application) {
         mailbox.send(Message.Sync(request))
     }
 
+    @Synchronized
     fun blocksSubresource(
         topUrl: String,
         url: String,
@@ -462,6 +523,7 @@ internal class BrowserController(application: Application) {
     ): Boolean = browserStore?.blocksSubresource(topUrl, url, method, secFetchDest, accept) == true
 
     private fun scheduleBlocklistRefresh() {
+        if (closing) return
         val store = browserStore ?: return
         if (!blocklistRefreshRunning.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
@@ -605,6 +667,7 @@ internal class BrowserController(application: Application) {
     }
 
     private fun publish(update: Update) {
+        if (closing) return
         update.engine.forEach { host?.run(it) }
         update.frame?.let {
             host?.present(it.showing)

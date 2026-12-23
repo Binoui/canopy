@@ -50,6 +50,21 @@ class SecretClipboardTest {
     }
 
     @Test
+    fun closingAProfileCancelsTheTimerAndClearsOnlyItsOwnSecret() {
+        val platform = FakeClipboardPlatform()
+        val clipboard = SecretClipboard(platform, isForeground = { true })
+        clipboard.copy("secret")
+        clipboard.close()
+        assertTrue(platform.scheduled.last().cancelled)
+        assertNull(platform.currentText)
+
+        clipboard.copy("secret")
+        platform.replaceWithUserClip("keep")
+        clipboard.close()
+        assertEquals("keep", platform.currentText)
+    }
+
+    @Test
     fun copySetsSensitiveClipAndClearsAfterDelayWhileForeground() {
         val platform = FakeClipboardPlatform()
         var foreground = true

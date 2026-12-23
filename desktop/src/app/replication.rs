@@ -62,14 +62,14 @@ impl Session {
             self.stopping = self.engine.stop();
         }
     }
-}
 
-impl Drop for Session {
-    /// The session ends when Canopy quits. A keyring prompt or a slow server must not keep the
-    /// process (and its instance socket) alive, so wait a little, then leave the pusher behind.
-    /// Its unsent changes stay in the outbox for the next start.
-    fn drop(&mut self) {
-        let Some(pusher) = self.stopping.take().or_else(|| self.engine.stop()) else {
+    pub fn take_pusher(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.stopping.take().or_else(|| self.engine.stop())
+    }
+
+    // A keyring prompt must not hold the instance socket indefinitely. Unsent changes stay in the outbox.
+    pub fn finish_stop(pusher: Option<std::thread::JoinHandle<()>>) {
+        let Some(pusher) = pusher else {
             return;
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -79,6 +79,12 @@ impl Drop for Session {
         if pusher.is_finished() {
             let _ = pusher.join();
         }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        Self::finish_stop(self.take_pusher());
     }
 }
 

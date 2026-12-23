@@ -259,7 +259,7 @@ impl Shell {
             .border_color(rgb(if focused { c.green } else { c.border }));
         let width = f32::from(rect.size.width);
         let (mut bar, width) = if first {
-            self.toolbar_start(bar, width, cx)
+            self.toolbar_start(bar, width - 32., cx)
         } else {
             (bar, width)
         };
@@ -336,5 +336,6 @@ impl Shell {
                 .into_iter()
                 .map(|action| action_button(doc, action, width >= 440., cx)),
         )
+        .when(first, |bar| bar.child(self.profile_button(cx)))
     }
 }

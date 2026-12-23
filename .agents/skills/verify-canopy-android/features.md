@@ -72,6 +72,16 @@ Open **Settings** from **Open tabs menu** or the address screen. Select Brave, r
 - Enter `http://canopy-check.invalid/` and check that no visit is stored. When editing a loaded tab’s address, Back restores that page. Starting from **+ → New tab**, the failed view has no previous page and Back opens Islands. The last committed ID can stay unchanged in both cases.
 - On the offline P7 page, tap **Open popup**. The script’s `window.open` shows **Close popup** over the original page. Check that the current ID stays put and no Popup visit appears. Press Back, then tap **Open link**. This matching `target="_blank"` link opens Linked as a child of the current page. For a `mailto:` handoff the device needs a mail handler.
 
+## Local profiles
+
+Run this on a disposable emulator with a WebView that supports multiple profiles. Use a single fixture port for all steps so every page has the same origin.
+
+1. Open `$A url Profiles` in Personal and tap **Set Personal**. Both the cookie and local storage should read Personal. Bookmark the page.
+2. Tap the colored initial and create Work. Check for an empty start page. Open the same URL. Both values should read empty and the page menu should offer **Bookmark**.
+3. Tap **Set Work**, then **Open popup**. Both values in the popup should read Work. Close it and enable **Ask at startup** in the profile picker. Switch back to Personal and check its original tab, values and bookmark.
+4. Run `$D open dev.binoui.canopy.debug "$($A url SharedLink)" --relaunch`. The picker should appear first. Choose Work. Check the SharedLink page shows Work and `$A db "SELECT count(*) FROM visits WHERE url LIKE '%/SharedLink'"` returns zero for Personal.
+5. In Work, clear cookies and site storage in Settings and reload. Check both values are empty. Switch back to Personal and check both values remain Personal.
+
 ## Phone only
 
 Use a connected test phone with a listener-capable WebView. Confirm the callback path from logs. The Pixel 8 emulator with WebView 134 uses classic callbacks. For a navigation change, run P1, P2, P4 and P7 on the phone too. In `$A log`, a view on the listener path logs `observation=Listening` and then `NavigationStarted` and `NavigationCompleted`. The classic path logs `Started` and `HistoryChanged`. Never touch `dev.binoui.canopy` there.

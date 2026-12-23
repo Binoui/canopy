@@ -28,6 +28,10 @@ struct Transfer {
 }
 
 impl Transfers {
+    pub(crate) fn is_active(&self) -> bool {
+        !self.active.is_empty()
+    }
+
     pub(crate) fn attach(command: &mut Command) -> Result<Self> {
         let incoming = tempfile::Builder::new()
             .prefix("canopy-incoming-")
@@ -183,12 +187,14 @@ mod tests {
         );
         transfers.start(9, Some(second), "report.txt", None);
         for (id, bytes) in [(9, "second"), (7, "first")] {
+            assert!(transfers.is_active());
             fs::write(transfers.incoming.path().join(id.to_string()), bytes)?;
             let (transfer, file) = transfers.finish(id, true)?.unwrap();
             let saved = publish(file, folder, &transfer.name);
             transfer.record(&mut tree.browser, saved);
             assert!(transfers.finish(id, true)?.is_none());
         }
+        assert!(!transfers.is_active());
 
         let rows = tree.browser.downloads()?;
         assert_eq!(rows.len(), 2);

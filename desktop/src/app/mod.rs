@@ -15,6 +15,7 @@ mod panes;
 #[cfg(target_os = "linux")]
 #[path = "../platform/linux/mod.rs"]
 mod platform;
+mod profiles;
 mod recovery;
 mod replication;
 mod site_icons;
@@ -90,7 +91,8 @@ pub(super) fn run() -> Result<()> {
     };
     let dir = profile.directory().to_owned();
     platform::prepare_profile(&dir)?;
-    let search_engine = SearchEngineStore::load(&dir);
+    let profiles = canopy::profiles::Profiles::open(&dir)?;
+    let search_engine = SearchEngineStore::load(&profiles.active().directory(&dir));
     let mut urls = Vec::new();
     for input in addresses {
         let (Destination::Search(url) | Destination::Address(url)) =
@@ -100,22 +102,7 @@ pub(super) fn run() -> Result<()> {
     let Some((listener, _instance_guard)) = platform::launch(&dir, &urls)? else {
         return Ok(());
     };
-    let helper = platform::Helper::prepare(&dir)?;
-    let tree = Tree::open(&profile.database())?;
-    profile.remember_default()?;
-    let (replication, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
-    let theme = tree.browser.theme_mode()?;
-    let provider = canopy::logins::provider::configured(&dir);
-    let (blocking, blocker) = blocking::Blocking::open(&dir);
-    let forest = tree.forest()?;
-    let bookmarks = tree.browser.bookmarks()?;
-    let migration_notice = helper.import_webkit(&dir);
-    let mut site_icons = SiteIcons::load(&dir);
-    let favorites = Favorites::load(&dir);
-    favorites.seed_icons(&mut site_icons);
-    let (page, capture, streams) = recovery::Connection::new(helper, blocker)?;
     gpui_platform::application()
-        // Closing the main window quits, after its teardown (see `on_window_closed` below).
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             cx.text_system()
@@ -139,180 +126,8 @@ pub(super) fn run() -> Result<()> {
                     window
                         .observe_window_display(|window, _| window.refresh())
                         .detach();
-                    cx.new(move |cx: &mut Context<Shell>| {
-                        let mut listener_task = Some(cx.spawn_in(window, async move |this, cx| {
-                            while let Ok(()) = listener.readable().await {
-                                let result = this.update_in(cx, |app, window, cx| {
-                                    listener.answer(|urls| {
-                                        window.activate_window();
-                                        app.open_urls(urls, cx)
-                                    })
-                                });
-                                match result {
-                                    Err(_) => break,
-                                    Ok(Err(error)) => eprintln!("Canopy: {error:#}"),
-                                    Ok(Ok(())) => {}
-                                }
-                            }
-                        }));
-                        cx.observe_window_bounds(window, Shell::fullscreen_bounds)
-                            .detach();
-                        cx.observe_window_activation(window, |app, window, cx| {
-                            app.window_activated(window, cx);
-                        })
-                        .detach();
-                        cx.spawn_in(window, async move |this, cx| {
-                            while wakes.recv().await.is_ok() {
-                                if this
-                                    .update_in(cx, |app, _, cx| {
-                                        if let Err(error) = app.pump_sync(cx) {
-                                            app.sync_message = Some(error.to_string());
-                                        }
-                                        cx.notify();
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
-                        Shell::watch_live_pages(cx);
-                        let shell = cx.weak_entity();
-                        let main = window.window_handle().window_id();
-                        cx.on_window_closed(move |cx, id| {
-                            if id == main {
-                                // Stop accepting launches on instance.sock right away so a quick
-                                // relaunch waits for teardown and takes over instead of hitting a
-                                // dying listener. `_instance_guard` keeps the profile locked until
-                                // teardown finishes.
-                                listener_task.take();
-                            }
-                            let _ = shell.update(cx, |s, cx| {
-                                if id == main {
-                                    s.page.generation += 1;
-                                }
-                                s.closed_window(id, cx);
-                                if id == main {
-                                    s.begin_shutdown();
-                                }
-                            });
-                            if id != main {
-                                return;
-                            }
-                            // Dropping the shell waits for the page helper and sync to stop. Do
-                            // that once the event loop has told the compositor the window is
-                            // gone, or the window freezes on screen and is reported as not
-                            // responding.
-                            let shell = shell.upgrade();
-                            cx.spawn(async move |cx| {
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(100))
-                                    .await;
-                                cx.update(move |cx| {
-                                    drop(shell);
-                                    cx.quit();
-                                });
-                            })
-                            .detach();
-                        })
-                        .detach();
-                        let focus = cx.focus_handle();
-                        focus.focus(window, cx);
-                        let mut app = Shell {
-                            main_window: window.window_handle(),
-                            fullscreen: Default::default(),
-                            focus,
-                            keyboard: keyboard::Keyboard::default(),
-                            search_engine,
-                            theme,
-                            themes: chrome::Themes::load(&dir),
-                            blocking,
-                            provider,
-                            permissions: chrome::permissions::Permissions::load(&dir),
-                            panes: panes::Panes::load(&dir),
-                            organization: Organization::load(&dir),
-                            favorites,
-                            shortcuts: launcher::Preferences::load(&dir),
-                            site_icons,
-                            favorites_scroll: gpui::ScrollHandle::new(),
-                            dir,
-                            appearance: window.appearance(),
-                            replication,
-                            logins: logins::LoginsUi::new(),
-                            login_panel: None,
-                            sync_status: canopy::sync::Status::default(),
-                            sync_message: None,
-                            tree,
-                            capture,
-                            page,
-                            forest,
-                            bookmarks,
-                            column: Column::default(),
-                            collapsed: false,
-                            sidebar_scroll: gpui::ScrollHandle::new(),
-                            pending_page: None,
-                            result_scroll: gpui::ScrollHandle::new(),
-                            mode: Mode::Read,
-                            surfaces: surfaces::Surfaces::default(),
-                            popup_frame: None,
-                            popup: None,
-                            requested: (0, 0),
-                            tools: chrome::reading::Tools::default(),
-                            menu: None,
-                            mute: canopy::browser::MutePolicy::default(),
-                            live_pages: Vec::new(),
-                            next_request: 0,
-                            loading: None,
-                            document: None,
-                            error: None,
-                            history_delete_held: false,
-                            pointer: None,
-                            pressed: None,
-                            map: None,
-                            shutting_down: false,
-                        };
-                        let size = app.page_bounds(window).size;
-                        app.page.send(format!(
-                            "resize {} {} 60 {}",
-                            f32::from(size.width) as u32,
-                            f32::from(size.height) as u32,
-                            window.scale_factor()
-                        ));
-                        app.apply_theme(cx);
-                        let ui = match &app.provider {
-                            canopy::logins::provider::ConfiguredProvider::Helper(name) => {
-                                logins::LoginsUi::with_helper(name, cx)
-                                    .unwrap_or_else(|_| logins::LoginsUi::new())
-                            }
-                            _ => logins::LoginsUi::new(),
-                        };
-                        app.apply_provider(ui);
-                        app.watch_helper(streams, window, cx);
-                        app.start_blocking(cx);
-                        cx.observe_window_appearance(window, |app, window, cx| {
-                            app.appearance = window.appearance();
-                            if app.theme == canopy::browser::ThemeMode::System {
-                                app.apply_theme(cx);
-                            }
-                        })
-                        .detach();
-                        app.replication.foreground(true);
-                        app.prune_pairs(cx);
-                        app.sync_tabs(None, None);
-                        app.rebuild();
-                        if let Some(message) = migration_notice {
-                            app.notice(message);
-                        }
-                        if urls.is_empty() {
-                            app.navigate(Act::Resume, cx);
-                        } else if let Err(error) = app.open_urls(&urls, cx) {
-                            app.failure(error.to_string(), cx);
-                        }
-                        if app.loading.is_none() && app.error.is_none() {
-                            app.open(Scope::Search(PaletteScope::NewTree), false, cx);
-                        }
-                        app
+                    cx.new(move |cx| {
+                        profiles::Host::new(profile, profiles, store, listener, urls, window, cx)
                     })
                 },
             );
@@ -325,6 +140,160 @@ pub(super) fn run() -> Result<()> {
     canopy_desktop::wait_for_atlas();
     drop(_instance_guard);
     Ok(())
+}
+
+impl Shell {
+    fn open_profile(
+        profile: Profile,
+        store: platform::Store,
+        instance: Option<(platform::Listener, platform::InstanceGuard)>,
+        window: &mut Window,
+        cx: &mut Context<profiles::Host>,
+    ) -> Result<gpui::Entity<Self>> {
+        let dir = profile.directory().to_owned();
+        let search_engine = SearchEngineStore::load(&dir);
+        let helper = platform::Helper::prepare(&dir)?;
+        let tree = Tree::open(&profile.database())?;
+        let (replication, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
+        let theme = tree.browser.theme_mode()?;
+        let provider = canopy::logins::provider::configured(&dir);
+        let (blocking, blocker) = blocking::Blocking::open(&dir);
+        let forest = tree.forest()?;
+        let bookmarks = tree.browser.bookmarks()?;
+        let migration_notice = helper.import_webkit(&dir);
+        let mut site_icons = SiteIcons::load(&dir);
+        let favorites = Favorites::load(&dir);
+        favorites.seed_icons(&mut site_icons);
+        let (page, capture, streams) = recovery::Connection::new(helper, blocker)?;
+        let host = cx.weak_entity();
+        Ok(cx.new(move |cx: &mut Context<Shell>| {
+            cx.observe_window_bounds(window, Shell::fullscreen_bounds)
+                .detach();
+            cx.observe_window_activation(window, |app, window, cx| {
+                app.window_activated(window, cx);
+            })
+            .detach();
+            cx.spawn_in(window, async move |this, cx| {
+                while wakes.recv().await.is_ok() {
+                    if this
+                        .update_in(cx, |app, _, cx| {
+                            if let Err(error) = app.pump_sync(cx) {
+                                app.sync_message = Some(error.to_string());
+                            }
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            Shell::watch_live_pages(cx);
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            let mut app = Shell {
+                main_window: window.window_handle(),
+                host,
+                profile_lock: instance
+                    .map(|(listener, guard)| (listener.serve(window, cx, Shell::open_urls), guard)),
+                fullscreen: Default::default(),
+                focus,
+                keyboard: keyboard::Keyboard::default(),
+                search_engine,
+                theme,
+                themes: chrome::Themes::load(&dir),
+                blocking,
+                provider,
+                permissions: chrome::permissions::Permissions::load(&dir),
+                panes: panes::Panes::load(&dir),
+                organization: Organization::load(&dir),
+                favorites,
+                shortcuts: launcher::Preferences::load(&dir),
+                site_icons,
+                favorites_scroll: gpui::ScrollHandle::new(),
+                dir,
+                appearance: window.appearance(),
+                replication,
+                logins: logins::LoginsUi::new(),
+                login_panel: None,
+                sync_status: canopy::sync::Status::default(),
+                sync_message: None,
+                tree,
+                capture,
+                page,
+                forest,
+                bookmarks,
+                column: Column::default(),
+                collapsed: false,
+                sidebar_scroll: gpui::ScrollHandle::new(),
+                pending_page: None,
+                result_scroll: gpui::ScrollHandle::new(),
+                mode: Mode::Read,
+                surfaces: surfaces::Surfaces::default(),
+                popup_frame: None,
+                popup: None,
+                requested: (0, 0),
+                tools: chrome::reading::Tools::default(),
+                menu: None,
+                mute: canopy::browser::MutePolicy::default(),
+                live_pages: Vec::new(),
+                next_request: 0,
+                loading: None,
+                document: None,
+                error: None,
+                history_delete_held: false,
+                pointer: None,
+                pressed: None,
+                map: None,
+                shutting_down: false,
+            };
+            let size = app.page_bounds(window).size;
+            app.page.send(format!(
+                "resize {} {} 60 {}",
+                f32::from(size.width) as u32,
+                f32::from(size.height) as u32,
+                window.scale_factor()
+            ));
+            app.apply_theme(cx);
+            let ui = match &app.provider {
+                canopy::logins::provider::ConfiguredProvider::Helper(name) => {
+                    logins::LoginsUi::with_helper(name, cx)
+                        .unwrap_or_else(|_| logins::LoginsUi::new())
+                }
+                _ => logins::LoginsUi::new(),
+            };
+            app.apply_provider(ui);
+            app.watch_helper(streams, window, cx);
+            app.start_blocking(cx);
+            cx.observe_window_appearance(window, |app, window, cx| {
+                app.appearance = window.appearance();
+                if app.theme == canopy::browser::ThemeMode::System {
+                    app.apply_theme(cx);
+                }
+            })
+            .detach();
+            app.replication.foreground(true);
+            app.prune_pairs(cx);
+            app.sync_tabs(None, None);
+            app.rebuild();
+            if let Some(message) = migration_notice {
+                app.notice(message);
+            }
+            app
+        }))
+    }
+
+    fn resume_profile(&mut self, urls: &[Url], cx: &mut Context<Self>) {
+        if urls.is_empty() {
+            self.navigate(Act::Resume, cx);
+        } else if let Err(error) = self.open_urls(urls, cx) {
+            self.failure(error.to_string(), cx);
+        }
+        if self.loading.is_none() && self.error.is_none() {
+            self.open(Scope::Search(PaletteScope::NewTree), false, cx);
+        }
+    }
 }
 
 enum Mode {
@@ -525,6 +494,8 @@ struct Shell {
     panes: panes::Panes,
     map: Option<map::Map>,
     shutting_down: bool,
+    host: gpui::WeakEntity<profiles::Host>,
+    profile_lock: Option<(gpui::Task<()>, platform::InstanceGuard)>,
 }
 
 impl Shell {
@@ -1617,6 +1588,14 @@ impl Shell {
                 self.composition_bounds(document, bounds, window);
                 return Ok(());
             }
+            Event::PageCopy {
+                document,
+                origin,
+                text,
+            } => {
+                self.copy_from_page(document, &origin, text, cx);
+                return Ok(());
+            }
             Event::Clipboard {
                 document,
                 request,
@@ -2083,6 +2062,9 @@ impl Shell {
                 return self.dock(cx);
             }
             return window.remove_window();
+        }
+        if ctrl && shift && !alt && key == "p" && !self.is_detached(window) {
+            return self.show_profiles(window, cx);
         }
         if self.fullscreen_in(window).is_some() {
             if self.menu_key(key, ctrl || alt, cx) {
@@ -2661,7 +2643,9 @@ impl Render for Shell {
             .text_size(px(12.5))
             .text_color(rgb(c.text))
             .on_key_down(cx.listener(Self::key))
-            .when(!local_headers, |root| root.child(self.toolbar(side, cx)))
+            .when(!local_headers, |root| {
+                root.child(self.toolbar(side, cx).child(self.profile_button(cx)))
+            })
             .child(surface)
             .child(Self::rail_panel(side > 0., cx))
             .children(self.placement_menu(window, cx))

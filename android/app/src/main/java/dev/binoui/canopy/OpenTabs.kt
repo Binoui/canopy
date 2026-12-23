@@ -112,6 +112,7 @@ internal fun OpenTabs(
             } else {
                 Text("Open tabs", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 MarkButton(Glyph.Search, "Find a tab or session", { onSearch("") })
+                ProfileButton()
                 Box {
                     var menu by remember { mutableStateOf(false) }
                     MarkButton(Glyph.More, "Open tabs menu", { menu = true })

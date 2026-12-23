@@ -19,6 +19,18 @@ import uniffi.canopy_android.ViewKey
 
 class BrowserControllerTest {
     @Test
+    fun closingDrainsAcceptedWritesAndRejectsLateCallbacks() = runBlocking {
+        val mailbox = OrderedMailbox<BrowserInput>()
+        mailbox.send(BrowserInput.Resume)
+        mailbox.send(BrowserInput.DetachHost)
+        mailbox.close()
+        assertFalse(mailbox.send(BrowserInput.Incoming("https://late.example")))
+        val received = mutableListOf<BrowserInput>()
+        withTimeout(5_000) { mailbox.receiveAll { received.add(it) } }
+        assertEquals(listOf(BrowserInput.Resume, BrowserInput.DetachHost), received)
+    }
+
+    @Test
     fun mailboxKeepsInputsInOrderWhileTheStoreIsBusy() = runBlocking {
         val mailbox = OrderedMailbox<BrowserInput>()
         val firstReceived = CompletableDeferred<Unit>()

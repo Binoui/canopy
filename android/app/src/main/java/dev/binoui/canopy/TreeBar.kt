@@ -159,6 +159,7 @@ internal fun PageToolbar(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            ProfileButton()
             MarkButton(Glyph.More, "Page menu", menu)
         }
         val line = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp)

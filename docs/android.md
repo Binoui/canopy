@@ -75,6 +75,7 @@ If several devices are connected, put `-s SERIAL` before `install`. Open
 
 Canopy for Android (`dev.binoui.canopy`) shares the desktop's Rust core through UniFFI and renders pages with Android's system WebView.
 
+- **Profiles.** Tap the colored initial to switch profiles, create one or rename one. **Personal** keeps your existing data. Each profile has its own tabs, history, bookmarks, site logins, passwords and sync settings. Turn on **Ask at startup** to choose a profile before Canopy opens a page on a cold start. Anyone using the device can switch profiles. If **Create profile** is unavailable, update Android System WebView.
 - **Map.** Tap the left button in the bottom bar to see where you’ve been in the current session. A link or Back changes the page in the same tab. Tap an earlier page on the map to return to its tab or reopen it.
 - **New tab or session.** Tap **+** in the middle. Choose **New tab** to stay in the current session or **New session** to start a separate tree. You can switch between the two without losing what you typed. Back cancels.
 - **Open tabs.** Tap the number on the right to see every open tab on this device, grouped by session. Tap a session name to fold its tabs. Search includes folded sessions. Tap **+** beside a session to add a tab there.

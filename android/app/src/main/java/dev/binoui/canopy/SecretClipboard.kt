@@ -86,6 +86,13 @@ internal class SecretClipboard(
         }
     }
 
+    fun close() {
+        cancelScheduled?.invoke()
+        cancelScheduled = null
+        pendingClearToken = null
+        activeToken?.let(::clearIfOwned)
+    }
+
     fun onForeground() {
         val token = pendingClearToken ?: return
         pendingClearToken = null

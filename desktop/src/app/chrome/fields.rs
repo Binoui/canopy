@@ -5,7 +5,7 @@ pub(crate) fn edit(
     input: &mut Address,
     secret: Option<&mut Zeroizing<String>>,
     event: &KeyDownEvent,
-    cx: &mut Context<Shell>,
+    cx: &mut App,
 ) {
     let k = &event.keystroke;
     let key = k.key.as_str();

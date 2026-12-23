@@ -41,7 +41,8 @@ struct Applied {
 impl gpui::Global for Applied {}
 
 pub(crate) fn colors(cx: &App) -> Colors {
-    cx.global::<Applied>().colors
+    cx.try_global::<Applied>()
+        .map_or(Colors::DARK, |a| a.colors)
 }
 
 impl Colors {

@@ -8,13 +8,14 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.webkit.CookieManager
 import android.webkit.URLUtil
 import androidx.annotation.MainThread
 import androidx.core.content.ContextCompat
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -233,11 +234,15 @@ internal fun planDownload(
 
 internal class Downloads(
     private val context: Context,
-    private val scope: CoroutineScope,
+    private val profile: WebViewProfile,
+    private val folder: String?,
+    private val tracker: ActiveDownloadTracker,
     private val onSaved: (PageId, SavedFile) -> Unit,
     private val onNotice: (String) -> Unit,
 ) {
-    private val tracker = ActiveDownloadTracker()
+    private val jobs = SupervisorJob()
+    private val scope = CoroutineScope(jobs + Dispatchers.IO)
+    private var registered = false
     val active: StateFlow<List<ActiveDownload>> = tracker.active
 
     private val completionReceiver = object : BroadcastReceiver() {
@@ -245,22 +250,32 @@ internal class Downloads(
             if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
             val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
             if (downloadId < 0L) return
-            val pending = tracker.take(downloadId) ?: return
-            handleCompletion(downloadId, pending)
+            checkCompletion(downloadId)
         }
     }
 
-    init {
+    fun attach() {
         ContextCompat.registerReceiver(
             context,
             completionReceiver,
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
             ContextCompat.RECEIVER_EXPORTED,
         )
+        registered = true
+        // Android may have finished these while a different profile owned the receiver.
+        tracker.active.value.forEach { checkCompletion(it.downloadId) }
+    }
+
+    suspend fun close() {
+        if (registered) context.unregisterReceiver(completionReceiver)
+        registered = false
+        jobs.complete()
+        jobs.join()
     }
 
     @MainThread
     fun start(order: DownloadOrder) {
+        if (!registered) return
         val plan = planDownload(order, Build.VERSION.SDK_INT)
         if (plan is DownloadPlan.Refuse) {
             onNotice(plan.message)
@@ -268,13 +283,13 @@ internal class Downloads(
         }
         plan as DownloadPlan.Enqueue
         val cookie = try {
-            CookieManager.getInstance().getCookie(plan.url)
+            profile.cookies.getCookie(plan.url)
                 ?.takeIf { it.isNotBlank() && !containsHeaderBreak(it) }
         } catch (_: Throwable) {
             null
         }
         val userAgent = order.userAgent.takeIf { it.isNotBlank() && !containsHeaderBreak(it) }
-        scope.launch(Dispatchers.IO) {
+        scope.launch {
             val manager = context.getSystemService(DownloadManager::class.java)
             if (manager == null) {
                 withContext(Dispatchers.Main) { onNotice(FAILED_START_MESSAGE) }
@@ -287,7 +302,12 @@ internal class Downloads(
                     if (userAgent != null) addRequestHeader("User-Agent", userAgent)
                     if (cookie != null) addRequestHeader("Cookie", cookie)
                     if (plan.mimeType != null) setMimeType(plan.mimeType)
-                    if (plan.publicDownloads) {
+                    if (folder != null) {
+                        val root = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
+                        val directory = File(root, folder)
+                        check(directory.isDirectory || directory.mkdirs())
+                        setDestinationUri(Uri.fromFile(File(directory, plan.fileName)))
+                    } else if (plan.publicDownloads) {
                         setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, plan.fileName)
                     } else {
                         setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, plan.fileName)
@@ -304,6 +324,7 @@ internal class Downloads(
                     ),
                 )
                 withContext(Dispatchers.Main) { onNotice("Downloading ${plan.fileName}") }
+                checkCompletion(id)
             } catch (_: IllegalArgumentException) {
                 withContext(Dispatchers.Main) { onNotice(FAILED_START_MESSAGE) }
             } catch (_: SecurityException) {
@@ -317,11 +338,11 @@ internal class Downloads(
     @MainThread
     fun cancel(downloadId: Long) {
         val pending = tracker.find(downloadId) ?: return
-        scope.launch(Dispatchers.IO) {
+        scope.launch {
             val manager = context.getSystemService(DownloadManager::class.java)
             val result = tracker.cancel(
                 downloadId = downloadId,
-                onCompleted = ::handleCompletion,
+                onCompleted = { id, pending -> checkCompletion(id, pending) },
             ) { id ->
                 try {
                     manager?.remove(id) ?: 0
@@ -344,8 +365,9 @@ internal class Downloads(
         }
     }
 
-    private fun handleCompletion(downloadId: Long, pending: ActiveDownload) {
-        scope.launch(Dispatchers.IO) {
+    private fun checkCompletion(downloadId: Long, claimed: ActiveDownload? = null) {
+        val pending = claimed ?: tracker.find(downloadId) ?: return
+        scope.launch {
             val manager = context.getSystemService(DownloadManager::class.java) ?: return@launch
             val query = DownloadManager.Query().setFilterById(downloadId)
             var succeeded = false
@@ -356,6 +378,9 @@ internal class Downloads(
                     if (cursor.moveToFirst()) {
                         val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
                         val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
+                        if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING ||
+                            status == DownloadManager.STATUS_PAUSED
+                        ) return@launch
                         if (status == DownloadManager.STATUS_SUCCESSFUL) {
                             succeeded = true
                             val uriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
@@ -378,6 +403,7 @@ internal class Downloads(
                 succeeded = false
             }
             withContext(Dispatchers.Main) {
+                if (claimed == null && tracker.take(downloadId) == null) return@withContext
                 if (succeeded) {
                     onSaved(
                         pending.page,

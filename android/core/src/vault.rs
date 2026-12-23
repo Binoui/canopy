@@ -936,11 +936,10 @@ fn parse_autofill_pref(raw: &str) -> Option<bool> {
                 if let Some(after) = rest.strip_prefix("true") {
                     enabled = Some(true);
                     after
-                } else if let Some(after) = rest.strip_prefix("false") {
+                } else {
+                    let after = rest.strip_prefix("false")?;
                     enabled = Some(false);
                     after
-                } else {
-                    return None;
                 }
             }
             _ => return None,
@@ -949,13 +948,12 @@ fn parse_autofill_pref(raw: &str) -> Option<bool> {
         rest = next.trim_start();
         if let Some(after) = rest.strip_prefix(',') {
             rest = after.trim_start();
-        } else if let Some(after) = rest.strip_prefix('}') {
+        } else {
+            let after = rest.strip_prefix('}')?;
             if !after.trim().is_empty() {
                 return None;
             }
             break;
-        } else {
-            return None;
         }
     }
 

@@ -13,6 +13,7 @@ pub mod mail;
 pub mod map;
 pub mod naming;
 pub mod palette;
+pub mod profiles;
 pub mod session;
 pub mod suggest;
 pub mod views;
