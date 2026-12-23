@@ -111,6 +111,43 @@ document.onkeydown = event => {
         elif self.path in ("/fullscreen/float", "/fullscreen/right"):
             color = "#ffa500" if self.path.endswith("float") else "#cf40cf"
             return self.page(self.path.split("/")[-1], f"<style>body{{background:{color}}}</style>")
+        if self.path == "/copy-link":
+            return self.page("Copy link", """
+<style>h2{display:none}body{margin:0}button{display:block;margin:0;width:240px;height:60px}</style>
+<button onclick="copyLink()">Copy link</button>
+<button onclick="setTimeout(copyLink, 0)">Delayed copy</button>
+<button onclick="secret.select(); document.execCommand('copy'); document.title='Password'">Copy password</button>
+<button onclick="link.select(); dispatchEvent(new ClipboardEvent('copy')); document.title='Synthetic'">Synthetic</button>
+<button onclick="copyLink(true)">Cancel</button>
+<textarea id=link style="position:absolute;left:-10000px"></textarea>
+<input type=password id=secret value=fixture-only>
+<script>
+function copyLink(cancel = false) {
+    let canceled = false;
+    if (cancel) link.addEventListener('copy', event => {
+        event.preventDefault();
+        canceled = event.defaultPrevented;
+    }, {once:true});
+    link.value = location.href + '#item=13346';
+    link.focus();
+    link.select();
+    const copied = document.execCommand('copy');
+    link.blur();
+    document.title = canceled ? 'Canceled' : copied ? 'Copied' : 'Failed';
+}
+</script>""")
+        if self.path == "/key-codes":
+            return self.page("Key codes", """
+<script>
+const held = new Set();
+function report(event) {
+    event.preventDefault();
+    if (event.type === 'keydown') held.add(event.code);
+    else held.delete(event.code);
+    document.title = [event.type, event.key === ' ' ? 'space' : event.key, event.code, ...held].join(' ');
+}
+onkeydown = onkeyup = report;
+</script>""")
         if self.path in ("/keys", "/keys/popup"):
             self.page("Keyboard", """
 <style>h2{display:none}body{margin:0}input,button{width:240px;height:50px;box-sizing:border-box}</style>

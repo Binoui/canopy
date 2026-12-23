@@ -8,7 +8,7 @@ target_precompile_headers(libcef_dll_wrapper PRIVATE "${CEF_ROOT}/include/cef_cl
 list(REMOVE_ITEM CEF_LINKER_FLAGS "-Wl,-rpath,.")
 add_executable(cef-page main.cc)
 SET_EXECUTABLE_TARGET_PROPERTIES(cef-page)
-target_link_libraries(cef-page PRIVATE libcef_dll_wrapper "${CEF_LIB_RELEASE}" ${CEF_STANDARD_LIBS} EGL GLESv2)
+target_link_libraries(cef-page PRIVATE libcef_dll_wrapper "${CEF_LIB_RELEASE}" ${CEF_STANDARD_LIBS} EGL GLESv2 xkbcommon xkbregistry)
 set_target_properties(cef-page PROPERTIES BUILD_WITH_INSTALL_RPATH YES INSTALL_RPATH "$ORIGIN")
 
 set(FIELDS "${CMAKE_CURRENT_SOURCE_DIR}/../../src/login_fields.js")

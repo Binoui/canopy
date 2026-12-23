@@ -1,11 +1,13 @@
 #pragma once
-#include "include/cef_input_event_utils.h"
+#include "key_codes.h"
 #include "navigation.h"
 
+#include <algorithm>
 #include <charconv>
 #include <map>
 
 class Keyboard {
+    KeyCodes codes_;
     std::map<std::string, CefKeyboardInputEvent> pressed_;
     bool composing_ = false;
     std::string selection_, frame_;
@@ -52,20 +54,31 @@ class Keyboard {
 
   public:
     void Key(CefBrowserHost &host, const std::string &key, bool down, unsigned flags, uint32_t scalar) {
+        auto dom_key = scalar ? CEF_DOM_KEY_UNICODE_FLAG | scalar : Named(key);
+        auto code = codes_.Code(dom_key);
+        // Releasing Shift first can change the character between down and up.
+        auto held = pressed_.find(key);
+        if (held == pressed_.end() && code) {
+            held = std::find_if(pressed_.begin(), pressed_.end(),
+                                [code](const auto &entry) { return entry.second.dom_code == code; });
+        }
         if (!down) {
-            auto pressed = pressed_.extract(key);
-            if (!pressed)
+            if (held == pressed_.end())
                 return;
+            auto pressed = pressed_.extract(held);
             auto &event = pressed.mapped();
             event.type = CEF_KEY_EVENT_KEYUP;
+            if (scalar)
+                event.dom_key = dom_key;
             event.modifiers = flags;
             return host.SendKeyboardEvent(event);
         }
-        auto [it, first] = pressed_.try_emplace(key);
-        auto &event = it->second;
+        const bool first = held == pressed_.end();
+        auto &event = first ? pressed_[key] : held->second;
         event.type = CEF_KEY_EVENT_RAWKEYDOWN;
         event.modifiers = flags | (first ? 0 : CEF_EVENTFLAG_IS_REPEAT);
-        event.dom_key = scalar ? CEF_DOM_KEY_UNICODE_FLAG | scalar : Named(key);
+        event.dom_key = dom_key;
+        event.dom_code = code;
         event.windows_key_code = CefWindowsKeyCodeFromDomCodeAndKey(event.dom_code, event.dom_key);
         host.SendKeyboardEvent(event);
         if (key == "enter")
@@ -103,6 +116,12 @@ class Keyboard {
 
     void Edit(CefBrowser &browser, int document, const std::string &operation) {
         auto host = browser.GetHost();
+        if (operation.starts_with("layout ")) {
+            auto name = CefParseJSON(operation.substr(7), JSON_PARSER_RFC);
+            if (name && name->GetType() == VTYPE_STRING)
+                codes_.Layout(name->GetString());
+            return;
+        }
         if (operation == "blur")
             return Blur(*host);
         int offset = 0;

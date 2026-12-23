@@ -4,6 +4,7 @@ use gpui::{
     UTF16Selection,
 };
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
 enum InputTarget {
@@ -21,8 +22,9 @@ impl InputTarget {
 }
 
 enum Input<'a> {
+    Layout(&'a str),
     Down(&'a str, u32, u32),
-    Up(&'a str, u32),
+    Up(&'a str, u32, u32),
     Text(&'a str, u32),
     Mark(&'a str, Range<usize>),
     Finish,
@@ -39,16 +41,27 @@ enum Input<'a> {
 #[derive(Default)]
 pub(super) struct Keyboard {
     focus: Option<InputTarget>,
+    layout: String,
     modifiers: Modifiers,
     marked: Option<usize>,
     selection: Range<usize>,
     bounds: Vec<[i32; 4]>,
     copy: Option<CopyRequest>,
+    click: Option<Instant>,
 }
 
 struct CopyRequest {
     id: u32,
     cut: bool,
+}
+
+fn scalar(stroke: &Keystroke) -> u32 {
+    stroke
+        .key_char
+        .as_deref()
+        .or_else(|| (stroke.key.len() == 1).then_some(stroke.key.as_str()))
+        .and_then(|text| text.chars().next())
+        .map_or(0, u32::from)
 }
 
 // CEF's portable keyboard flags. GPUI omits Shift from shifted punctuation.
@@ -81,9 +94,12 @@ impl Shell {
 
     fn send_input(&mut self, target: InputTarget, input: Input<'_>) {
         let operation = match input {
-            Input::Down(key, ..) | Input::Up(key, _) if key.contains(char::is_whitespace) => return,
+            Input::Down(key, ..) | Input::Up(key, ..) if key.contains(char::is_whitespace) => {
+                return;
+            }
+            Input::Layout(name) => format!("layout {}", serde_json::json!(name)),
             Input::Down(key, scalar, flags) => format!("down {flags} {scalar} {key}"),
-            Input::Up(key, flags) => format!("up {flags} 0 {key}"),
+            Input::Up(key, scalar, flags) => format!("up {flags} {scalar} {key}"),
             Input::Text(text, flags) => format!("text {flags} {}", serde_json::json!(text)),
             Input::Mark(text, range) => format!(
                 "mark {} {} {}",
@@ -181,7 +197,7 @@ impl Shell {
                     if down {
                         Input::Down(key, 0, flags)
                     } else {
-                        Input::Up(key, flags)
+                        Input::Up(key, 0, flags)
                     },
                 );
             }
@@ -191,7 +207,10 @@ impl Shell {
     fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, _: &mut Context<Self>) {
         if let Some(target) = self.sync_keyboard() {
             let k = &event.keystroke;
-            self.send_input(target, Input::Up(&k.key, flags(window, k.modifiers)));
+            self.send_input(
+                target,
+                Input::Up(&k.key, scalar(k), flags(window, k.modifiers)),
+            );
         }
     }
 
@@ -204,11 +223,12 @@ impl Shell {
         let Some(target) = self.sync_keyboard() else {
             return;
         };
-        let Keystroke {
-            key,
-            key_char,
-            modifiers,
-        } = &event.keystroke;
+        let layout = cx.keyboard_layout().name();
+        if self.keyboard.layout != layout {
+            self.send_input(target, Input::Layout(layout));
+            layout.clone_into(&mut self.keyboard.layout);
+        }
+        let Keystroke { key, modifiers, .. } = &event.keystroke;
         if (modifiers.control || modifiers.platform)
             && !modifiers.alt
             && matches!(key.as_str(), "a" | "c" | "x" | "v" | "z" | "y")
@@ -226,13 +246,8 @@ impl Shell {
                 InputTarget::Popup(_) => {}
             }
         }
-        let scalar = key_char
-            .as_deref()
-            .or_else(|| (key.len() == 1).then_some(key))
-            .and_then(|text| text.chars().next())
-            .map_or(0, u32::from);
         let flags = flags(window, *modifiers) | (u32::from(event.is_held) << 13);
-        self.send_input(target, Input::Down(key, scalar, flags));
+        self.send_input(target, Input::Down(key, scalar(&event.keystroke), flags));
     }
 
     pub(super) fn edit_page(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
@@ -273,6 +288,34 @@ impl Shell {
         {
             self.keyboard.bounds = bounds;
             window.invalidate_character_coordinates();
+        }
+    }
+
+    pub(super) fn allow_click_copy(&mut self, document: u32) {
+        if self.sync_keyboard().map(InputTarget::document) == Some(document) {
+            self.keyboard.click = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn copy_from_page(
+        &mut self,
+        document: u32,
+        origin: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        // Only accept one write for a recent click in the same focused document.
+        if self.keyboard.focus.map(InputTarget::document) == Some(document)
+            && self.keyboard_target() == self.keyboard.focus
+            && self.desktop_origin(document, origin).is_some()
+            && self
+                .keyboard
+                .click
+                .take()
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+            && !text.is_empty()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 

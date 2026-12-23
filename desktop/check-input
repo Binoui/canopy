@@ -14,8 +14,44 @@ check() {
     "$V" shot failed window
     echo "Expected $1 saw $(state)" >&2; exit 1
 }
-open_window "$url/keys"
-expect 'page _ 0 0 up 0 0 0'
+open_window "$url/key-codes"
+expect 'Key codes'
+xdotool windowfocus "$id"
+xset r off
+xdotool keydown w
+check 'keydown w KeyW KeyW'
+xdotool keyup w
+check 'keyup w KeyW'
+setxkbmap -layout fr -variant azerty
+xdotool keydown z
+check 'keydown z KeyW KeyW'
+xdotool keydown q
+check 'keydown q KeyA KeyW KeyA'
+xdotool keyup z
+check 'keyup z KeyW KeyA'
+xdotool keyup q
+check 'keyup q KeyA'
+key ampersand
+check 'keyup & Digit1'
+key eacute
+check 'keyup é Digit2'
+key Left
+check 'keyup ArrowLeft ArrowLeft'
+key Shift_L
+check 'keyup Shift ShiftLeft'
+key Alt_L
+check 'keyup Alt AltLeft'
+key space
+check 'keyup space Space'
+key Tab
+check 'keyup Tab Tab'
+xdotool keydown Shift_L keydown ampersand
+check 'keydown 1 Digit1 ShiftLeft Digit1'
+xdotool keyup Shift_L keyup ampersand
+check 'keyup & Digit1'
+setxkbmap -layout us -variant ''
+xset r on
+load "$url/keys" 'page _ 0 0 up 0 0 0'
 xdotool windowfocus "$id"
 setxkbmap fr
 setxkbmap -query
@@ -119,4 +155,21 @@ key ctrl+v
 key ctrl+f b b Escape
 [[ $(sql "select title from visits where id='$ref'") == 'page rï 2 2 up 0 1 1' ]]
 echo 'PASS keyboard and clipboard stay on the focused popup and reference'
+load "$url/copy-link" 'Copy link'
+"$V" click 348 150
+expect 'Copied'
+[[ $(clipboard) == rï ]]
+"$V" click 348 210
+expect 'Password'
+[[ $(clipboard) == rï ]]
+"$V" click 348 270
+expect 'Synthetic'
+[[ $(clipboard) == rï ]]
+"$V" click 348 330
+expect 'Canceled'
+[[ $(clipboard) == rï ]]
+"$V" click 348 90
+expect 'Copied'
+[[ $(clipboard) == "$url/copy-link#item=13346" ]]
+echo 'PASS only a direct click copies the hidden link to the host clipboard'
 close_window
