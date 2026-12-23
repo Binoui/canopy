@@ -71,7 +71,8 @@ The first run downloads and verifies the 340 MB CEF SDK, then builds a sandboxed
 
 On Android, follow the [build and install guide](docs/android.md) to put the APK on your phone.
 
-On Linux, use the [GTK version](docs/guide.md) if you need [browser imports](docs/guide.md#import-and-export) or the [`canopy session` CLI](docs/guide.md#let-agents-see-what-is-open).
+Both Linux desktops support [browser imports](desktop/README.md#import-from-another-browser) and the [`canopy session` CLI](desktop/README.md#use-canopy-session).
+
 Download prebuilt Linux `x86_64` archives and Android APKs from [GitHub Releases](https://github.com/Binoui/canopy/releases).
 For [automatic Android updates](docs/android.md#automatic-updates), add Canopy to Obtainium.
 

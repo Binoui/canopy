@@ -20,7 +20,8 @@ inline void SendEvent(CefRefPtr<CefDictionaryValue> event) {
     auto value = CefValue::Create();
     value->SetDictionary(event);
     auto json = CefWriteJSON(value, JSON_WRITER_DEFAULT).ToString();
-    if (json.empty() || json.size() > 1024 * 1024)
+    constexpr size_t max_event_bytes = 2 * 1024 * 1024;
+    if (json.empty() || json.size() > max_event_bytes)
         return;
     const uint32_t header[] = {UINT32_MAX, uint32_t(json.size())};
     if (fwrite(header, sizeof header, 1, stdout) != 1 ||
@@ -140,6 +141,9 @@ class Navigation {
     }
 
     int document() const { return document_; }
+    bool can_read(int document) const {
+        return document && document == document_ && document == published_ && notices_.empty();
+    }
     bool loading() const { return load_.has_value(); }
     bool traversing() const { return traversal_.has_value(); }
 

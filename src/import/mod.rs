@@ -674,6 +674,9 @@ fn open_chrome_db(path: &Path) -> std::result::Result<(PrivateTempDir, Connectio
 }
 
 fn read_cookies(path: &Path, keys: &ChromeKeys, now: i64) -> Section<Cookie> {
+    if !path.try_exists().map_err(|_| ImportError::Storage)? {
+        return Ok(Decrypted::default());
+    }
     let (_snapshot, db) = open_chrome_db(path)?;
     let version: i64 = db
         .query_row("SELECT value FROM meta WHERE key='version'", [], |r| {
@@ -768,6 +771,9 @@ fn read_cookies(path: &Path, keys: &ChromeKeys, now: i64) -> Section<Cookie> {
 }
 
 fn read_logins(path: &Path, keys: &ChromeKeys) -> Section<Login> {
+    if !path.try_exists().map_err(|_| ImportError::Storage)? {
+        return Ok(Decrypted::default());
+    }
     let (_snapshot, db) = open_chrome_db(path)?;
     let mut stmt = db.prepare("SELECT origin_url,signon_realm,username_value,password_value,date_last_used,date_created,blacklisted_by_user,scheme FROM logins")?;
     let mut rows = stmt.query([])?;
@@ -1101,6 +1107,24 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn history_only_profiles_allow_absent_but_not_invalid_optional_databases() {
+        let dir = profile();
+        std::fs::remove_file(dir.path().join("Bookmarks")).unwrap();
+        let profile = chrome_profile(dir.path()).unwrap();
+        assert_eq!(profile.pages.len(), 2);
+        assert!(profile.cookies.unwrap().items.is_empty());
+        assert!(profile.logins.unwrap().items.is_empty());
+
+        for file in ["Cookies", "Login Data"] {
+            Connection::open(dir.path().join(file)).unwrap();
+        }
+        let profile = chrome_profile(dir.path()).unwrap();
+        assert_eq!(profile.pages.len(), 2);
+        assert!(matches!(profile.cookies, Err(ImportError::Storage)));
+        assert!(matches!(profile.logins, Err(ImportError::Storage)));
     }
 
     #[test]

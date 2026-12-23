@@ -2,6 +2,9 @@
 //! command line's meaning and the socket's wire, so a command is one variant, one `parse`
 //! arm, one `answer` arm and one `render` arm, all in this file.
 
+mod switch;
+pub use switch::Switch;
+
 use std::{collections::HashSet, ffi::OsString, fmt::Write};
 
 use anyhow::{anyhow, bail, Context, Result};

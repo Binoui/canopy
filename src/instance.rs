@@ -228,6 +228,19 @@ fn forward(mut stream: UnixStream, request: &Request) -> std::result::Result<(),
     )))
 }
 
+pub fn print_answer(data_dir: &Path, call: crate::agent::Call) -> Result<()> {
+    let answer = ask(data_dir, &call.ask)?;
+    let out = if call.json {
+        format!("{answer:#}\n")
+    } else {
+        crate::agent::render(&call.ask, &answer)
+    };
+    match std::io::stdout().lock().write_all(out.as_bytes()) {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        written => Ok(written?),
+    }
+}
+
 /// Asks the Canopy running on `data_dir`. Never starts one.
 pub fn ask(data_dir: &Path, ask: &Ask) -> Result<Value> {
     let Ok(directory) = File::open(data_dir) else {

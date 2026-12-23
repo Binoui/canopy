@@ -103,6 +103,15 @@ impl HistorySnapshot {
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
+    Text {
+        document: u32,
+        request: u32,
+        text: String,
+    },
+    Cookies {
+        request: u32,
+        success: bool,
+    },
     Fullscreen {
         document: u32,
         fullscreen: bool,
@@ -319,7 +328,9 @@ impl Record {
         let w = word(stream)?;
         let h = word(stream)?;
         if w == u32::MAX {
-            if h > 1024 * 1024 {
+            const MAX_EVENT_BYTES: u32 = 2 * 1024 * 1024;
+            const _: () = assert!(canopy::agent::TEXT_LIMIT * 6 + 1024 <= MAX_EVENT_BYTES as usize);
+            if h > MAX_EVENT_BYTES {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "oversize event"));
             }
             let mut json = vec![0; h as usize];
@@ -530,6 +541,27 @@ impl Page {
     pub fn begin_close(&mut self) {
         self.events.close();
         drop(self.child.stdin.take());
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn import_cookies(
+        &mut self,
+        request: u32,
+        cookies: &[canopy::cookies::Cookie],
+        flush: bool,
+    ) -> io::Result<()> {
+        let stdin = self.child.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let mut line = zeroize::Zeroizing::new(
+            format!("cookies {request} {} [", u8::from(flush)).into_bytes(),
+        );
+        for (i, cookie) in cookies.iter().enumerate() {
+            if i != 0 {
+                line.push(b',');
+            }
+            cookie.write_json(&mut *line)?;
+        }
+        line.extend_from_slice(b"]\n");
+        stdin.write_all(&line)
     }
 
     pub fn fill(

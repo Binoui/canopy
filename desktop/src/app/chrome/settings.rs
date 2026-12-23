@@ -4,6 +4,7 @@ use super::*;
 use canopy::{
     address::{CustomSearchTemplate, SearchEngine, SearchPreset, WebOrigin},
     browser::ThemeMode,
+    import::{self, BrowserKind, DiscoveredProfile},
     login_helper::LoginHelper,
     logins::provider::{self, ConfiguredProvider},
     permissions::SitePermissionEntry,
@@ -12,6 +13,7 @@ use canopy::{
 pub(crate) struct Form {
     focus: Field,
     themes: Option<themes::Editor>,
+    profiles: Vec<DiscoveredProfile>,
     providers: Vec<(String, ConfiguredProvider)>,
     permissions: Vec<(WebOrigin, SitePermissionEntry)>,
     cursor: usize,
@@ -31,6 +33,8 @@ enum Field {
     Autofill,
     Manage,
     PageWindows,
+    AgentWrites,
+    Import(usize),
     Permission(usize),
 }
 
@@ -51,6 +55,8 @@ enum Choice {
     Provider(usize),
     Manage,
     PageWindows,
+    AgentWrites,
+    Import(usize),
     Revoke(usize),
 }
 
@@ -80,6 +86,7 @@ impl Shell {
             focus: Field::Theme,
             themes: None,
             providers,
+            profiles: import::discover_profiles(),
             permissions: self
                 .permissions
                 .store
@@ -140,6 +147,17 @@ impl Shell {
             Choice::PageWindows => {
                 form.focus = Field::PageWindows;
                 self.set_page_windows(!self.panes.enabled, cx)?;
+            }
+            Choice::AgentWrites => {
+                form.focus = Field::AgentWrites;
+                self.agent_writes.set(!self.agent_writes.on())?;
+            }
+            Choice::Import(index) => {
+                let Some(profile) = form.profiles.get(index).cloned() else {
+                    return Ok(());
+                };
+                form.focus = Field::Import(index);
+                self.import_browser(profile, cx)?;
             }
             Choice::Blocking => {
                 form.focus = Field::Blocking;
@@ -240,7 +258,9 @@ impl Shell {
                 Autofill,
                 Manage,
                 PageWindows,
+                AgentWrites,
             ];
+            fields.extend((0..form.profiles.len()).map(Import));
             fields.extend((0..form.permissions.len()).map(Permission));
             if !site {
                 fields.retain(|f| *f != Site);
@@ -254,7 +274,9 @@ impl Shell {
             let next = cycle(index, fields.len());
             form.focus = fields[next];
             form.scroll.scroll_to_item(
-                next + 1 + usize::from(matches!(form.focus, Permission(_)))
+                next + 1
+                    + usize::from(matches!(form.focus, Permission(_)))
+                        * (1 + usize::from(form.profiles.is_empty()))
                     - usize::from(name == "tab" && next > 0),
             );
             return;
@@ -298,8 +320,11 @@ impl Shell {
             Autofill => Choice::Provider(form.cursor),
             Manage => Choice::Manage,
             PageWindows => Choice::PageWindows,
+            AgentWrites if matches!(name, "enter" | "space") => Choice::AgentWrites,
+            AgentWrites => return,
+            Import(index) if matches!(name, "enter" | "space") => Choice::Import(index),
             Permission(index) if matches!(name, "enter" | "space") => Choice::Revoke(index),
-            Permission(_) => return,
+            Import(_) | Permission(_) => return,
         };
         self.choose_setting(choice, cx);
     }
@@ -480,6 +505,53 @@ impl Shell {
                 )),
         );
         panel = panel.child(
+            form.section(AgentWrites, "Let agents change trees", cx)
+                .child(toggle(self.agent_writes.on(), Choice::AgentWrites, cx))
+                .child(c.muted().child(
+                    "Allow local programs to open pages, rename trees, and save or close background trees. They can read page text even when this is off.",
+                )),
+        );
+        if form.profiles.is_empty() {
+            panel = panel.child(
+                frame()
+                    .px_4()
+                    .py_2()
+                    .child(label("Import from another browser").font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        c.muted()
+                            .child("No Chrome, Chromium, Brave or Firefox profiles found."),
+                    ),
+            );
+        }
+        let busy = matches!(self.imports.status, imports::Status::Running);
+        for (index, profile) in form.profiles.iter().enumerate() {
+            let title = format!("Import from {} · {}", profile.browser.label(), profile.name);
+            let detail = if profile.browser == BrowserKind::Firefox {
+                "Copy history and bookmarks into this Canopy profile."
+            } else {
+                "Copy history, bookmarks, cookies and saved passwords into this profile. Cookies can sign you in. Passwords go to the Canopy vault."
+            };
+            let mut section = form
+                .section(Import(index), &title, cx)
+                .child(c.muted().child(detail))
+                .child(c.muted().child(profile.path.display().to_string()));
+            if !busy {
+                section = section.child(
+                    row().child(
+                        button(("import", index), cx, move |s, cx| {
+                            s.choose_setting(Choice::Import(index), cx)
+                        })
+                        .h(px(32.))
+                        .px_3()
+                        .bg(rgb(c.active))
+                        .text_color(rgb(c.ink))
+                        .child("Import"),
+                    ),
+                );
+            }
+            panel = panel.child(section);
+        }
+        panel = panel.child(
             frame()
                 .mt_4()
                 .mb_2()
@@ -525,6 +597,28 @@ impl Shell {
         stack()
             .size_full()
             .child(panel)
+            .map(|s| {
+                let status = div().px_6().py_2();
+                match &self.imports.status {
+                    imports::Status::Idle => s,
+                    imports::Status::Running => s.child(status.child("Importing browser data…")),
+                    imports::Status::Finished(Ok(message)) => {
+                        s.child(status.child(message.clone()))
+                    }
+                    imports::Status::Finished(Err(error)) => {
+                        s.child(status.text_color(rgb(c.danger)).child(error.to_string()))
+                    }
+                }
+            })
+            .when_some(self.imports.delivery_error.as_ref(), |s, error| {
+                s.child(
+                    div()
+                        .px_6()
+                        .py_2()
+                        .text_color(rgb(c.danger))
+                        .child(error.clone()),
+                )
+            })
             .when_some(form.error.as_ref(), |s, error| {
                 s.child(
                     div()
@@ -597,6 +691,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
         match action {
             Choice::Site => "site",
             Choice::PageWindows => "page-windows",
+            Choice::AgentWrites => "agent-writes",
             _ => "blocking",
         },
         cx,

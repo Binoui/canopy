@@ -307,20 +307,7 @@ fn run() -> Result<()> {
         Command::MailHelper(name) => {
             return choose_mail_helper(&prepare_data_dir(data_dir)?, name.as_deref())
         }
-        Command::Ask(Call { ask, json }) => {
-            let answer = instance::ask(&data_dir_path(data_dir)?, &ask)?;
-            let out = if json {
-                format!("{answer:#}\n")
-            } else {
-                agent::render(&ask, &answer)
-            };
-            // A reader that stops early, such as `head`, is not an error.
-            use std::io::Write;
-            return match std::io::stdout().lock().write_all(out.as_bytes()) {
-                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-                written => Ok(written?),
-            };
-        }
+        Command::Ask(call) => return instance::print_answer(&data_dir_path(data_dir)?, call),
         Command::Browse(urls) => urls,
     };
     let data_dir = prepare_data_dir(data_dir)?;

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" HOME="$RUN/home"
+mkdir -p "$HOME"
+session() { "${gpui[@]}" --data-dir "$profile" session "$@"; }
+
+if session --json 2>"$RUN/no-window"; then exit 1; fi
+grep -q 'not running' "$RUN/no-window"
+[[ ! -e $db ]]
+open_window "$url/login"
+expect Login
+"${gpui[@]}" session --text --json --data-dir "$profile" >"$EVIDENCE/session.json"
+shown=$(jq -er '.shown.id' "$EVIDENCE/session.json")
+jq -e '.text | contains("Sign in")' "$EVIDENCE/session.json"
+session search Login --json | jq -e --arg id "$shown" 'any(.pages[]; .id == $id)'
+session read "$shown" --json | jq -e '.from == "live" and (.text | contains("Sign in"))'
+if session open "$url/agent" 2>"$RUN/refusal"; then exit 1; fi
+grep -q 'Let agents change trees' "$RUN/refusal"
+session --json | jq -e '.tabs | length == 1'
+"$V" key ctrl+comma
+"$V" key Down Down Down Down Down Down Down Down
+"$V" shot permission window
+"$V" key space
+[[ $(cat "$profile/agent-writes") == on ]]
+"$V" key Escape
+root=$(session open "$url/agent")
+session name "$root" Research notes --json | jq -e '.name == "Research notes"'
+child=$(session open "$url/child" --under "$root")
+session open "$url/child" --under "$root" --json |
+    jq -e --arg child "$child" '.pages[0] | .id == $child and .new == false'
+session tree "$child" --json |
+    jq -e --arg root "$root" '.id == $root and .pages[1].parent == $root'
+if session close "$shown" 2>"$RUN/held"; then exit 1; fi
+session save "$root" --json | jq -e '.place == "saved"'
+session close "$root" --json | jq -e '.place == "history"'
+session --json | jq -e --arg id "$shown" '.shown.id == $id and (.tabs | length == 1)'
+load "$url/state" Anonymous
+session read "$shown" --json | jq -e '.from == "live" and (.text | contains("Sign in"))'
+session --text | grep -q Anonymous
+close_window
+python3 -I .agents/skills/verify-canopy/fixtures/seed.py "$db" "$PORT" --selection "$shown"
+open_window
+expect Anonymous
+capture=$(session search Persimmon --json | jq -er '.pages[0].capture')
+session read "$shown" --capture "$capture" --json |
+    jq -e '.from == "selection" and .text == "Persimmon trees grow here."'
+session read "$shown" --json | jq -e '.from == "selection"'
+"$V" key ctrl+shift+p
+"$V" key ctrl+n
+"$V" type Work
+"$V" key Return
+for _ in {1..50}; do
+    [[ -s $profile/profiles.json ]] && jq -e '.active!="default"' "$profile/profiles.json" >/dev/null && break
+    sleep .1
+done
+work=$(jq -er '.active | select(.!="default")' "$profile/profiles.json")
+db="$profile/profiles/$work/forest.sqlite3"
+load "$url/login?work" Login
+session --json | jq -e --arg url "$url/login?work" '.shown.url == $url and (.tabs | length == 1)'
+"${gpui[@]}" --data-dir "$(dirname "$db")" session --json |
+    jq -e --arg url "$url/login?work" '.shown.url == $url'
+if session open "$url/agent" 2>"$RUN/work-refusal"; then exit 1; fi
+grep -q 'Let agents change trees' "$RUN/work-refusal"
+close_window
+echo "PASS GPUI session queries, live text, permission, and background tree changes"

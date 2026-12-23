@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" HOME="$RUN/home"
+mkdir -p "$HOME"
+source_dir="$XDG_CONFIG_HOME/chromium/Default"
+mkdir -p "$source_dir" "$RUN/firefox"
+sqlite3 "$source_dir/History" <<SQL
+CREATE TABLE urls(url,title,visit_count,typed_count,last_visit_time,hidden);
+INSERT INTO urls VALUES('$url/login','Chromium login',5,1,13350000000000000,0);
+SQL
+cat >"$source_dir/Bookmarks" <<JSON
+{"roots":{"bookmark_bar":{"type":"folder","children":[{"type":"url","url":"$url/login","name":"Saved login"}]}}}
+JSON
+sqlite3 "$source_dir/Cookies" <<SQL
+CREATE TABLE meta(key, value);
+INSERT INTO meta VALUES('version','23');
+CREATE TABLE cookies(host_key,name,path,expires_utc,is_secure,is_httponly,samesite,encrypted_value,value);
+WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<512)
+INSERT INTO cookies SELECT 'site'||i||'.test','test','/',0,0,1,1,X'','value' FROM ids;
+INSERT INTO cookies VALUES('127.0.0.1','remember','/',(unixepoch()+3600+11644473600)*1000000,0,1,1,X'','yes');
+SQL
+sqlite3 "$source_dir/Login Data" <<SQL
+CREATE TABLE logins(origin_url,signon_realm,username_value,password_value,date_last_used,date_created,blacklisted_by_user,scheme);
+INSERT INTO logins VALUES('$url/','$url/','tester',X'763130d83cbd9267853b3564df110db46898505a0048172c7e8b89a65e3b452587f8b5',1,1,0,0);
+SQL
+sqlite3 "$RUN/firefox/places.sqlite" <<SQL
+CREATE TABLE moz_places(id,url,title,visit_count,typed,last_visit_date,hidden);
+INSERT INTO moz_places VALUES(1,'$url/state','Firefox state',3,0,1700000000000000,0);
+CREATE TABLE moz_bookmarks(id,parent,type,title,fk,position,dateAdded);
+INSERT INTO moz_bookmarks VALUES(2,1,2,'Recipes',NULL,0,0),(3,2,1,'Saved state',1,0,0);
+SQL
+cli() { "${gpui[@]}" --data-dir "$profile" "$@"; }
+cli --import-firefox "$RUN/firefox"
+cli --import-chromium
+sqlite3 "$source_dir/History" "UPDATE urls SET title='Updated login'"
+cli --import-chromium
+[[ $(sql "select title from imported_pages where url='$url/login'") == "Updated login" ]]
+[[ $(sql 'select count(*) from imported_pages') == 2 ]]
+[[ $(sql 'select count(*) from bookmarks') == 2 ]]
+[[ $(sql 'select count(*) from visits') == 0 ]]
+cli --export-bookmarks "$RUN/saved.html"
+grep -q 'Recipes' "$RUN/saved.html"
+grep -q 'Saved login' "$RUN/saved.html"
+open_window "$url/state"
+expect Remembered
+load "$url/login" Login
+"$V" key ctrl+shift+l
+expect Filled
+echo '<DL><p><DT><A HREF="https://example.test/">From HTML</A></DL>' >"$RUN/more.html"
+cli --import-bookmarks "$RUN/more.html"
+[[ $(sql 'select count(*) from bookmarks') == 3 ]]
+sqlite3 "$source_dir/Cookies" "INSERT INTO cookies VALUES('127.0.0.1','visit','/',0,0,1,1,X'','yes')"
+sqlite3 "$source_dir/History" "UPDATE urls SET title='From Settings'"
+"$V" key ctrl+comma
+"$V" key Up
+"$V" shot import window
+"$V" key Return
+for _ in {1..50}; do
+    [[ $(sql "select title from imported_pages where url='$url/login'") == "From Settings" ]] && break
+    sleep .1
+done
+"$V" shot imported window
+[[ $(sql "select title from imported_pages where url='$url/login'") == "From Settings" ]]
+"$V" key Escape
+load "$url/state" "Remembered session"
+close_window
+echo "PASS GPUI imported browser history, bookmarks, cookies, and a vault login"

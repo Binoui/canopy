@@ -1,6 +1,6 @@
 ---
 name: verify-canopy
-description: Drive a private Canopy desktop on Xvfb. Verify GPUI and CEF sessions, tabs, Map, panes and web pages with screenshots and profile reads. Also covers the GTK fallback, its session CLI and GUI smoke tests.
+description: Drive a private Canopy desktop on Xvfb. Verify GPUI and CEF sessions, tabs, Map, panes and web pages with screenshots and profile reads. Also covers the session CLI on both desktops and the GTK smoke tests.
 ---
 
 # Verify Canopy
@@ -83,7 +83,7 @@ jq '{tabs,labels,hidden}' "$RUN/data/sidebar.json" > "$EVIDENCE/05-sidebar.json"
 
 `tabs` maps tree roots to ordered visit IDs. `sessions.json` holds the sidebar order and named sessions. Page nicknames are in `labels`. For pane slots and split positions, run `$V quit` before reading `page-splits.json`. GPUI saves the layout on shutdown. Look in `favorites.json` for sidebar favorites and `launcher.json` for shortcut pins and sort order. Copy relevant evidence before teardown.
 
-For **GTK only**, `$V session --json` reads the shown page and trees. Add `--text` for visible text. `$V cli session --json` is equivalent. Use `$V cli WORD ARGS...` for supported command lines on the run's binary. It supplies the private data and runtime directories.
+On GPUI and GTK, `$V cli session --json` reads the shown page and trees. Add `--text` for visible text. See [Canopy session](../canopy-session/SKILL.md) for the other commands. Use `$V cli WORD ARGS...` for supported command lines on the run's binary. It supplies the private data and runtime directories.
 
 ## Cleanup
 

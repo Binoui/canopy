@@ -1,28 +1,26 @@
 ---
 name: canopy-session
-description: Inspect and exercise the GTK fallback's session CLI in a private Canopy verifier run. Use for GTK session queries, page text, history, and tree commands. GPUI and Android have no session CLI.
+description: Inspect and exercise the Linux desktop session CLI in a private Canopy verifier run. Use for GPUI or GTK session queries, page text, history, and tree commands.
 ---
 
-# Canopy GTK session
+# Canopy session
 
-Use the GTK fallback for these commands. GPUI rejects the session CLI. For GPUI verification, use the desktop verifier's screenshots, database queries, and profile files.
-
-Run from the Canopy checkout. The verifier sets a private runtime and data directory. Never point a verification command at the owner's browser. The following example opens a private GTK window, reads its session, and cleans up.
+Run from the checkout. The verifier sets a private runtime and data directory. Never point verification commands at the owner's browser. This example opens a private GPUI window, reads its session and cleans up.
 
 ```sh
 V=.agents/skills/verify-canopy/scripts/canopy-verify
-"$V" run --gtk -- "$V" session --json
+"$V" run -- "$V" cli session --json
 ```
 
-For several commands, run a script with `"$V" run --gtk -- bash path/to/script`. The script inherits `V` and `CANOPY_RUN`. The examples below run inside that script. They describe only the private profile. If the user asks about their own browsing, a test profile cannot answer that request.
+For several commands, run a script with `"$V" run -- bash path/to/script`. It inherits `V` and `CANOPY_RUN`. For the GTK fallback, add `--gtk` after `run`. These examples describe only the private profile. A test profile cannot answer questions about the owner's browsing.
 
-GTK stores a tree of pages for each tab. The session, search, read, and tree commands are read-only. The open, name, close, and save commands change trees and require permission in Settings.
+Each entry in `tabs` represents an open tree. The GPUI sidebar can group several trees into one named session and show several tabs per tree. Session, search, read and tree are read-only. Open, name, close and save require permission in Settings.
 
 ```sh
-"$V" session                # text: shown page, open trees with pages indented, saved trees
-"$V" session --json         # the same as JSON, for jq
-"$V" session --text         # adds the shown page's visible text (up to 200,000 characters)
-"$V" session --json --text
+"$V" cli session
+"$V" cli session --json
+"$V" cli session --text
+"$V" cli session --json --text
 ```
 
 Use the plain form first. Add `--text` only when you need what the page says, since it can hold mail, messages or anything else the user is reading. Quote from it only what the task needs.
@@ -60,17 +58,17 @@ Settled pages (closed branches) and history trees are left out, as the window le
 `shown` (`id`, `title`, `url`, `tree`, `loading`, `path` from the root), `pending` (`{"page": ...}` or `{"new_tree": url}` or null), `tabs[]` (`id`, `name`, `pinned`, `shown`, `waiting`, `last_page`, `pages[]` with `id`, `parent`, `depth`, `title`, `url`, `marks`), and `saved[]` (`id`, `name`, `page_count`, `last_page`). `--text` adds `text`, or `text_error` when the page did not answer within 3 s.
 
 ```sh
-"$V" session --json | jq -r '.shown.url'
-"$V" session --json | jq -r '.tabs[] | select(.shown) | .pages[] | "\(.depth) \(.title)"'
-"$V" session --json | jq -r '.tabs[].pages[] | select(.marks | index("waiting")) | .url'
+"$V" cli session --json | jq -r '.shown.url'
+"$V" cli session --json | jq -r '.tabs[] | select(.shown) | .pages[] | "\(.depth) \(.title)"'
+"$V" cli session --json | jq -r '.tabs[].pages[] | select(.marks | index("waiting")) | .url'
 ```
 
 ## Search, read a page, list a tree
 
 ```sh
-"$V" session search WORDS...            # past pages: saved text, title, address, link text
-"$V" session read PAGE [--capture ID]   # a page's text: live if loaded, else saved
-"$V" session tree PAGE                  # every page of the tree PAGE is in
+"$V" cli session search WORDS...            # past pages: saved text, title, address, link text
+"$V" cli session read PAGE [--capture ID]   # a page's text: live if loaded, else saved
+"$V" cli session tree PAGE                  # every page of the tree PAGE is in
 ```
 
 `PAGE` is a page id: any `id` that `session --json`, `search` or `tree` prints. A tree's id is the id of its first page. Each command prints text, or JSON with `--json`. Every text line starts with the id the next command needs. None of them loads, opens, selects or changes anything, so the user's screen stays as it is.
@@ -78,12 +76,12 @@ Settled pages (closed branches) and history trees are left out, as the window le
 Find a page, then read it:
 
 ```
-$ "$V" session search select cancellation
+$ "$V" cli session search select cancellation
 01JEXK3V7Q8N4M2P6R9T0W1Y2Z  Tokio tutorial · Select — https://tokio.rs/tokio/tutorial/select  [history, saved text, capture 12]
     …dropping the other branches cancels their futures, which is why select! …
 01JF2A9B8C7D6E5F4G3H2J1K0M  Async cancellation I — https://blog.example/async-cancellation-1  [open]
 
-$ "$V" session read 01JEXK3V7Q8N4M2P6R9T0W1Y2Z
+$ "$V" cli session read 01JEXK3V7Q8N4M2P6R9T0W1Y2Z
 01JEXK3V7Q8N4M2P6R9T0W1Y2Z  Tokio tutorial · Select — https://tokio.rs/tokio/tutorial/select
 Saved text 12.
 
@@ -97,9 +95,9 @@ So far, when we wanted to add concurrency to the system, we spawned a new task�
 
 `read` never loads a page to answer. When it has no text it fails with one sentence that says why:
 
-- `This page is waiting and has not loaded yet.` Canopy loads waiting pages in the background as memory allows. Check `tree` for `loaded` and read again.
+- `This page is waiting and has not loaded yet.` In GTK, waiting pages can load in the background as memory allows. Check `tree` for `loaded` and read again.
 - `This page is kept for later and is not loaded now.` `tree` marks it `waiting` too, but Canopy loads it only when the user opens it. The first page of a tree `open` just made is one.
-- `Canopy kept no text for this page, and the page is not loaded now.` Text is saved only for pages read while Settings → Remember pages is on. The address is still in `tree` and `search`, so fetch it yourself if the task needs it.
+- `Canopy kept no text for this page, and the page is not loaded now.` GPUI can read existing captures. GTK saves page text when Settings → Remember pages is on. The address is still in `tree` and `search`, so fetch it yourself if the task needs it.
 - `Canopy has no page ID.` The id is wrong, or the user deleted the page.
 
 Page text can hold mail, messages or anything else the user read. Read only the pages the task needs, and quote only what it needs.
@@ -111,17 +109,17 @@ JSON shapes:
 - `tree`: `id`, `name`, `place`, `page_count`, `waiting`, and `pages[]` as in `session`.
 
 ```sh
-"$V" session search rust async --json | jq -r '.pages[] | select(.saved_text) | .id'
-"$V" session read "$PAGE" --json | jq -r .text
-"$V" session tree "$PAGE" --json | jq -r '.pages[] | select(.marks | index("loaded")) | .id'
+"$V" cli session search rust async --json | jq -r '.pages[] | select(.saved_text) | .id'
+"$V" cli session read "$PAGE" --json | jq -r .text
+"$V" cli session tree "$PAGE" --json | jq -r '.pages[] | select(.marks | index("loaded")) | .id'
 ```
 
 ## Open pages and name a tree
 
 ```sh
-"$V" session open ADDRESS...                # each address becomes a new tree
-"$V" session open ADDRESS... --under PAGE   # each address waits under PAGE
-"$V" session name TREE NAME...              # "" goes back to the automatic name
+"$V" cli session open ADDRESS...                # each address becomes a new tree
+"$V" cli session open ADDRESS... --under PAGE   # each address waits under PAGE
+"$V" cli session name TREE NAME...              # "" goes back to the automatic name
 ```
 
 These commands, and `close` and `save` below, change the user's trees. They work only while the user has **Settings → Let agents change trees** turned on. While it is off, each of them fails with this sentence and changes nothing:
@@ -130,12 +128,12 @@ These commands, and `close` and `save` below, change the user's trees. They work
 Changing trees from the command line is off. Turn it on in Canopy: Settings → Let agents change trees.
 ```
 
-Pass that sentence to the user and stop. Only a click on that row turns changes on. Do not edit Canopy's files to get around it.
+Pass that sentence to the user and stop. Only the user should enable changes in Settings. Do not edit Canopy's files to get around it.
 
 No command changes what the user sees. The page on screen stays, the window is not raised, and the keyboard focus stays where it is. The new pages appear as a tab with a dot or as waiting pages, for the user to read when they choose.
 
 - **`open` without `--under`** makes each address a new tree at the end of the tabs. Canopy keeps the tree's first page for later and does not load it until the user selects the tab, so `read` has no text for that page before then and says it is kept for later. Every call makes new trees, so do not repeat it.
-- **`open --under PAGE`** adds each address as a waiting page under PAGE, as a middle-clicked link does. When PAGE is in an open tree, Canopy loads the new pages in the background as memory allows. `tree` marks them `loaded`, and `read` then gives their live text. An address that already waits or was read directly under PAGE gives that page back, with `"new": false` in JSON, so repeating the call adds nothing.
+- **`open --under PAGE`** adds each address as a waiting page under PAGE, as a middle-clicked link does. GPUI leaves queued pages unloaded until selected. GTK can load waiting pages in the background as memory allows. `tree` marks them `loaded`, and `read` then gives their live text. An address that already waits or was read directly under PAGE gives that page back, with `"new": false` in JSON, so repeating the call adds nothing.
 - **`open` prints** one page id per line, in the order of the addresses. A new tree's id is the id of its first page.
 - **`name`** takes a tree id, then the name as every word that follows. A name cannot hold the words `--json`, `-h`, `--help`, `--data-dir`, `--secret-store` or `--device-name`, because Canopy reads those as options wherever they stand. `""` goes back to the name Canopy picks. It prints the tree as the first line of `tree` does.
 
@@ -155,25 +153,25 @@ JSON shapes:
 - `name`: `id`, `name`, `place`, `page_count`, `waiting`.
 
 ```sh
-ROOT=$("$V" session open "$URL" --json | jq -r '.pages[0].id')
-"$V" session open "$A" "$B" --under "$ROOT" --json | jq -r '.pages[] | select(.new) | .id'
+ROOT=$("$V" cli session open "$URL" --json | jq -r '.pages[0].id')
+"$V" cli session open "$A" "$B" --under "$ROOT" --json | jq -r '.pages[] | select(.new) | .id'
 ```
 
 ## Put a tree away
 
 ```sh
-"$V" session close TREE    # to History
-"$V" session save TREE     # to saved for later, first in the list
+"$V" cli session close TREE    # to History
+"$V" cli session save TREE     # to saved for later, first in the list
 ```
 
 `TREE` is a tree id, the id of the tree's first page. Both commands need the same Settings switch as `open` and `name`. Both print the tree as `name` does, with its new place, and have the same JSON shape:
 
 ```
-$ "$V" session save 01M9BJ4F6CCFTXK0HH2Z7Z942V
+$ "$V" cli session save 01M9BJ4F6CCFTXK0HH2Z7Z942V
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (3 pages, 3 waiting) — saved
 ```
 
-- **`close`** moves the tree to History, where `search` and `tree` still reach it. **`save`** puts it in saved for later, which `"$V" session` lists. Either one works on an open tree, and moves a tree between History and saved for later.
+- **`close`** moves the tree to History, where `search` and `tree` still reach it. **`save`** puts it in saved for later, which `"$V" cli session` lists. Either one works on an open tree, and moves a tree between History and saved for later.
 - The tab leaves the strip. No Undo is offered, and nothing on screen changes.
 - A tree that is already there answers the same line and changes nothing, so repeating the command is safe.
 - Canopy lets go of the tree's loaded pages. `read` then has only saved text for them, and a waiting page that was never shown has none. Read what you need before you put the tree away.
@@ -192,31 +190,30 @@ Each refusal is one sentence, and nothing changes:
 Leave your sources in the user's browser as one named tree, read them there, and put the tree away when you are done:
 
 ```
-$ ROOT=$("$V" session open https://tokio.rs/tokio/tutorial)
-$ "$V" session name "$ROOT" Tokio cancellation sources
+$ ROOT=$("$V" cli session open https://tokio.rs/tokio/tutorial)
+$ "$V" cli session name "$ROOT" Tokio cancellation sources
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (1 page, 1 waiting) — open
-$ "$V" session open https://tokio.rs/tokio/tutorial/select https://blog.example/cancel --under "$ROOT"
+$ "$V" cli session open https://tokio.rs/tokio/tutorial/select https://blog.example/cancel --under "$ROOT"
 01M9BJ4F9357SAB1FY41DWYW5C
 01M9BJ4F93XE891QBJJD47KJRZ
-$ "$V" session tree "$ROOT"
+$ "$V" cli session tree "$ROOT"
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (3 pages, 3 waiting) — open
 01M9BJ4F6CCFTXK0HH2Z7Z942V  tokio.rs — https://tokio.rs/tokio/tutorial  [waiting]
 01M9BJ4F9357SAB1FY41DWYW5C    Select — https://tokio.rs/tokio/tutorial/select  [waiting, loaded]
 01M9BJ4F93XE891QBJJD47KJRZ    blog.example — https://blog.example/cancel  [waiting]
-$ "$V" session read 01M9BJ4F9357SAB1FY41DWYW5C
-$ "$V" session save "$ROOT"
+$ "$V" cli session read 01M9BJ4F9357SAB1FY41DWYW5C
+$ "$V" cli session save "$ROOT"
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (3 pages, 3 waiting) — saved
 ```
 
 1. `open` one address as the tree. Keep the id it prints, which is the tree id.
 2. `name` the tree after the question you are answering, so the user can tell it from their own tabs.
-3. `open ... --under "$ROOT"` adds each source as a waiting page. Canopy loads them in the background as memory allows.
+3. `open ... --under "$ROOT"` adds each source as a waiting page. GTK may load them in the background. GPUI waits until the user opens them.
 4. `tree` shows which sources are `loaded`. `read` gives the live text of those. A source that stays `[waiting]` has no text yet, so fetch its address yourself if you cannot wait. The tree's first page loads only when the user selects the tab.
 5. `save` the tree when you are done, so it waits in saved for later and leaves the user's tabs. Use `close` for a tree the user will not need again. Tell the user the tree's name and where you put it.
 
 ## When it fails
 
-- If GTK does not answer, run `"$V" doctor` and `"$V" log` in the same run. Stop if the build or the private profile check fails.
-- If the output says the session CLI requires GTK, start a new private run with `--gtk`.
+- If Canopy does not answer, run `"$V" doctor` and `"$V" log` in the same run. Stop if the build or the private profile check fails.
 - If changes are off, keep the permission setting intact. Read commands still work.
-- If GTK is switching pages, wait a second and retry a refused `close` or `save` once.
+- If Canopy is switching pages, wait a second and retry a refused `close` or `save` once.

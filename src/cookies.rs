@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
@@ -54,7 +54,7 @@ impl CookieDomain {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub enum SameSite {
     None,
     Lax,
@@ -62,6 +62,33 @@ pub enum SameSite {
 }
 
 impl Cookie {
+    pub fn write_json(&self, out: impl Write) -> serde_json::Result<()> {
+        #[derive(serde::Serialize)]
+        struct Row<'a> {
+            domain: String,
+            path: &'a str,
+            name: &'a str,
+            value: &'a str,
+            expires: Option<i64>,
+            secure: bool,
+            http_only: bool,
+            same_site: SameSite,
+        }
+        serde_json::to_writer(
+            out,
+            &Row {
+                domain: self.domain.dotted(),
+                path: &self.path,
+                name: &self.name,
+                value: self.value.expose(),
+                expires: self.expires,
+                secure: self.secure,
+                http_only: self.http_only,
+                same_site: self.same_site,
+            },
+        )
+    }
+
     pub(crate) fn valid(&self) -> bool {
         !self.name.is_empty()
             && ![
@@ -134,13 +161,10 @@ impl Inbox {
                 if !cookie.valid() {
                     return Err(anyhow!("Invalid imported cookie."));
                 }
-                let line = json!({
-                    "domain": cookie.domain.dotted(), "path": cookie.path, "name": cookie.name,
-                    "value": cookie.value.expose(), "expires": cookie.expires,
-                    "secure": cookie.secure, "http_only": cookie.http_only,
-                    "same_site": match cookie.same_site { SameSite::None => "None", SameSite::Lax => "Lax", SameSite::Strict => "Strict" },
-                });
-                writeln!(file, "{line}")?;
+                let mut line = zeroize::Zeroizing::new(Vec::new());
+                cookie.write_json(&mut *line)?;
+                line.push(b'\n');
+                file.write_all(&line)?;
             }
             file.sync_all()?;
             fs::rename(&temporary, &published)?;

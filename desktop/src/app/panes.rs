@@ -1764,6 +1764,7 @@ impl Shell {
             return;
         }
         self.shutting_down = true;
+        self.text_reads.cancel(None);
         self.cancel_resize();
         if let Err(error) = self.panes.save_splits(&self.dir) {
             eprintln!("Could not save page splits: {error}");

@@ -125,15 +125,14 @@ impl Listener {
         self.owner.readable().await
     }
 
-    pub(super) fn answer(&self, mut open: impl FnMut(&[Url]) -> Result<()>) -> Result<()> {
-        self.owner.get_ref().answer(
-            |request| open(&request.urls),
-            |_, reply| {
-                reply.send(Err(anyhow::anyhow!(
-                    "The session CLI requires the GTK browser."
-                )))
-            },
-        )
+    pub(super) fn answer(
+        &self,
+        mut open: impl FnMut(&[Url]) -> Result<()>,
+        ask: impl FnMut(canopy::agent::Ask, instance::Reply),
+    ) -> Result<()> {
+        self.owner
+            .get_ref()
+            .answer(|request| open(&request.urls), ask)
     }
 }
 

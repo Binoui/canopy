@@ -468,6 +468,14 @@ impl View {
         self.navigation.pending_ticket().is_some()
     }
 
+    pub fn pending_target(&self) -> Option<PendingTarget> {
+        self.navigation.pending_target()
+    }
+
+    pub fn pending_anchor(&self) -> Option<VisitId> {
+        self.navigation.pending_anchor()
+    }
+
     pub fn restoring(&self, browser: &Browser) -> Option<VisitId> {
         browser.requested_restore(&self.navigation)
     }
