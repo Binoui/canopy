@@ -1024,6 +1024,18 @@ impl Shell {
                             e: &MouseUpEvent,
                             window: &mut Window,
                             cx: &mut Context<Shell>| {
+            if matches!(e.button, MouseButton::Right | MouseButton::Middle) {
+                if s.page_input() == Some(doc) {
+                    let button = if e.button == MouseButton::Right {
+                        "right"
+                    } else {
+                        "middle"
+                    };
+                    let (x, y) = local(e.position);
+                    s.input_for(doc, format!("{button} {doc} {x:.0} {y:.0} up"), cx);
+                }
+                return;
+            }
             if s.pressed == Some(doc) {
                 s.pressed = None;
                 let (x, y) = local(e.position);
@@ -1119,11 +1131,13 @@ impl Shell {
                     if e.modifiers.shift && s.document == Some(doc) {
                         s.show_menu(x, y, Default::default());
                     } else {
-                        s.input_for(doc, format!("right {doc} {x:.0} {y:.0}"), cx);
+                        s.input_for(doc, format!("right {doc} {x:.0} {y:.0} down"), cx);
                     }
                     cx.notify();
                 }),
             )
+            .on_mouse_up(MouseButton::Right, cx.listener(release))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(release))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(move |s, _, _, cx| s.history_for(doc, Act::Back, cx)),
@@ -1136,9 +1150,11 @@ impl Shell {
                 MouseButton::Middle,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                     let (x, y) = local(e.position);
-                    s.input_for(doc, format!("middle {doc} {x:.0} {y:.0}"), cx);
+                    s.input_for(doc, format!("middle {doc} {x:.0} {y:.0} down"), cx);
                 }),
             )
+            .on_mouse_up(MouseButton::Middle, cx.listener(release))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(release))
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
                 if !cx.has_active_drag() && s.pointer != Some(e.position) {
                     s.pointer = Some(e.position);

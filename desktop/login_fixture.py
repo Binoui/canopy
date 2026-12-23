@@ -212,6 +212,25 @@ note.addEventListener('compositionend', () => { ends++; report(); });
 note.onfocus = secret.onfocus = report;
 </script>""")
             return
+        if self.path == "/mouse-buttons":
+            return self.page("Mouse buttons", """
+<script>
+let x = 0, y = 0;
+oncontextmenu = event => event.preventDefault();
+onmousedown = event => {
+    x = y = 0;
+    document.title = ['down', event.button, event.buttons].join(' ');
+};
+onmousemove = event => {
+    if (!event.buttons) return;
+    x += event.movementX;
+    y += event.movementY;
+    document.title = ['move', event.buttons, x, y].join(' ');
+};
+onmouseup = event => {
+    document.title = ['up', event.button, event.buttons, x, y].join(' ');
+};
+</script>""")
         if self.path in ("/clicks", "/clicks/popup"):
             return self.page("Clicks", """
 <style>h2{display:none}body{margin:0;font:60px/100px monospace}button{width:240px;height:100px}</style>

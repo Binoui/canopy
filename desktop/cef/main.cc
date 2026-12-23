@@ -254,7 +254,8 @@ class Page final : public CefClient,
     TextureCheck textures;
 
     bool StartDragging(CefRefPtr<CefBrowser>, CefRefPtr<CefDragData> data, DragOperationsMask, int, int) override {
-        if (mode_ == Mode::Browser && session_.Focused() == this && pressed_ && data->IsLink() && !data->IsFile()) {
+        if (mode_ == Mode::Browser && session_.Focused() == this && (mouse_.modifiers & EVENTFLAG_LEFT_MOUSE_BUTTON) &&
+            data->IsLink() && !data->IsFile()) {
             auto event = CefDictionaryValue::Create();
             event->SetString("event", "draglink");
             event->SetInt("document", navigation_.document());
@@ -685,7 +686,8 @@ class Page final : public CefClient,
         if (audio_)
             audio_->document(0);
         restore_y_ = 0;
-        pressed_ = finding_ = false;
+        mouse_ = {};
+        finding_ = false;
         Input("blank");
     }
 
@@ -837,29 +839,32 @@ class Page final : public CefClient,
                 return;
             if (line.compare(offset, 5, "down ") == 0)
                 restore_y_ = 0;
+            if (std::string_view(line).substr(offset) == "blur")
+                ReleaseAuxiliaryButtons(*host);
             keyboard_.Edit(*browser_, document, line.substr(offset));
         } else if (mode_ == Mode::Browser && (action == "right" || action == "middle")) {
-            CefMouseEvent mouse;
-            int document;
-            if (sscanf(line.c_str(), "%*s %d %d %d", &document, &mouse.x, &mouse.y) != 3 ||
+            int document, x, y, offset = 0;
+            if (sscanf(line.c_str(), "%*s %d %d %d %n", &document, &x, &y, &offset) != 3 ||
                 document != navigation_.document())
                 return;
+            const auto phase = std::string_view(line).substr(offset);
             const auto button = action == "right" ? MBT_RIGHT : MBT_MIDDLE;
-            mouse.modifiers = action == "right" ? EVENTFLAG_RIGHT_MOUSE_BUTTON : EVENTFLAG_MIDDLE_MOUSE_BUTTON;
-            host->SendMouseClickEvent(mouse, button, false, 1);
-            mouse.modifiers = 0;
-            host->SendMouseClickEvent(mouse, button, true, 1);
+            // The previous installed shell shares this helper and sends a whole click without a phase.
+            if (phase == "down" || phase.empty())
+                AuxiliaryButton(*host, button, false, x, y);
+            if (phase == "up" || phase.empty())
+                AuxiliaryButton(*host, button, true, x, y);
         } else if (action == "click" || action == "scroll" ||
                    (mode_ != Mode::Fixture && (action == "down" || action == "up" || action == "move"))) {
             double x, y, value = 1;
             const int count = sscanf(line.c_str(), "%*s %lf %lf %lf", &x, &y, &value);
             if (count != (action == "click" || action == "move" ? 2 : 3))
                 return;
-            CefMouseEvent mouse;
-            mouse.x = std::lround(x);
-            mouse.y = std::lround(y);
+            mouse_.x = std::lround(x);
+            mouse_.y = std::lround(y);
+            auto mouse = mouse_;
             const auto modifiers = line.ends_with(" ctrl") ? EVENTFLAG_CONTROL_DOWN : 0;
-            mouse.modifiers = modifiers | (pressed_ ? EVENTFLAG_LEFT_MOUSE_BUTTON : 0);
+            mouse.modifiers |= modifiers;
             if (action == "scroll") {
                 host->SendMouseWheelEvent(mouse, 0, std::lround(value));
                 return;
@@ -868,13 +873,13 @@ class Page final : public CefClient,
             host->SendMouseMoveEvent(mouse, false);
             if (action == "click" || action == "down") {
                 host->SetFocus(true);
-                pressed_ = true;
-                mouse.modifiers = modifiers | EVENTFLAG_LEFT_MOUSE_BUTTON;
+                mouse_.modifiers |= EVENTFLAG_LEFT_MOUSE_BUTTON;
+                mouse.modifiers = mouse_.modifiers | modifiers;
                 host->SendMouseClickEvent(mouse, MBT_LEFT, false, clicks);
             }
             if (action == "click" || action == "up") {
-                pressed_ = false;
-                mouse.modifiers = modifiers;
+                mouse_.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;
+                mouse.modifiers = mouse_.modifiers | modifiers;
                 host->SendMouseClickEvent(mouse, MBT_LEFT, true, clicks);
             }
         } else if (mode_ == Mode::Fixture && sscanf(line.c_str(), "section %d", &section) == 1 &&
@@ -950,9 +955,30 @@ class Page final : public CefClient,
         return true;
     }
 
+    void AuxiliaryButton(CefBrowserHost &host, cef_mouse_button_type_t button, bool up, int x, int y) {
+        const auto flag = button == MBT_RIGHT ? EVENTFLAG_RIGHT_MOUSE_BUTTON : EVENTFLAG_MIDDLE_MOUSE_BUTTON;
+        const bool held = (mouse_.modifiers & flag) != 0;
+        if (up != held)
+            return;
+        mouse_.x = x;
+        mouse_.y = y;
+        if (up)
+            mouse_.modifiers &= ~flag;
+        else
+            mouse_.modifiers |= flag;
+        host.SendMouseClickEvent(mouse_, button, up, 1);
+    }
+
+    void ReleaseAuxiliaryButtons(CefBrowserHost &host) {
+        for (auto button : {MBT_RIGHT, MBT_MIDDLE})
+            AuxiliaryButton(host, button, true, mouse_.x, mouse_.y);
+    }
+
     void Blur() {
         files_.cancel();
         auto host = browser_->GetHost();
+        ReleaseAuxiliaryButtons(*host);
+        mouse_ = {};
         keyboard_.Blur(*host);
         host->SetFocus(false);
     }
@@ -966,6 +992,7 @@ class Page final : public CefClient,
         files_.cancel();
         LeaveFullscreen();
         keyboard_ = {};
+        mouse_ = {};
         favicon_.clear();
         favicon_requested_ = false;
         const int document = navigation_.document();
@@ -1005,7 +1032,7 @@ class Page final : public CefClient,
     int popup_document_ = 0;
     bool logins_enabled_ = false;
     bool finding_ = false;
-    bool pressed_ = false;
+    CefMouseEvent mouse_;
     Viewport viewport_;
     int restore_y_ = 0;
     bool closing_ = false;
@@ -1034,7 +1061,6 @@ void Session::Refocus(bool focus_reference) {
     auto next = Focused();
     if (previous == next)
         return;
-    previous->pressed_ = false;
     if (previous->browser_ && !previous->closing_)
         previous->Blur();
     if (next->browser_ && !next->closing_ && !next->popup_)
@@ -1104,10 +1130,8 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
         previous->downloads_->active = false;
         previous->permissions_->foreground(false);
         previous->logins_->enable(previous->browser_, 0, false);
-        if (previous.get() != Focused()) {
-            previous->pressed_ = false;
+        if (previous.get() != Focused())
             previous->Blur();
-        }
     } else {
         previous->Retire();
     }

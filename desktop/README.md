@@ -291,7 +291,7 @@ Run `desktop/check-capture` to test device grants and shutdown with FFmpeg test 
 
 Run `desktop/check-input` to check French dead keys, held keys, shortcuts and plain-text clipboard operations in a page, a popup and a reference pane. Run `desktop/check-ime` with Fcitx 5, its Unicode and Classic UI addons, and Python Xlib to check candidate placement and insertion. The helper sends selected text to the desktop for Copy and Cut. A secure page can also copy plain text with `document.execCommand("copy")` during a direct click in the focused page, or with `navigator.clipboard` within five seconds of a click or key press. Images and other formats stay inside the page. Run `desktop/check-copy` to check `navigator.clipboard`. This does not grant clipboard read access. For games and other sites that use `KeyboardEvent.code`, Canopy infers key positions from the active XKB layout. GPUI does not expose physical scan codes, so custom remaps, keypad keys and right-side modifiers can be ambiguous. Unknown layouts fall back to US positions.
 
-Run `desktop/check-clicks` to check that single, double and triple clicks reach a page and a popup.
+Run `desktop/check-clicks` to check right and middle drags, simultaneous buttons, release outside the page and on focus changes, and single, double and triple clicks in pages and popups.
 
 Run `desktop/check-everyday` for the private browser test. It checks visible Find highlights, site zoom, context menus, downloaded bytes and visit history, sign-in popups, mute and permission choices. It captures the PCM sent to a test player without using your speakers.
 

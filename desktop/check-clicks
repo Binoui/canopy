@@ -2,8 +2,32 @@
 source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS=""
 clicks() { xdotool mousemove "$1" "$2" sleep .6 click --repeat "$3" --delay 90 1; }
-open_window "$url/clicks"
-expect 'page 0 _'
+open_window "$url/mouse-buttons"
+expect 'Mouse buttons'
+xdotool mousemove 550 350 sleep .2 mousedown 3
+expect 'down 2 2'
+xdotool mousemove 670 395
+expect 'move 2 120 45'
+xdotool mouseup 3 mousemove 720 420
+expect 'up 2 0 120 45'
+xdotool mousedown 3 sleep .2 mousedown 1
+expect 'down 0 3'
+xdotool mouseup 1
+expect 'up 0 2 0 0'
+xdotool mousemove 150 420 sleep .2 mouseup 3
+expect 'up 2 0 0 0'
+xdotool mousemove 550 350 sleep .2 mousedown 2
+expect 'down 1 4'
+xdotool mousemove 600 325
+expect 'move 4 50 -25'
+xdotool mouseup 2
+expect 'up 1 0 50 -25'
+xdotool mousedown 3
+expect 'down 2 2'
+xdotool key ctrl+l
+expect 'up 2 0 0 0'
+xdotool mouseup 3 key Escape
+load "$url/clicks" 'page 0 _'
 clicks 400 110 1
 expect 'page 0 _'
 clicks 400 110 2
