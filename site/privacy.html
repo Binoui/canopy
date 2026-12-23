@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Canopy privacy policy</title>
-<meta name="description" content="What Canopy for Linux and Canopy for Android keep on your device, and the few connections they make beyond the sites you visit.">
+<meta name="description" content="What Canopy stores on Linux and Android, how optional sync works, and when Canopy connects to other services.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
@@ -24,8 +24,10 @@
       <span>Canopy</span>
     </a>
     <nav class="nav" aria-label="Main">
-      <a href="index.html#install">Install</a>
-      <a href="https://github.com/Binoui/canopy">GitHub</a>
+      <a href="index.html#tour" class="nav-wide">Tour</a>
+      <a href="index.html#platforms" class="nav-wide">Platforms</a>
+      <a href="privacy.html" aria-current="page">Privacy</a>
+      <a href="index.html#install">Build</a>
     </nav>
     <button class="theme" type="button" data-theme-toggle hidden aria-label="Switch to light theme">
       <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>
@@ -37,42 +39,45 @@
 
 <main id="main" class="wrap policy">
   <h1>Privacy policy</h1>
-  <p class="lead">This policy covers Canopy for Linux and Canopy for Android (<code>dev.binoui.canopy</code>). It applies to every copy, whether you got it from GitHub Releases, the AUR, Obtainium, F-Droid, Google Play or your own build.</p>
-  <p class="meta">Last updated 9 December 2026.</p>
+  <p class="lead">This policy covers all builds of Canopy for Linux and Canopy for Android (<code>dev.binoui.canopy</code>).</p>
+  <p class="meta">Last updated 20 December 2026.</p>
 
   <section aria-labelledby="short">
-    <h2 id="short">Canopy collects nothing about you</h2>
+    <h2 id="short">Browsing without an account</h2>
     <ul>
-      <li>Canopy has no analytics and no telemetry. It does not report crashes, usage or errors to anyone.</li>
-      <li>You can browse without an account. Sync is optional. You can connect devices with a sync code without providing an email address.</li>
-      <li>The Canopy project runs no server that receives your browsing.</li>
+      <li>Canopy has no analytics or telemetry. It does not send usage data, crash reports, or error reports to the project.</li>
+      <li>You can browse without an account. Sync is off by default. Builds that offer sync codes let you connect devices without giving an email address.</li>
     </ul>
   </section>
 
   <section aria-labelledby="device">
-    <h2 id="device">Your browsing stays on your device</h2>
-    <p>Canopy stores these on the device you use it on:</p>
+    <h2 id="device">What Canopy stores on your device</h2>
     <ul>
-      <li>Your trees, history, bookmarks and settings.</li>
-      <li>The saved text of pages you read, which the search uses to find them again.</li>
-      <li>Cookies and site data, as any browser keeps them.</li>
-      <li>Saved logins, in an encrypted vault. On Android, the vault key is held by the Android Keystore.</li>
+      <li>Your sessions, open tabs, browsing history, bookmarks, and settings.</li>
+      <li>Saved page text that you can search and read offline.</li>
+      <li>Cookies and site data. Canopy doesn't sync them between devices.</li>
+      <li>Logins you save in Canopy's encrypted vault. On Android, the Android Keystore holds the vault key.</li>
     </ul>
-    <p>On Linux, this data lives in <code>~/.local/share/canopy</code> and Canopy's cache folder. On Android, it lives in the app's private storage, and the app opts out of Android's cloud backup.</p>
-    <p>To delete part of your browsing on Linux or Android, use <strong>Delete page</strong>, <strong>Delete branch</strong>, or <strong>Delete tree</strong> from a page or tree menu, or delete a tree from History. To delete a saved login, remove it in <strong>Passwords</strong>. To delete all local data, remove the data folder on Linux, or clear storage or uninstall Canopy on Android.</p>
+    <p>On Linux, the default <a href="https://github.com/Binoui/canopy/blob/main/desktop/README.md#profile">profile folder</a> is <code>~/.local/share/canopy</code>. Canopy also uses a cache folder. On Android, the app uses private storage and opts out of Android's cloud backup.</p>
+    <h3>Deleting data</h3>
+    <p>Closing a tab leaves the page in your history. On the Linux desktop, open <strong>History</strong> and choose <strong>Delete page</strong>, <strong>Delete branch</strong>, or <strong>Delete session</strong>. On Android and in the optional GTK browser, the last command is called <strong>Delete tree</strong>.</p>
+    <p>Remove individual logins in <strong>Passwords</strong>. To remove a local profile, quit Canopy and remove its profile folder on Linux. On Android, clear the app's storage or uninstall it. Removing a local profile does not erase the data on your sync server.</p>
   </section>
 
   <section aria-labelledby="network">
     <h2 id="network">Connections Canopy makes</h2>
-    <p>Canopy connects to the sites you open, as any browser does. Those sites receive what a browser normally sends, such as your IP address, cookies they set earlier and the pages you request. Address-bar searches go to your configured search engine (DuckDuckGo by default). Beyond that, Canopy makes these connections:</p>
+    <p>Sites you visit can see your IP address, the pages you request, and the cookies your browser sends them. Web searches go to the search engine you choose. The default is DuckDuckGo.</p>
     <h3>Blocklist updates</h3>
-    <p>While ad and tracker blocking is on, Canopy downloads EasyList, EasyPrivacy and Liste FR about once a week. Blocking is on by default. These downloads send no information about you or your browsing beyond a normal web request. Turn blocking off to stop them.</p>
+    <p>Canopy blocks ads and trackers by default. It downloads EasyList, EasyPrivacy, and Liste FR about once a week. The list providers see the request and your IP address. Canopy checks the lists locally. Turning off blocking stops the updates.</p>
     <h3>Sync, if you set it up</h3>
-    <p>Sync is off by default. When you turn it on, Canopy encrypts your data on your device before it uploads it to the sync server you chose, such as one you run yourself with <code>canopy-sync-server</code>. The server cannot read your browsing. It stores the encrypted items, a random identifier for code-based sync or your email address for email sign-in, the salts and key material it needs to sign you in, and the IP addresses that connect to it. Whoever runs that server controls those records.</p>
-    <h3>Mail popup on Linux</h3>
-    <p>If you open the mail popup, Canopy loads Gmail with the account you are signed in to, and asks Google's favicon service for the logos of the sites your mail comes from.</p>
+    <p>Canopy encrypts your sessions, bookmarks, Canopy vault logins, and small saved text captures on your device before uploading them to the sync server you choose. You can <a href="https://github.com/Binoui/canopy/blob/main/server/README.md">run your own server</a>.</p>
+    <p>The server operator can see your IP address, device identifiers, upload times, and the sizes of encrypted items. The server stores sign-in records and either a random identifier for code-based sync or your email address for email sign-in.</p>
+    <p>Pairing gives the new device access to your synced data, including saved logins. Only scan a pairing code from your own device. If you use a sync code, the pairing QR contains that reusable code and the server address. Anyone with a copy can join until you replace the code. See <a href="https://github.com/Binoui/canopy/blob/main/docs/guide.md#sync-across-devices">sync setup and recovery</a>.</p>
+    <h3>Mail in the optional GTK browser</h3>
+    <p>By default, Canopy starts checking Gmail for unread messages after you visit Gmail. When you open the list, Canopy requests logos from Google's favicon service using each sender's domain name. You can turn off Gmail checks in <strong>Settings</strong> under <strong>Mail</strong>.</p>
     <h3>Programs you connect</h3>
-    <p>If you select an external <code>canopy-login-*</code> password manager helper, Canopy runs that program on your computer, and the program talks to its own service. <code>canopy session</code> lets coding agents that you run on your computer read your open trees and page text. Canopy sends nothing anywhere for them, but an agent can send what it reads. Agents can change trees only after you turn on <strong>Let agents change trees</strong> in Settings.</p>
+    <p>If you select an external password manager or enable a GTK mail helper, Canopy runs that program on your computer. The helper can contact its own service.</p>
+    <p>In the GTK browser, <code>canopy session</code> lets local programs, including coding agents, read your open trees and page text. An agent can send what it reads to other services. Agents can change trees through this command only after you turn on <strong>Let agents change trees</strong> in Settings.</p>
   </section>
 
   <section aria-labelledby="android">
@@ -81,18 +86,18 @@
       <dt>Internet</dt>
       <dd>To load web pages, update blocklists and sync.</dd>
       <dt>Camera</dt>
-      <dd>Only when a website asks for the camera and you approve it.</dd>
+      <dd>To scan a pairing QR code when you choose <strong>Scan QR code</strong>, or when you approve a website's camera request.</dd>
       <dt>Microphone</dt>
       <dd>Only when a website asks for the microphone and you approve it.</dd>
       <dt>Location</dt>
       <dd>Only when a website asks for your location and you approve it.</dd>
     </dl>
-    <p>Canopy asks you each time a website requests one of these. The first time, Android also asks before it grants the permission to Canopy. You can withdraw a permission at any time in Android's settings.</p>
+    <p>Canopy asks for your approval when a website requests the camera, microphone, or location. Android also asks for the app permission if you haven't granted it. You can withdraw permissions in Android's settings.</p>
   </section>
 
   <section aria-labelledby="changes">
     <h2 id="changes">Children, changes and contact</h2>
-    <p>Canopy is not directed at children and collects no data from anyone. If this policy changes, the new version will appear on this page with a new date, and the change will be in the project's history on <a href="https://github.com/Binoui/canopy">GitHub</a>.</p>
+    <p>Canopy is not directed at children. If this policy changes, the new version will appear here with a new date. You can see past versions on <a href="https://github.com/Binoui/canopy/commits/main/site/privacy.html">GitHub</a>.</p>
     <p>For questions about this policy, write to <a href="mailto:canopy@binoui.dev">canopy@binoui.dev</a>.</p>
   </section>
 </main>

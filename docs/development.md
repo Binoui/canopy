@@ -90,9 +90,13 @@ The download test points `HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` at a temp
 
 `forest_latency_smoke` runs only with `FOREST_LATENCY=1`. Build with `--release` for measurements. `FOREST_FIXTURE` supplies a copied database. `FOREST_ZOOM=1` measures native wheel threshold steps and a Near wheel step. `FOREST_BIG=500` generates a local 500-page tree, prints six showings-query samples, and drives native keyboard, menu and drag input after timing. The first query sample is the warmup. `FOREST_LAYOUT=islands` selects Islands in the private observer profile. Each opening ends two animation frames after the expected scene is visible. Keep first-open and reopen samples separate and alternate base and candidate runs on the same database.
 
-## Retake the README's pictures
+## Capture the desktop and GTK screenshots
 
-The pictures and the short film in the README come from the real window, browsing made-up sites that `tests/readme_site` serves on this computer. Nothing is fetched from the web. After a change to the chrome, retake them all with one command. It needs Xvfb, xdotool and ffmpeg:
+The website and README show the GPUI desktop browsing [fictional bonsai sites](../tests/readme_site/mod.rs). Those screenshots used a separate local server for the bonsai pages. The desktop verifier serves different sample pages.
+
+To try the same interaction, use the [private desktop verifier](../.agents/skills/verify-canopy/SKILL.md) to [follow two links in one tab](../.agents/skills/verify-canopy/features/fork.md). Before opening the map, run `$V shot session-tab window`. With the map open, run `$V shot session-map window`. Drag the earlier page onto **Left** and run `$V shot session-split window`.
+
+To retake the older GTK screenshots and short film, install Xvfb, xdotool, and ffmpeg, then run the GTK capture script.
 
 ```sh
 scripts/readme-shots.sh

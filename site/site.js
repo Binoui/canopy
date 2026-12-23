@@ -26,11 +26,7 @@
   if (initial) root.setAttribute("data-theme", initial);
 
   function syncPage() {
-    var forced = root.getAttribute("data-theme");
     var theme = effective();
-    document.querySelectorAll("source[data-theme-shot]").forEach(function (source) {
-      source.media = forced ? (forced === "light" ? "all" : "not all") : "(prefers-color-scheme: light)";
-    });
     document.querySelectorAll("[data-theme-toggle]").forEach(function (button) {
       var next = theme === "dark" ? "light" : "dark";
       button.setAttribute("aria-label", "Switch to " + next + " theme");

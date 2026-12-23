@@ -1,6 +1,6 @@
 # Canopy website
 
-This folder holds the static site for https://canopy.binoui.dev: a landing page (`index.html`) and a privacy policy (`privacy.html`). It has no dependencies and loads nothing from other sites.
+This folder holds the [Canopy website](https://canopy.binoui.dev), including the landing page (`index.html`) and privacy policy (`privacy.html`). Both pages load all their assets locally.
 
 ## Build it
 
@@ -8,7 +8,9 @@ This folder holds the static site for https://canopy.binoui.dev: a landing page 
 bash site/build.sh
 ```
 
-The script copies the pages, `style.css`, `site.js`, the logo, the Inter font and the window pictures from `docs/assets/shots` into `site/dist`. It then checks that every local `href`, `src`, `srcset` and `url()` in both pages points to a file in `site/dist`, and that every `#anchor` link points to an `id` on its page. If any link is broken, it prints the link and exits with code 1.
+The script copies the pages, `style.css`, `site.js`, the logo, the Inter font, and the [desktop screenshots](../docs/development.md#capture-the-desktop-and-gtk-screenshots) into `site/dist`. It checks local files and links to page sections. A broken link stops the build.
+
+Open `site/dist/index.html` to try the tour. Choose **One tab**, **Map**, or **Side by side** and select a screenshot to see it at full size. The tour works without JavaScript. The theme switcher and copy buttons use `site.js`.
 
 `site/dist` is ignored by git, so the pictures and the font are not stored twice.
 

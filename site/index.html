@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Canopy, a tree browser</title>
-<meta name="description" content="Canopy is a browser for Linux and Android that keeps the page each page came from, so going back and following another link grows a second branch instead of losing the first.">
+<title>Canopy | A tree browser for Linux and Android</title>
+<meta name="description" content="Canopy is a browser for Linux and Android. Go back and try the other link. Both pages stay on your session map.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
@@ -26,8 +26,8 @@
     <nav class="nav" aria-label="Main">
       <a href="#tour" class="nav-wide">Tour</a>
       <a href="#platforms" class="nav-wide">Platforms</a>
-      <a href="#install">Install</a>
-      <a href="https://github.com/Binoui/canopy">GitHub</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="#install">Build</a>
     </nav>
     <button class="theme" type="button" data-theme-toggle hidden aria-label="Switch to light theme">
       <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>
@@ -40,226 +40,158 @@
 <main id="main">
   <section class="hero wrap" aria-labelledby="hero-title">
     <div class="hero-text">
-      <h1 id="hero-title">A browser where your browsing forms trees.</h1>
-      <p class="lead">Canopy remembers how you got there. Every page keeps the page it came from, so going back and following another link grows a second branch instead of losing the first.</p>
+      <h1 id="hero-title">Go back.<br>Try the other link.</h1>
+      <p class="lead">Canopy is a browser for Linux and Android. It keeps a map of the links you follow, even the ones you back out of.</p>
       <div class="actions">
-        <a class="button primary" href="#install">Install</a>
-        <a class="button" href="https://github.com/Binoui/canopy">Source on GitHub</a>
-        <a class="button quiet" href="https://github.com/Binoui/canopy/blob/main/docs/guide.md">Read the guide</a>
+        <a class="button primary" href="#install">Build Canopy <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a>
+        <a class="button" href="https://github.com/Binoui/canopy">View on GitHub <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
       </div>
-      <p class="meta">Linux desktop and Android. Written in Rust. MIT license. Prototype.</p>
     </div>
-    <svg class="strip-art" viewBox="530 28 336 144" aria-hidden="true">
-      <g fill="none" stroke-linecap="round">
-        <path class="branch" d="M560 100C560 40 590 48 640 48"/>
-        <path class="branch" d="M640 100C640 140 660 152 720 152"/>
-        <path class="branch" d="M720 100C720 60 740 48 800 48"/>
-        <path class="branch" d="M720 152H800"/>
-        <path class="path" d="M560 100H640M640 100H720M720 100H800"/>
+
+    <svg class="branches" viewBox="0 0 460 284" aria-hidden="true">
+      <defs>
+        <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+          <circle cx="9" cy="9" r="1" fill="var(--line)"/>
+        </pattern>
+        <radialGradient id="fade">
+          <stop offset=".45" stop-color="white"/>
+          <stop offset="1" stop-color="white" stop-opacity="0"/>
+        </radialGradient>
+        <mask id="field"><rect width="460" height="284" fill="url(#fade)"/></mask>
+        <g id="tree">
+          <rect width="136" height="56" rx="6" fill="#faf8ef"/>
+          <rect width="136" height="56" rx="6" fill="currentColor" opacity=".14"/>
+          <circle cx="109" cy="16" r="7" fill="#fff" opacity=".8"/>
+          <path d="M0 40Q26 23 62 35T136 36V50Q136 56 130 56H6Q0 56 0 50Z" fill="currentColor" opacity=".25"/>
+          <path d="M0 44Q31 39 52 43T102 40T136 46V50Q136 56 130 56H6Q0 56 0 50Z" fill="currentColor" opacity=".48"/>
+          <path d="M68 40C64 26 74 28 57 19" fill="none" stroke="#483c32" stroke-width="2"/>
+          <path d="M57 39H79L76 49H60Z" fill="#483c32"/>
+          <g fill="currentColor"><ellipse cx="56" cy="19" rx="10" ry="5"/><ellipse cx="70" cy="25" rx="10" ry="4"/><ellipse cx="63" cy="14" rx="9" ry="4"/></g>
+        </g>
+      </defs>
+      <rect width="460" height="284" fill="url(#grid)" mask="url(#field)" opacity=".8"/>
+      <g fill="none" stroke-linecap="round" stroke-width="2.5">
+        <path stroke="var(--line)" d="M52 142H182C249 142 229 66 302 66M182 142C249 142 229 218 302 218"/>
+        <path class="route" stroke="var(--accent-2)" pathLength="1" d="M52 142H182C249 142 229 218 302 218"/>
       </g>
-      <g class="node on"><rect x="547" y="87" width="26" height="26" rx="7"/><rect class="core" x="554" y="94" width="12" height="12" rx="3.5"/></g>
-      <g class="node on"><rect x="627" y="87" width="26" height="26" rx="7"/><rect class="core" x="634" y="94" width="12" height="12" rx="3.5"/></g>
-      <g class="node on"><rect x="707" y="87" width="26" height="26" rx="7"/><rect class="core" x="714" y="94" width="12" height="12" rx="3.5"/></g>
-      <g class="node"><rect x="627" y="35" width="26" height="26" rx="7"/><rect class="core" x="634" y="42" width="12" height="12" rx="3.5"/></g>
-      <g class="node"><rect x="707" y="139" width="26" height="26" rx="7"/><rect class="core" x="714" y="146" width="12" height="12" rx="3.5"/></g>
-      <g class="node waiting"><rect x="787" y="35" width="26" height="26" rx="7"/><circle cx="811" cy="37" r="4"/></g>
-      <g class="node"><rect x="787" y="139" width="26" height="26" rx="7"/><rect class="core" x="794" y="146" width="12" height="12" rx="3.5"/></g>
-      <g class="node current"><rect x="782" y="82" width="74" height="36" rx="10"/><rect class="core" x="792" y="93" width="14" height="14" rx="4"/><rect class="label" x="814" y="96" width="30" height="7" rx="3.5"/></g>
+      <g class="site-mark">
+        <rect x="26" y="116" width="52" height="52" rx="15" fill="#3d6b4f"/>
+        <text x="52" y="150">W</text>
+        <rect x="146" y="116" width="52" height="52" rx="15" fill="#bc522b"/>
+        <text x="172" y="150">R</text>
+      </g>
+      <g class="site-name">
+        <text x="52" y="191">Repotting</text>
+        <text x="172" y="191">Forum</text>
+        <g transform="translate(282 16)">
+          <rect class="page" width="160" height="100" rx="13"/>
+          <use href="#tree" x="12" y="12" color="#3d6b4f"/>
+          <text x="80" y="89">Root pruning</text>
+        </g>
+        <g transform="translate(282 168)">
+          <rect class="page current" width="160" height="100" rx="13"/>
+          <use href="#tree" x="12" y="12" color="#838c41"/>
+          <text x="80" y="89">Spring log</text>
+        </g>
+      </g>
     </svg>
-    <figure class="hero-shot">
-      <div class="frame">
-        <img src="shots/fork.webp" width="1000" height="645" alt="A repotting tree grows through a forum thread. Three links are left waiting, another is followed, then the column shows the whole tree.">
-      </div>
-      <figcaption>One tree growing. A link followed, three left waiting for later, another followed, then the whole tree opened in the column.</figcaption>
-    </figure>
   </section>
 
-  <section class="band" aria-labelledby="idea-title">
-    <div class="wrap split">
-      <h2 id="idea-title">A tab bar forgets which page led to which</h2>
-      <div class="prose">
-        <p>Going back to try another link throws away where you had been. Canopy keeps that shape. Each visit records its parent, and the tabs at the top are whole trees.</p>
-        <p>The strip under the tabs shows Previous, Current, Next, and the pages you marked for Later. The column on the left shows the whole tree. Close a branch to put it away and keep your place, then open it again from the column when you need it.</p>
-        <p>A tree also keeps things. Links you middle-click wait in the tree until you read them. Files you download hang as leaves on the page they came from. Canopy saves the text of the pages you read, so a few remembered words find the page again.</p>
-      </div>
-    </div>
-  </section>
+  <section class="tour wrap" id="tour" aria-label="Tour of Canopy on Linux">
+    <fieldset>
+      <legend class="sr-only">Choose a view of the same browsing session</legend>
+      <input class="sr-only" type="radio" name="view" id="tab" aria-describedby="tab-text" checked>
+      <label for="tab"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></svg>One tab</label>
+      <input class="sr-only" type="radio" name="view" id="map" aria-describedby="map-text">
+      <label for="map"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12C14 12 10 5 16.5 5M7.5 12C14 12 10 19 16.5 19"/></svg>Map</label>
+      <input class="sr-only" type="radio" name="view" id="split" aria-describedby="split-text">
+      <label for="split"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16"/></svg>Side by side</label>
 
-  <section id="tour" class="tour wrap" aria-labelledby="tour-title">
-    <div class="section-head">
-      <h2 id="tour-title">Every picture is the real window</h2>
-      <p>The test suite takes these while it browses a small made-up web about repotting a bonsai. Canopy has a dark and a light theme, and the pictures follow the theme of this page.</p>
-    </div>
-
-    <div class="group">
-      <h3>The strip and the column</h3>
-      <div class="pair even">
-        <figure>
-          <div class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: light)" srcset="shots/card-light.webp" data-theme-shot>
-              <img src="shots/card-dark.webp" width="1240" height="700" loading="lazy" alt="Previous, Current and Later tabs with a preview of the previous page">
-            </picture>
-          </div>
-          <figcaption><strong>The strip.</strong> See where Back takes you and which pages are waiting for later.</figcaption>
-        </figure>
-        <figure>
-          <div class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: light)" srcset="shots/column-light.webp" data-theme-shot>
-              <img src="shots/column-dark.webp" width="1240" height="700" loading="lazy" alt="The tree column with the current path highlighted and Later pages marked with green dots">
-            </picture>
-          </div>
-          <figcaption><strong>The column.</strong> Open a page or put a branch away.</figcaption>
-        </figure>
-      </div>
-    </div>
-
-    <div class="group">
-      <h3>The Canopy map and History</h3>
-      <div class="pair even">
-        <figure>
-          <div class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: light)" srcset="shots/forest-light.webp" data-theme-shot>
-              <img src="shots/forest-dark.webp" width="1240" height="800" loading="lazy" alt="Canopy, the map of open trees: the repotting tree drawn as branches with its site folded, the page you left marked Back, and two more trees beside it">
-            </picture>
-          </div>
-          <figcaption><strong>Canopy.</strong> Every open tree on one map. Pan, zoom, and click a page to return to it.</figcaption>
-        </figure>
-        <figure>
-          <div class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: light)" srcset="shots/history-light.webp" data-theme-shot>
-              <img src="shots/history-dark.webp" width="1240" height="800" loading="lazy" alt="History lists three settled trees under Today, with a small drawing of each, its pages and sites, and Reopen and Delete on the selected row">
-            </picture>
-          </div>
-          <figcaption><strong>History.</strong> Settled trees keep every page. Find one by name, site or page and reopen it.</figcaption>
-        </figure>
-      </div>
-    </div>
-
-    <div class="group">
-      <h3>The Ctrl+Tab filmstrip and saved text</h3>
-      <div class="pair mixed">
-        <figure>
-          <div class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: light)" srcset="shots/switcher-light.webp" data-theme-shot>
-              <img src="shots/switcher-dark.webp" width="1240" height="700" loading="lazy" alt="The Ctrl+Tab filmstrip: a large preview of a waiting page above thumbnails of Later pages and recently read pages">
-            </picture>
-          </div>
-          <figcaption><strong>Hold Ctrl+Tab.</strong> A filmstrip of the pages waiting for you and the ones you just read.</figcaption>
-        </figure>
-        <figure>
-          <div class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: light)" srcset="shots/palette-light.webp" data-theme-shot>
-              <img src="shots/palette-dark.webp" width="640" height="500" loading="lazy" alt="The palette searching for akadama: results from saved text, each with the passage that matched, and a web search below">
-            </picture>
-          </div>
-          <figcaption><strong>Search what you read.</strong> The palette finds words inside pages you visited, not only titles.</figcaption>
-        </figure>
-      </div>
-    </div>
-
-    <div class="group">
-      <h3>Downloads as leaves and the new-tree page</h3>
-      <div class="pair mixed">
-        <figure>
-          <div class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: light)" srcset="shots/files-light.webp" data-theme-shot>
-              <img src="shots/files-dark.webp" width="1240" height="700" loading="lazy" alt="The current page's Downloads menu shows its two files and their sizes">
-            </picture>
-          </div>
-          <figcaption><strong>Downloads are leaves.</strong> A file stays attached to the page it came from.</figcaption>
-        </figure>
-        <figure>
-          <div class="frame">
-            <picture>
-              <source media="(prefers-color-scheme: light)" srcset="shots/start-light.webp" data-theme-shot>
-              <img src="shots/start-dark.webp" width="640" height="500" loading="lazy" alt="The new-tree page: a search field, two saved trees drawn as small trees, twelve bookmarks, and suggestions from history with the reason under each">
-            </picture>
-          </div>
-          <figcaption><strong>A new tree.</strong> Saved trees reopen where you left them, above bookmarks and suggestions from your habits.</figcaption>
-        </figure>
-      </div>
-    </div>
+      <figure class="view-tab">
+        <a href="shots/session-tab.png" class="frame"><img src="shots/session-tab.png" width="1190" height="555" alt="Full-size screenshot of the spring log in the Repotting session on Linux"></a>
+        <figcaption id="tab-text">You opened a pruning guide from a bonsai forum, went back, then clicked through to this spring log. Halfway down the page, you want the guide again.</figcaption>
+      </figure>
+      <figure class="view-map">
+        <a href="shots/session-map.png" class="frame"><img src="shots/session-map.png" width="1190" height="555" alt="Full-size map of both paths from the forum, with one open tab in the sidebar"></a>
+        <figcaption id="map-text">Press <kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>E</kbd> to see where you went. Both pages branch off the forum thread. The sidebar still shows one tab in this session.</figcaption>
+      </figure>
+      <figure class="view-split">
+        <a href="shots/session-split.png" class="frame"><img src="shots/session-split.png" width="1190" height="590" alt="Full-size screenshot of the pruning guide on the left and the spring log on the right"></a>
+        <figcaption id="split-text">On the map, drag <strong>Root pruning</strong> onto <strong>Left</strong>. The guide opens beside the log. Canopy remembers the split when you quit.</figcaption>
+      </figure>
+    </fieldset>
   </section>
 
   <section id="platforms" class="band" aria-labelledby="platforms-title">
     <div class="wrap">
-      <div class="section-head">
-        <h2 id="platforms-title">Two apps, one Rust core</h2>
-      </div>
+      <h2 id="platforms-title">What stays on the map?</h2>
+      <p class="lead">Every session has its own tree of pages. Close a tab and its page stays on the map. Close the last tab and the whole session goes into History.</p>
       <div class="platforms">
         <div class="platform">
-          <h3>Linux desktop</h3>
-          <p>The packaged Linux version uses GTK 3 and WebKitGTK 4.1. It runs on X11 and Wayland, with one live web view per branch you keep open and SQLite holding the forest.</p>
-          <ul>
-            <li>Trees, the strip, the column, Left and Top layouts, the Canopy map, and History.</li>
-            <li>Saved text search, Later pages, downloads attached to their page, Web Inspector, Print, and tab muting.</li>
-            <li>Ad and tracker blocking, configurable search engines, site permissions, and global or per-site data clearing.</li>
-            <li>Encrypted local login vault with CSV import and export, plus optional external <code>canopy-login-*</code> password manager helpers.</li>
-            <li>Import from Chrome, Chromium, Brave, Firefox, and Netscape Bookmarks HTML in Settings or the CLI.</li>
-            <li><code>canopy session</code> lets coding agents see your open trees, search past pages, and read their text.</li>
-          </ul>
+          <h3>Linux</h3>
+          <p>Press <kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>T</kbd> for another tab or <kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>N</kbd> for a new session. Drag a tab onto <strong>New&nbsp;session</strong> if you want to split it off later.</p>
+          <p>Middle-click a link to open a background tab. To keep a reference in view, right-click the link and choose <strong>Float in Canopy</strong>.</p>
+          <p>Downloads belong to the page you got them from. Press <kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>J</kbd> to see that page's files.</p>
+          <a href="https://github.com/Binoui/canopy/blob/main/desktop/README.md">Desktop guide</a>
         </div>
         <div class="platform">
           <h3>Android</h3>
-          <p>Canopy for Android (<code>dev.binoui.canopy</code>) shares the desktop's Rust core through UniFFI and shows pages in the system WebView. It runs on Android 8.0 and later, on arm64 and x86_64.</p>
-          <ul>
-            <li>The same trees and reading memory, with saved text in the address search and share-to-Canopy support.</li>
-            <li>In-app Downloads sheet, configurable search engine, and Clear browsing data sheet.</li>
-            <li>Ad and tracker blocking from the shared core.</li>
-            <li>Encrypted login vault protected by the Android Keystore and biometric verification, with CSV import and export.</li>
-            <li>Optional end-to-end encrypted sync with device management, password change, and recovery UI.</li>
-          </ul>
+          <p>Tap the tab count at the bottom right to see your open tabs by session. The button on the left opens the map. Tap <strong>+</strong> for a new tab or session.</p>
+          <p>Long-press a link and choose <strong>Later</strong>. Even if you close its tab, the link stays under <strong>Waiting</strong> on the map.</p>
+          <a href="https://github.com/Binoui/canopy/blob/main/docs/android.md#what-works-on-android">Android guide</a>
         </div>
       </div>
-      <div class="status" role="note">
-        <h3>Canopy is a prototype</h3>
-        <p>It is a personal browser in active development. It has no extensions, no global downloads list on Linux, and restarting does not restore open forms. A macOS version is planned. The <a href="https://github.com/Binoui/canopy/blob/main/docs/guide.md">guide</a> states what each feature does not do yet.</p>
+      <div class="sync">
+        <h3>Take a session with you</h3>
+        <p>With sync on, open <strong>Elsewhere</strong> on your phone and tap <strong>Continue here</strong> to pick up the session you left on your computer.</p>
+        <p><a href="https://github.com/Binoui/canopy/blob/main/docs/guide.md#sync-across-devices">Sync</a> is optional and end-to-end encrypted. Ask your server operator for the URL or <a href="https://github.com/Binoui/canopy/blob/main/server/README.md">host your own server</a>.</p>
+        <p>If you see <strong>Create a new sync code</strong> on Linux, choose it to set up sync without an email address. Save the code, then choose <strong>Pair with QR code</strong>. On Android, open <strong>Settings → Sync → Join</strong> and tap <strong>Scan QR code</strong>.</p>
       </div>
     </div>
   </section>
 
   <section id="install" class="install wrap" aria-labelledby="install-title">
-    <div class="section-head">
-      <h2 id="install-title">Install Canopy</h2>
-    </div>
-
+    <h2 id="install-title">Build Canopy from source</h2>
     <div class="step">
-      <h3>Arch Linux</h3>
+      <h3>Get the code</h3>
       <div class="step-body">
-        <p>Install the package from the AUR. <code>canopy-browser</code> builds from source, and <code>canopy-browser-bin</code> installs the release binary.</p>
-        <pre data-copy><code>yay -S canopy-browser</code></pre>
-        <pre data-copy><code>yay -S canopy-browser-bin</code></pre>
-        <p>To build from source yourself, install <code>webkit2gtk-4.1</code> and <code>libsoup3</code> with the build tools first.</p>
-        <pre data-copy><code>sudo pacman -S --needed base-devel pkgconf gtk3 \
-  webkit2gtk-4.1 libsoup3 sqlite bubblewrap xdg-dbus-proxy</code></pre>
-      </div>
-    </div>
-
-    <div class="step">
-      <h3>Other Linux</h3>
-      <div class="step-body">
-        <p>Download a build from <a href="https://github.com/Binoui/canopy/releases">GitHub Releases</a>, or build the GTK release from source. For the new GPUI and CEF desktop, follow the <a href="https://github.com/Binoui/canopy#quick-start">quick start</a>. On Debian or Ubuntu, install Rustup and these libraries for GTK.</p>
-        <pre data-copy><code>sudo apt install build-essential pkg-config libgtk-3-dev \
-  libwebkit2gtk-4.1-dev libsqlite3-dev bubblewrap xdg-dbus-proxy</code></pre>
-        <p>Then build an optimized binary into <code>~/.local/bin</code>.</p>
+        <p>Canopy is a prototype. It doesn't support browser extensions yet. Save unfinished forms before you quit. Canopy won't restore drafts after a restart.</p>
+        <p>For either platform, start with Git and Rustup.</p>
         <pre data-copy><code>git clone https://github.com/Binoui/canopy
-cd canopy
-cargo build --release --locked -p canopy --features desktop --bin canopy-gtk
-install -Dm755 target/release/canopy-gtk ~/.local/bin/canopy</code></pre>
-        <p>The <a href="https://github.com/Binoui/canopy#install-it">readme</a> adds Canopy to your desktop menu and makes it your default browser.</p>
+cd canopy</code></pre>
       </div>
     </div>
-
+    <div class="step">
+      <h3>Linux desktop</h3>
+      <div class="step-body">
+        <p>The desktop shown here runs on x86-64 Linux under X11 or Wayland. It uses GPUI for the window and Chromium via CEF for web pages.</p>
+        <p>Install the build tools for your distribution.</p>
+        <details>
+          <summary>Debian or Ubuntu</summary>
+          <pre data-copy><code>sudo apt install build-essential pkg-config libsqlite3-dev libfontconfig1-dev \
+  libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libegl-dev libgles-dev libgbm-dev libdrm-dev cmake ninja-build clang \
+  curl bzip2 bubblewrap</code></pre>
+        </details>
+        <details>
+          <summary>Arch Linux</summary>
+          <pre data-copy><code>sudo pacman -S --needed base-devel pkgconf sqlite fontconfig wayland libxcb \
+  libxkbcommon libxkbcommon-x11 libglvnd mesa libdrm cmake ninja clang \
+  curl bzip2 bubblewrap</code></pre>
+        </details>
+        <p>If you use Canopy's GTK version, quit it first. Both versions share your profile. Run Canopy from the repository root.</p>
+        <pre data-copy><code>cargo run --locked</code></pre>
+        <p>The first launch downloads and verifies the 340 MB CEF SDK, then builds the helper. Bubblewrap needs unprivileged user namespaces. Keep the checkout in place.</p>
+        <p>Some videos won't play with the downloaded SDK. It lacks H.264 and AAC. On Arch, Canopy uses the <a href="https://github.com/Binoui/canopy/blob/main/desktop/README.md#browse-with-sessions">system CEF package</a> if the versions match.</p>
+        <p>For browser imports or the <code>canopy session</code> CLI, use the <a href="https://github.com/Binoui/canopy/blob/main/docs/development.md#gtk-fallback">optional GTK build</a>.</p>
+      </div>
+    </div>
     <div class="step">
       <h3 id="android">Android</h3>
       <div class="step-body">
+        <p>Canopy runs on Android 8.0 or later with the system WebView. It supports arm64 and x86_64 devices. Follow the <a href="https://github.com/Binoui/canopy/blob/main/docs/android.md">Android setup guide</a> to install the toolchain. From the repository root, build the APK.</p>
+        <pre data-copy><code>./android/gradlew -p android :app:assembleRelease</code></pre>
+        <p>Then <a href="https://github.com/Binoui/canopy/blob/main/docs/android.md#install-on-your-phone">install the APK on your phone</a>.</p>
         <p>For early builds, install <a href="https://obtainium.imranr.dev/">Obtainium</a> on your phone. Add Canopy below and approve the first install. On Android 12 or later, enable background silent installs in Obtainium for automatic updates.</p>
         <p><a class="button primary" data-android-nightly href="https://github.com/Binoui/canopy/blob/main/docs/android.md#automatic-updates">Add Canopy nightly to Obtainium</a></p>
         <p>If you built Canopy yourself, <a href="https://github.com/Binoui/canopy/blob/main/docs/android.md#existing-installations">check the signing key</a> before you switch. For stable releases, add this address in Obtainium and turn off prereleases.</p>
@@ -282,7 +214,7 @@ install -Dm755 target/release/canopy-gtk ~/.local/bin/canopy</code></pre>
       <a href="mailto:canopy@binoui.dev">canopy@binoui.dev</a>
       <a href="https://binoui.dev">binoui.dev</a>
     </nav>
-    <p class="foot-note">Set in <a href="fonts/LICENSE.txt">Inter</a>, under the SIL Open Font License. The sites in the pictures do not exist.</p>
+    <p class="foot-note">Set in <a href="fonts/LICENSE.txt">Inter</a>, under the SIL Open Font License. The screenshots show real Canopy windows browsing fictional sites.</p>
   </div>
 </footer>
 </body>

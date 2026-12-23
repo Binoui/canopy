@@ -39,7 +39,7 @@ cp "$site/index.html" "$site/privacy.html" "$site/style.css" "$site/site.js" "$d
 cp "$repo/assets/logo/canopy.svg" "$dist/canopy.svg"
 cp "$repo/assets/fonts/InterVariable.ttf" "$dist/fonts/InterVariable.ttf"
 cp "$repo/assets/fonts/LICENSE.txt" "$dist/fonts/LICENSE.txt"
-cp "$repo"/docs/assets/shots/*.webp "$dist/shots/"
+cp "$repo"/docs/assets/shots/session-{tab,map,split}.png "$dist/shots/"
 
 local_refs() {
 	{
