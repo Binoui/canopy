@@ -1,6 +1,6 @@
 use super::{Field, Rule, MAX_SYNC_CAPTURE_BYTES};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 23;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 24;
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
@@ -137,7 +137,27 @@ pub(crate) const COLUMNS: &[Column] = &[
         "*",
         Local("foreground page, theme, help flags, capture switch"),
     ),
+    c(
+        "offline_sessions",
+        "*",
+        Local("image cache preferences for this device"),
+    ),
     c("captures_fts", "*", Local("index of captures")),
+    c(
+        "image_settings",
+        "*",
+        Local("image sync and download preferences"),
+    ),
+    c(
+        "image_files",
+        "*",
+        Local("image ownership, requests, and offline pins"),
+    ),
+    c(
+        "image_transfers",
+        "*",
+        Local("image cache and transfer queue"),
+    ),
     c("downloads", "*", Local("absolute paths on this disk")),
     c(
         "imported_pages",
@@ -145,6 +165,12 @@ pub(crate) const COLUMNS: &[Column] = &[
         Local("this machine's Chrome history"),
     ),
     c("site_page_scale", "*", Local("zoom depends on the screen")),
+    c(
+        "note_history",
+        "*",
+        Local("local recovery copies of edited notes"),
+    ),
+    c("workspace_local", "*", Local("session import receipt")),
     c("sync_state", "*", Local("sync bookkeeping")),
     c("sync_ledger", "*", Local("sync bookkeeping")),
     c("sync_outbox", "*", Local("sync bookkeeping")),
@@ -272,7 +298,7 @@ pub(crate) fn codec_expr_for_version(
              'source_page_url', {alias}.source_page_url, 'title', {alias}.title, \
              'visit', {alias}.visit_id)"
         ),
-        Field::Device | Field::Retired | Field::Sealed => {
+        Field::Device | Field::Retired | Field::Workspace | Field::Sealed => {
             unreachable!("device metadata, retirement, and sealed rows are written from Rust, not SQL triggers")
         }
     }

@@ -1,3 +1,9 @@
+mod content;
+pub use content::{tab_kind, TabKind};
+mod workspace;
+pub use workspace::{NamedSession, NoteVersion, SessionId};
+pub(crate) mod assets;
+pub use assets::{ImageDownload, ImageImporter, ImageSettings, ImageTab, PreparedImage};
 mod places;
 use crate::forest::ForestProjection;
 pub use ledger::{Applied, StreamHold};
@@ -409,7 +415,7 @@ impl Browser {
              INSERT OR IGNORE INTO session(singleton, current_id) VALUES(1, NULL);",
         )?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 23 {
+        if version > 24 {
             bail!("This database comes from a newer version of Canopy.");
         }
         if version == 0 {
@@ -682,6 +688,27 @@ impl Browser {
             ledger::reinstall_triggers(&tx)?;
             tx.commit()?;
         }
+        if version < 24 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS workspace_local (
+                   singleton INTEGER PRIMARY KEY CHECK(singleton=1)
+               );
+               CREATE TABLE IF NOT EXISTS note_history (
+                   id INTEGER PRIMARY KEY,
+                   note TEXT NOT NULL,
+                   text TEXT NOT NULL
+               );
+               CREATE INDEX IF NOT EXISTS note_history_by_note ON note_history(note,id);
+               CREATE TRIGGER IF NOT EXISTS clear_note_history AFTER DELETE ON visits
+               WHEN OLD.url LIKE 'canopy:note/%' BEGIN
+                   DELETE FROM note_history WHERE note=substr(OLD.url,13);
+               END;
+               PRAGMA user_version=24;",
+            )?;
+            tx.commit()?;
+        }
+        assets::initialize(&connection)?;
         Ok(Self {
             connection,
             last_branch_mark: 0,
@@ -769,11 +796,11 @@ impl Browser {
     pub fn preview(&self, id: VisitId) -> Result<VisitPreview> {
         self.connection
             .query_row(
-                "SELECT CASE WHEN trim(v.title)='' THEN v.url ELSE v.title END,
-                COALESCE(NULLIF(substr(o.source_excerpt, 1, 320), ''),
+                &format!("SELECT CASE WHEN trim(v.title)='' THEN v.url ELSE v.title END,
+                COALESCE(substr(({NOTE_TEXT}), 1, 320), NULLIF(substr(o.source_excerpt, 1, 320), ''),
                     (SELECT substr(c.body, 1, 320) FROM captures c
                      WHERE c.visit_id=v.id ORDER BY c.id DESC LIMIT 1), '')
-             FROM visits v LEFT JOIN origins o ON o.visit_id=v.id WHERE v.id=?1",
+             FROM visits v LEFT JOIN origins o ON o.visit_id=v.id WHERE v.id=?1"),
                 [id.to_string()],
                 |row| {
                     Ok(VisitPreview {
@@ -1185,6 +1212,7 @@ impl Browser {
               WHERE v.title LIKE ?1 ESCAPE '\' OR v.url LIKE ?1 ESCAPE '\'
                  OR o.source_page_url LIKE ?1 ESCAPE '\' OR o.source_excerpt LIKE ?1 ESCAPE '\'
                  OR o.source_link_text LIKE ?1 ESCAPE '\'
+                 OR ({NOTE_TEXT}) LIKE ?1 ESCAPE '\'
               ORDER BY v.created_at DESC, v.rowid DESC LIMIT ?2",
         ))?;
         let mut rows = statement.query(params![pattern, limit as i64])?;
@@ -1562,7 +1590,7 @@ impl Browser {
                      VALUES (?1, ?2, ?3, '', ?4, ?4, ?5)",
                     params![id.to_string(), parent.map(|id| id.to_string()), url.as_str(), now, branch],
                 )?;
-                if let Some(source) = source {
+                if let Some(source) = source.filter(|s| tab_kind(&s.page_url) == TabKind::Web) {
                     write_source(&transaction, id, &source)?;
                 }
                 if parent.is_none() && visibility != Visibility::Selected {
@@ -1572,7 +1600,7 @@ impl Browser {
             }
             Intent::Restore { visit, .. } => {
                 let changed = transaction.execute(
-                    "UPDATE visits SET url = ?1, opened_at=CASE WHEN ?4 THEN COALESCE(opened_at, ?3) ELSE opened_at END WHERE id = ?2",
+                    "UPDATE visits SET url = ?1, opened_at=CASE WHEN ?4 THEN COALESCE(opened_at, ?3) ELSE opened_at END WHERE id = ?2 AND url NOT LIKE 'canopy:%'",
                     params![url.as_str(), visit.to_string(), now, visibility != Visibility::Hidden],
                 )?;
                 if changed != 1 {
@@ -1599,7 +1627,7 @@ impl Browser {
         )?;
         let mut rows = statement.query([from.to_string()])?;
         while let Some(row) = rows.next()? {
-            if same_resource(&web_url(&row.get::<_, String>(1)?)?, url) {
+            if same_resource(&content::stored_address(&row.get::<_, String>(1)?)?, url) {
                 return Ok(Some(row.get::<_, String>(0)?.parse()?));
             }
         }
@@ -1891,6 +1919,15 @@ impl Browser {
         let visit = self.visit(parent)?;
         if visit.state != VisitState::Opened {
             bail!("The source of this link has not been opened yet.");
+        }
+        if tab_kind(&visit.url) != TabKind::Web {
+            anyhow::ensure!(
+                source.page_url == visit.url && source.citation_url.is_none(),
+                "Invalid source for a local tab."
+            );
+            source.link_text = bounded(&source.link_text, 300);
+            source.excerpt.clear();
+            return Ok(source);
         }
         web_url(source.page_url.as_str())?;
         if visit.url.origin() != source.page_url.origin() {
@@ -2256,7 +2293,9 @@ fn insert_waiting(
         "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,?4,?5,NULL)",
         params![id.to_string(), parent.to_string(), url.as_str(), source.link_text.trim(), now_ms()?],
     )?;
-    write_source(transaction, id, source)?;
+    if tab_kind(&source.page_url) == TabKind::Web {
+        write_source(transaction, id, source)?;
+    }
     Ok(id)
 }
 
@@ -2554,6 +2593,13 @@ fn record_selection(
     Ok(())
 }
 
+const NOTE_TEXT: &str = "CASE WHEN v.url LIKE 'canopy:note/%' THEN (
+    SELECT json_extract(n.value,'$.Note.text') FROM sync_ledger n
+    WHERE n.entity>='w:n:'||substr(v.url,13)||':' AND n.entity<'w:n:'||substr(v.url,13)||';'
+      AND json_type(n.value,'$.Note') IS NOT NULL
+    ORDER BY n.stamp_ms DESC,n.stamp_n DESC,n.stamp_dev DESC,n.entity LIMIT 1
+) END";
+
 const VISIT_COLUMNS: &str = "v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
     o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt,
     v.dismissed_at, v.branch_settled_at, v.later_at, v.seat, v.seat_at, v.branch_start";
@@ -2572,7 +2618,7 @@ fn visit_from_row(row: &Row<'_>) -> Result<Visit> {
             .get::<_, Option<String>>(1)?
             .map(|id| id.parse())
             .transpose()?,
-        url: web_url(&row.get::<_, String>(2)?)?,
+        url: content::stored_address(&row.get::<_, String>(2)?)?,
         title: row.get(3)?,
         created_at: row.get(4)?,
         opened_at,
@@ -3490,7 +3536,7 @@ mod tests {
             b.connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            23
+            24
         );
     }
 
@@ -5179,7 +5225,7 @@ mod tests {
             browser
                 .connection
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            23
+            24
         );
         browser.set_later(root, true)?;
         assert_eq!(
@@ -5739,7 +5785,7 @@ mod tests {
         assert_eq!(fts_ids(&db)?, stored);
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            23
+            24
         );
         Ok(())
     }

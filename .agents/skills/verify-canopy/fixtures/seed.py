@@ -23,7 +23,7 @@ def ulid(at):
 
 
 db = sqlite3.connect(DB, timeout=5)
-assert db.execute('PRAGMA user_version').fetchone()[0] == 23, 'seed requires schema 23'
+assert db.execute('PRAGMA user_version').fetchone()[0] == 24, 'seed requires schema 24'
 db.execute('PRAGMA foreign_keys = ON')
 if sys.argv[3:4] == ['--selection']:
     with db:

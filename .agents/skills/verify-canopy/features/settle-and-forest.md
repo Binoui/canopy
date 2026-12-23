@@ -30,4 +30,4 @@ Drag a Later tab onto a tree tab, then drag a tab among the pinned tabs. Open th
 
 ## Gotchas
 
-Use `$V db "SELECT place,position,pinned FROM tree_state" places` with the schema 23 seed. Check narrow and wide layouts and both themes. Run `tree_places_smoke`, `canopy_smoke` and `forest_history_smoke` through the GTK check script. Keep the owner’s profile untouched.
+Use `$V db "SELECT place,position,pinned FROM tree_state" places` with the schema 24 seed. Check narrow and wide layouts and both themes. Run `tree_places_smoke`, `canopy_smoke` and `forest_history_smoke` through the GTK check script. Keep the owner’s profile untouched.

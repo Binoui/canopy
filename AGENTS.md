@@ -18,7 +18,7 @@ Canopy is a tree-based web browser: a GPUI/CEF desktop (`desktop/`), an optional
 
 Skills live in `.agents/skills/` (`.claude/skills` is a symlink to it):
 
-- **Desktop verification:** `.agents/skills/verify-canopy/SKILL.md` (`canopy-verify` drives a private Xvfb window, seeded SQLite schema 23, screenshots, and `db` reads).
+- **Desktop verification:** `.agents/skills/verify-canopy/SKILL.md` (`canopy-verify` drives a private Xvfb window, seeded SQLite schema 24, screenshots, and `db` reads).
 - **Android verification:** `.agents/skills/verify-canopy-android/SKILL.md` (`canopy-android-verify` builds and installs `dev.binoui.canopy.debug`, boots or targets the emulator or phone, and captures `db` and `CanopyDriver` logs).
 - See `.agents/skills/canopy-session/SKILL.md` for the desktop session CLI. Use the private verifier's `cli session` on GPUI. Only use the `session` shortcut with `--gtk`.
 

@@ -21,6 +21,7 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::json;
 use url::Url;
 
+use super::workspace::Record;
 use super::{places, Browser, CaptureKind, DeviceId, Seat, SeatMark, TreeId, VisitId};
 
 /// Proof that the caller is the sync engine. A private field keeps `Pages` and `Views` from
@@ -196,7 +197,7 @@ pub(crate) const MAX_SYNC_CAPTURE_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_SYNC_CAPTURES_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 
 #[allow(dead_code)]
-pub(crate) const OUR_READER_VERSION: u32 = 3;
+pub(crate) const OUR_READER_VERSION: u32 = 4;
 
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
@@ -325,12 +326,14 @@ pub(crate) enum Entity {
     Declined(String),
     Device(DeviceId),
     Sealed(SealedId),
+    Workspace(String),
 }
 
 #[allow(dead_code)]
 impl Entity {
     pub(crate) fn reader(&self) -> u32 {
         match self {
+            Self::Workspace(_) => 4,
             Self::Capture(_) => 3,
             Self::Sealed(_) => 2,
             Self::Page(_)
@@ -344,6 +347,7 @@ impl Entity {
 
     pub(crate) fn encode(&self) -> String {
         match self {
+            Self::Workspace(key) => format!("w:{key}"),
             Self::Page(id) => format!("p:{id}"),
             Self::Tree(life) => format!("t:{}", life.0),
             Self::Event(uid) => format!("e:{}", uid.0),
@@ -360,6 +364,7 @@ impl Entity {
             bail!("Invalid ledger entity key: {raw}");
         };
         match prefix {
+            "w" => Ok(Self::Workspace(rest.to_owned())),
             "p" => Ok(Self::Page(rest.parse().context("Invalid page entity id")?)),
             "t" => {
                 anyhow::ensure!(!rest.is_empty(), "Empty tree life entity id");
@@ -415,6 +420,7 @@ pub(crate) enum Field {
     Declined,
     Device,
     Retired,
+    Workspace,
     Sealed,
 }
 
@@ -451,6 +457,7 @@ impl Field {
         Self::Declined,
         Self::Device,
         Self::Retired,
+        Self::Workspace,
         Self::Sealed,
     ];
 
@@ -474,6 +481,7 @@ impl Field {
             | Self::Bookmark
             | Self::Declined
             | Self::Device
+            | Self::Workspace
             | Self::Sealed => Rule::LastWriter,
         }
     }
@@ -502,6 +510,7 @@ impl Field {
             Self::Declined => "declined",
             Self::Device => "device",
             Self::Retired => "retired",
+            Self::Workspace => "workspace",
             Self::Sealed => "sealed",
         }
     }
@@ -531,6 +540,7 @@ impl Field {
             "declined" => Self::Declined,
             "device" => Self::Device,
             "retired" => Self::Retired,
+            "workspace" => Self::Workspace,
             "sealed" => Self::Sealed,
             _ => return None,
         })
@@ -538,6 +548,7 @@ impl Field {
 
     pub(crate) const fn since_version(self) -> u32 {
         match self {
+            Self::Workspace => 24,
             Self::Note => 23,
             Self::Capture => 21,
             Self::Seat => 20,
@@ -565,6 +576,7 @@ pub(crate) enum Value {
     Bookmark(Option<BookmarkValue>),
     Flag(bool),
     Meta(DeviceMeta),
+    Workspace(Box<Record>),
     Sealed(SealedValue),
     Unknown(serde_json::Value),
 }
@@ -773,6 +785,7 @@ impl Value {
             })
             .to_string(),
             Self::Sealed(s) => json!(s.as_str()).to_string(),
+            Self::Workspace(r) => json!(r).to_string(),
             Self::Unknown(v) => v.to_string(),
         }
     }
@@ -1102,6 +1115,7 @@ impl Value {
                 )?;
                 Value::Meta(DeviceMeta { name, kind })
             }
+            Field::Workspace => Value::Workspace(serde_json::from_value(v)?),
             Field::Sealed => {
                 let s = v.as_str().context("Expected string for sealed")?;
                 Value::Sealed(SealedValue::parse(s)?)
@@ -1461,7 +1475,8 @@ pub(super) fn reinstall_triggers(tx: &Transaction<'_>) -> Result<()> {
 pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
     drop_capture_triggers(c)?;
     c.execute_batch(
-        "DROP TABLE IF EXISTS sync_former;
+        "DROP VIEW IF EXISTS temp.offline_images;
+         DROP TABLE IF EXISTS sync_former;
          DROP TABLE IF EXISTS sync_ledger;
          DROP TABLE IF EXISTS sync_outbox;
          DROP TABLE IF EXISTS sync_cursors;
@@ -1480,6 +1495,28 @@ struct RawRow {
     stamp_n: u32,
     stamp_dev: String,
     stamp_cut: bool,
+}
+
+fn defer_oversized_snapshot(tx: &Transaction<'_>, rows: &[RawRow], initial: bool) -> Result<bool> {
+    const SNAPSHOT_BUDGET: usize = canopy_sync_wire::DEFAULT_MAX_BODY_BYTES as usize * 15 / 16;
+    if !rows.iter().any(|r| r.field == Field::Workspace.name()) {
+        return Ok(false);
+    }
+    let estimated_bytes = rows
+        .iter()
+        .map(|r| r.entity.len() + r.field.len() + r.value.len() + 128)
+        .sum::<usize>();
+    if estimated_bytes <= SNAPSHOT_BUDGET {
+        return Ok(false);
+    }
+    if initial {
+        let mut queue =
+            tx.prepare("UPDATE sync_ledger SET out_seq=0 WHERE entity=?1 AND field=?2")?;
+        for row in rows {
+            queue.execute(params![row.entity, row.field])?;
+        }
+    }
+    Ok(true)
 }
 
 fn encode_batch_plain(
@@ -1502,6 +1539,9 @@ fn encode_batch_plain(
         };
         let value: serde_json::Value = serde_json::from_str(&row.value)
             .with_context(|| format!("Invalid ledger JSON for {}:{}", row.entity, row.field))?;
+        if row.field == "url" && value.as_str().is_some_and(|s| s.starts_with("canopy:")) {
+            min_reader = min_reader.max(4);
+        }
         encoded_rows.push(json!([row.entity, row.field, stamp, value]));
     }
     let plain = json!({
@@ -1594,6 +1634,21 @@ fn decode_plain_body_with_reader(
             continue;
         }
         let (field, value) = Value::decode(&raw_field, &value_json)?;
+        match (&entity, &value) {
+            (Entity::Workspace(key), Value::Workspace(record)) => {
+                ensure!(key == &record.key(), "Wrong workspace record key");
+                record.validate()?;
+            }
+            (Entity::Workspace(_), _) | (_, Value::Workspace(_)) => {
+                bail!("Mismatched workspace record")
+            }
+            (Entity::Page(_), Value::Text(address))
+                if field == Some(Field::Url) && address.starts_with("canopy:") =>
+            {
+                super::content::stored_address(address)?;
+            }
+            _ => {}
+        }
         ensure!(
             match (&entity, field) {
                 (Entity::Sealed(_), Some(Field::Sealed)) | (Entity::Sealed(_), None) => true,
@@ -1678,6 +1733,21 @@ fn write_local(
         params![entity, field.name(), value, stamp.ms, stamp.n, stamp.device.to_string()],
     )?;
     Ok(())
+}
+
+pub(super) fn write_workspace(tx: &Transaction<'_>, record: Record) -> Result<()> {
+    record.validate()?;
+    let entity = Entity::Workspace(record.key()).encode();
+    let mut clock = read_clock(tx)?;
+    let now = tx.query_row(
+        "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
+        [],
+        |r| r.get(0),
+    )?;
+    let stamp = clock.issue(now);
+    let value = Value::Workspace(Box::new(record)).encode();
+    write_local(tx, &entity, Field::Workspace, &value, stamp)?;
+    write_clock(tx, &clock)
 }
 
 /// Enforces the total live synced capture byte cap by deterministically pruning oldest live
@@ -2211,6 +2281,12 @@ impl Browser {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn ledger_take_snapshot(&mut self, pass: &Pass, all: bool) -> Result<Outgoing> {
+        self.ledger_plan_snapshot(pass, all, false)?
+            .context("Snapshot exceeded the upload budget")
+    }
+
     /// Builds a snapshot item in `sync_outbox`. Requires an empty outbox.
     ///
     /// With `all = false`, carries every winning row stamped by this database's current or
@@ -2218,7 +2294,12 @@ impl Browser {
     /// of author, minus fields and arrivals of gone pages (their `gone` rows stay). With
     /// `all = true`, carries every live row regardless of author (used after an account reset
     /// wipes the server).
-    pub(crate) fn ledger_take_snapshot(&mut self, _: &Pass, all: bool) -> Result<Outgoing> {
+    pub(crate) fn ledger_plan_snapshot(
+        &mut self,
+        _: &Pass,
+        all: bool,
+        initial: bool,
+    ) -> Result<Option<Outgoing>> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2315,6 +2396,10 @@ impl Browser {
             }
         }
 
+        if defer_oversized_snapshot(&tx, &kept, initial)? {
+            tx.commit()?;
+            return Ok(None);
+        }
         let body = encode_batch_plain(device, seq, OutKind::Snapshot, &kept)?;
         {
             let mut mark = tx.prepare(
@@ -2357,13 +2442,13 @@ impl Browser {
         };
 
         tx.commit()?;
-        Ok(Outgoing {
+        Ok(Some(Outgoing {
             device,
             seq,
             kind: OutKind::Snapshot,
             body,
             covers,
-        })
+        }))
     }
 
     /// Merges other devices' items and projects the result, in one transaction.
@@ -2404,6 +2489,7 @@ impl Browser {
         let read = clock.state();
         let mut held = HashMap::new();
         let mut own_parents = HashMap::new();
+        let mut workspace_won = false;
         let mut forest_won = false;
         let mut sealed_won = false;
         let mut capture_won = false;
@@ -2444,6 +2530,8 @@ impl Browser {
                 if merge_assertion(&tx, &mut clock, assertion, &mut own_parents)? {
                     if matches!(assertion.entity, Entity::Sealed(_)) {
                         sealed_won = true;
+                    } else if matches!(assertion.entity, Entity::Workspace(_)) {
+                        workspace_won = true;
                     } else {
                         if matches!(assertion.entity, Entity::Capture(_)) {
                             capture_won = true;
@@ -2474,7 +2562,8 @@ impl Browser {
         } else {
             project::ProjectOutcome::default()
         };
-        let applied = Applied::from_projection(projected, held, sealed_won);
+        let mut applied = Applied::from_projection(projected, held, sealed_won);
+        applied.forest_changed |= workspace_won;
         tx.commit()?;
         Ok(applied)
     }

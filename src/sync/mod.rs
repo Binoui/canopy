@@ -296,6 +296,7 @@ struct PumpState {
     flushing: bool,
     sent_initial_cursors: bool,
     cursors_dirty: bool,
+    snapshot_deferred: bool,
     batches_since_snapshot: usize,
     bytes_since_snapshot: usize,
     last_snapshot_bytes: usize,
@@ -338,6 +339,7 @@ impl Default for PumpState {
             flushing: false,
             sent_initial_cursors: false,
             cursors_dirty: false,
+            snapshot_deferred: false,
             batches_since_snapshot: 0,
             bytes_since_snapshot: 0,
             last_snapshot_bytes: 0,
@@ -426,6 +428,7 @@ impl Sync {
         let mut total_applied = Applied::default();
         let mut any_applied = false;
         let mut logins_changed = false;
+        let mut images_ready = false;
 
         while let Ok(event) = self.from_worker.try_recv() {
             match event {
@@ -509,6 +512,7 @@ impl Sync {
                             st.in_flight = None;
                             st.in_flight_covers.clear();
                             st.covered_retired.clear();
+                            st.snapshot_deferred = false;
                             st.needs_initial_snapshot = !resumed;
                             st.snapshot_all_rows = all_rows;
                             st.batches_since_snapshot = 0;
@@ -813,6 +817,7 @@ impl Sync {
                         }
                     } else if !st.reenrolling {
                         if !st.awaiting_own_check {
+                            images_ready = !st.flushing;
                             if let Some(vault) = logins {
                                 if st.logins_key.is_some() && vault.take_changed() {
                                     st.logins_due = true;
@@ -890,11 +895,18 @@ impl Sync {
                                     } else {
                                         false
                                     };
+                                    if st.batches_since_snapshot >= SNAPSHOT_BATCH_THRESHOLD {
+                                        st.snapshot_deferred = false;
+                                    }
                                     let should_snapshot = st.needs_initial_snapshot
-                                        || needs_absorbing_snapshot
-                                        || st.batches_since_snapshot >= SNAPSHOT_BATCH_THRESHOLD
-                                        || st.bytes_since_snapshot
-                                            >= st.last_snapshot_bytes.max(SNAPSHOT_MIN_BYTES);
+                                        || (!st.snapshot_deferred
+                                            && (needs_absorbing_snapshot
+                                                || st.batches_since_snapshot
+                                                    >= SNAPSHOT_BATCH_THRESHOLD
+                                                || st.bytes_since_snapshot
+                                                    >= st
+                                                        .last_snapshot_bytes
+                                                        .max(SNAPSHOT_MIN_BYTES)));
                                     let defer_snapshot = should_snapshot
                                         && st.logins_epoch_reset_due
                                         && (logins.is_some()
@@ -906,10 +918,20 @@ impl Sync {
                                                 })
                                             }));
                                     if should_snapshot && !defer_snapshot {
-                                        match browser
-                                            .ledger_take_snapshot(&pass, st.snapshot_all_rows)
-                                        {
-                                            Ok(mut snap) => {
+                                        match browser.ledger_plan_snapshot(
+                                            &pass,
+                                            st.snapshot_all_rows,
+                                            st.needs_initial_snapshot,
+                                        ) {
+                                            Ok(None) => {
+                                                st.needs_initial_snapshot = false;
+                                                st.snapshot_all_rows = false;
+                                                st.snapshot_deferred = true;
+                                                st.batches_since_snapshot = 0;
+                                                st.bytes_since_snapshot = 0;
+                                                st.batch_ready = true;
+                                            }
+                                            Ok(Some(mut snap)) => {
                                                 snap.covers.retain(|(dev, _)| {
                                                     st.retired_streams.contains_key(dev)
                                                 });
@@ -926,7 +948,10 @@ impl Sync {
                                             }
                                             Err(err) => st.apply_error = Some(err.to_string()),
                                         }
-                                    } else if st.batch_ready {
+                                    }
+                                    if (!should_snapshot || defer_snapshot || st.snapshot_deferred)
+                                        && st.batch_ready
+                                    {
                                         st.batch_ready = false;
                                         match browser.ledger_take_batch(&pass) {
                                             Ok(Some(batch)) => {
@@ -964,7 +989,23 @@ impl Sync {
             }
         }
 
-        let pending = browser.ledger_pending_count(&pass).unwrap_or(0);
+        let pending = browser.ledger_pending_count(&pass);
+        if let Some(handles) = self.handles.borrow_mut().as_mut() {
+            let cleanup = st.pull_complete
+                && st.apply_error.is_none()
+                && st.held.is_empty()
+                && st.paused.is_empty()
+                && st.in_flight.is_none()
+                && matches!(pending, Ok(0));
+            if handles
+                .pump_images(browser, images_ready, cleanup)
+                .unwrap_or(false)
+            {
+                total_applied.forest_changed = true;
+                any_applied = true;
+            }
+        }
+        let pending = pending.unwrap_or(0);
         if st.flushing && pending == 0 && st.in_flight.is_none() {
             st.flushing = false;
             let _ = self.to_worker.send(worker::Command::Flushed);

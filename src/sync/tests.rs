@@ -4028,3 +4028,147 @@ fn email_pairing_is_invalidated_by_a_password_change_on_the_issuing_device() {
     );
     assert!(b.sync.status().account.is_none());
 }
+
+#[test]
+fn workspace_syncs_a_named_group_and_offline_note_to_a_second_profile() {
+    use super::{SyncCode, SyncServer};
+    use crate::browser::{NamedSession, SessionId};
+    let server = TestServer::start(SignupMode::Invite);
+    let endpoint = SyncServer::parse(server.url.as_str()).unwrap();
+    let code = SyncCode::generate(endpoint.clone()).unwrap();
+    let second = SyncCode::parse(endpoint, code.expose()).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("first"), "Laptop");
+    let page = a.commit_root("https://example.test/kit", "Kitchen");
+    let note = a
+        .browser
+        .create_note(NavigationTarget::Root, "Shelves\n100 cm")
+        .unwrap();
+    let group = NamedSession {
+        id: SessionId::fresh(),
+        title: "Remodel".into(),
+        trees: vec![TreeId(page), TreeId(note)],
+    };
+    a.browser.update_sessions(&[], &[group]).unwrap();
+    a.sync.request(code.create(Some(server.create_invite())));
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let mut b = Profile::open(root.path().join("second"), "Phone");
+    b.sync.request(second.join());
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+        let db = &ps[1].browser;
+        db.named_sessions().unwrap().iter().any(|g| {
+            g.title == "Remodel"
+                && g.trees.contains(&TreeId(page))
+                && g.trees.contains(&TreeId(note))
+        }) && db
+            .note_versions(note)
+            .is_ok_and(|v| v[0].text == "Shelves\n100 cm")
+    });
+    let groups = b.browser.named_sessions().unwrap();
+    let mut edited = groups.clone();
+    edited[0].title = "Kitchen renovation".into();
+    b.browser.update_sessions(&groups, &edited).unwrap();
+    let base = b.browser.note_versions(note).unwrap().remove(0);
+    b.browser
+        .save_note(note, &base.revision, "Shelves\n102 cm")
+        .unwrap();
+    b.sync.poke();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+        ps[0].browser.named_sessions().unwrap() == edited
+            && ps[0].browser.note_versions(note).unwrap()[0].text == "Shelves\n102 cm"
+    });
+}
+
+#[test]
+fn image_previews_arrive_before_requested_originals() -> anyhow::Result<()> {
+    use crate::browser::{ImageDownload, ImageSettings};
+    use image::{ImageFormat, RgbaImage};
+
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir()?;
+    let mut a = Profile::open(root.path().join("a"), "Desktop");
+    let email = "images@example.test";
+    review_sign_up(&mut a, &server, email);
+    server.store.set_quota(email, 1024 * 1024)?;
+    let mut pixels = RgbaImage::new(1536, 896);
+    getrandom::fill(pixels.as_mut()).unwrap();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut bytes, ImageFormat::Png)?;
+    let bytes = bytes.into_inner();
+    assert!(bytes.len() > 4 * 1024 * 1024);
+    let settings = ImageSettings {
+        upload_originals: true,
+        download: ImageDownload::OnDemand,
+    };
+    a.browser.set_image_settings(settings)?;
+    let id = a
+        .browser
+        .create_image(NavigationTarget::Root, "Lake", &bytes)?;
+    a.sync.poke();
+    let dir = root.path().join("b");
+    let mut b = Profile::open(dir.clone(), "Phone");
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: email.into(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    let timeout = Duration::from_secs(30);
+    wait_until(&mut [&mut a, &mut b], timeout, |p| {
+        p[0].browser.image_tab(id).unwrap().status.contains("full")
+            && p[1]
+                .browser
+                .image_tab(id)
+                .is_ok_and(|t| t.preview.is_some())
+    });
+    let remote = b.browser.image_tab(id)?;
+    assert!(remote.original.is_none());
+    let preview = std::fs::read(remote.preview.unwrap())?;
+    assert_eq!(
+        preview,
+        std::fs::read(a.browser.image_tab(id)?.preview.unwrap())?
+    );
+    let web = a.commit_root("https://example.test/after", "Another tab");
+    wait_until(&mut [&mut a, &mut b], timeout, |p| {
+        p[1].browser.visit(web).is_ok()
+    });
+    b.browser.request_image(id)?;
+    drop(b);
+    server.store.set_quota(email, 32 * 1024 * 1024)?;
+    a.browser.set_image_settings(settings)?;
+    a.sync.poke();
+    let mut b = Profile::open(dir, "Phone");
+    wait_until(&mut [&mut a, &mut b], timeout, |p| {
+        p[1].browser.image_tab(id).unwrap().original.is_some()
+    });
+    let original = b.browser.image_tab(id)?.original.unwrap();
+    assert_eq!(std::fs::read(&original)?, bytes);
+    b.browser.keep_image(id, true)?;
+    b.browser.clear_image_cache()?;
+    assert!(original.exists());
+    b.browser.keep_image(id, false)?;
+    b.browser.clear_image_cache()?;
+    assert!(!original.exists());
+    assert_eq!(
+        std::fs::read(b.browser.image_tab(id)?.preview.unwrap())?,
+        preview
+    );
+
+    let db = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))?;
+    let saved = db
+        .prepare("SELECT id,body FROM assets")?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(saved.len(), 2);
+    assert_ne!(saved[0].0, saved[1].0);
+    for (opaque, body) in saved {
+        assert!(!a.browser.visit(id)?.url.as_str().contains(&opaque));
+        for plain in [&bytes, &preview] {
+            assert!(!body.windows(32).any(|window| window == &plain[..32]));
+        }
+    }
+    Ok(())
+}

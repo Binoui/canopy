@@ -2055,6 +2055,16 @@ impl NativeState {
     }
 
     fn load(self: &Rc<Self>, url: Url) {
+        if crate::browser::tab_kind(&url) != crate::browser::TabKind::Web {
+            let ticket = self.navigation.borrow().pending_ticket();
+            if let Some(ticket) = ticket {
+                self.navigation.borrow_mut().failed(ticket);
+            }
+            self.emit(PageEvent::Error(
+                "Open notes and images in Canopy for desktop or Android. The GTK fallback can only display web pages.".into(),
+            ));
+            return;
+        }
         self.foreground_requested();
         self.end_response();
         self.awaiting_response.set(true);

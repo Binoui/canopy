@@ -1048,6 +1048,7 @@ dependencies = [
  "gtk",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "image",
  "javascriptcore-rs",
  "miniz_oxide 0.8.9",
  "pbkdf2 0.12.2",

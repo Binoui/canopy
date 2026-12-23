@@ -214,6 +214,12 @@ enum JsonMethod {
     Put,
 }
 
+pub(super) enum AssetRequest<'a> {
+    Get { max_bytes: usize },
+    Put(&'a [u8]),
+    Delete,
+}
+
 impl Client {
     pub(crate) fn new(server: Url) -> Result<Self, ClientError> {
         let server = validate_server_url(&server)?;
@@ -400,6 +406,52 @@ impl Client {
             Ok(())
         } else {
             Err(classify_error(status, &text, true))
+        }
+    }
+
+    pub(super) fn asset(
+        &self,
+        token: &str,
+        epoch: u32,
+        id: &str,
+        request: AssetRequest<'_>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let url = self.endpoint(&format!("/v1/assets/{id}"));
+        let auth = format!("Bearer {token}");
+        let mut response = match request {
+            AssetRequest::Get { .. } => self
+                .agent
+                .get(url)
+                .header("Authorization", &auth)
+                .header(HEADER_EPOCH, epoch.to_string())
+                .call(),
+            AssetRequest::Delete => self
+                .agent
+                .delete(url)
+                .header("Authorization", &auth)
+                .header(HEADER_EPOCH, epoch.to_string())
+                .call(),
+            AssetRequest::Put(bytes) => self
+                .agent
+                .put(url)
+                .header("Authorization", &auth)
+                .header(HEADER_EPOCH, epoch.to_string())
+                .header("Content-Type", "application/octet-stream")
+                .send(bytes),
+        }
+        .map_err(|e| ClientError::Network(e.to_string()))?;
+        if !response.status().is_success() {
+            let (status, body) = read_text(response)?;
+            return Err(classify_error(status, &body, true));
+        }
+        match request {
+            AssetRequest::Get { max_bytes } => response
+                .body_mut()
+                .with_config()
+                .limit(max_bytes as u64 + 256)
+                .read_to_vec()
+                .map_err(|e| ClientError::Network(e.to_string())),
+            _ => Ok(Vec::new()),
         }
     }
 

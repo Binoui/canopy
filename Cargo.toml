@@ -17,10 +17,10 @@ gpui_renderer_wgpu = { path = "desktop/vendor/gpui_renderer_wgpu" }
 [features]
 default = []
 desktop = ["desktop-profile", "sync", "content-blocking", "dep:async-channel", "dep:gtk", "dep:gdk", "dep:glib", "dep:gio", "dep:webkit2gtk", "dep:wry", "dep:javascriptcore", "dep:soup3", "dep:roxmltree"]
-content-blocking = ["dep:adblock", "dep:sha2", "dep:rustls", "dep:ureq"]
-vault = ["dep:aes-gcm", "dep:sha2", "dep:zeroize"]
+content-blocking = ["dep:adblock", "dep:rustls", "dep:ureq"]
+vault = ["dep:aes-gcm", "dep:zeroize"]
 desktop-profile = ["vault", "dep:aes", "dep:cbc", "dep:pbkdf2", "dep:sha1", "dep:secret-service"]
-sync = ["vault", "dep:argon2", "dep:canopy-sync-wire", "dep:chacha20poly1305", "dep:data-encoding", "dep:getrandom", "dep:hkdf", "dep:hmac", "dep:miniz_oxide", "dep:rustls", "dep:unicode-normalization", "dep:ureq"]
+sync = ["vault", "dep:argon2", "dep:chacha20poly1305", "dep:data-encoding", "dep:getrandom", "dep:hkdf", "dep:hmac", "dep:miniz_oxide", "dep:rustls", "dep:unicode-normalization", "dep:ureq"]
 gui-smoke = ["desktop"]
 
 [dependencies]
@@ -45,11 +45,12 @@ aes = { version = "0.8", optional = true }
 cbc = { version = "0.1", features = ["alloc"], optional = true }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"], optional = true }
 sha1 = { version = "0.10", optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 aes-gcm = { version = "0.10", optional = true }
 zeroize = { version = "1", optional = true }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"], optional = true }
-canopy-sync-wire = { path = "crates/sync-wire", optional = true }
+canopy-sync-wire = { path = "crates/sync-wire" }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"], optional = true }
 data-encoding = { version = "2", optional = true }
 getrandom = { version = "0.3", optional = true }
