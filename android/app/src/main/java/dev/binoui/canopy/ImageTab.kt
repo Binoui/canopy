@@ -162,7 +162,13 @@ internal fun ImageViewer(browser: BrowserController, page: PageBadge, revision: 
     val transfers by browser.imageTransfers.collectAsState()
     LaunchedEffect(revision, transfers) {
         browser.readWorkspace { imageTab(page.id) }
-            .onSuccess { image = it; error = null }
+            .onSuccess { latest ->
+                if (image == null && latest.original == null) {
+                    browser.workspace(WorkspaceAction.RequestImage(page.id))
+                }
+                image = latest
+                error = null
+            }
             .onFailure { error = it.message ?: "Image unavailable" }
     }
     val tab = image
