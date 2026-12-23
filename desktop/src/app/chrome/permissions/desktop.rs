@@ -99,6 +99,7 @@ impl Shell {
         if self.fullscreen_document() == Some(document) {
             self.exit_fullscreen(true, cx);
         }
+        self.text_reads.cancel(Some(document));
         self.capture.end_document(document);
         self.permissions.end_document(document);
         self.live_pages.retain(|p| p.document != document);

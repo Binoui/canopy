@@ -5,6 +5,7 @@
 #include "include/cef_client.h"
 #include "include/cef_cookie.h"
 #include "include/cef_parser.h"
+#include "include/cef_string_visitor.h"
 #include "include/wrapper/cef_closure_task.h"
 
 #include "audio.h"
@@ -893,6 +894,37 @@ class Page final : public CefClient,
   private:
     friend class Session;
 
+    class Text final : public CefStringVisitor {
+      public:
+        Text(CefRefPtr<Page> page, int document, int request, int limit)
+            : page_(page), document_(document), request_(request), limit_(limit) {}
+
+        void Visit(const CefString &text) override {
+            const bool current = !page_->closing_ && page_->navigation_.can_read(document_);
+            auto event = CefDictionaryValue::Create();
+            event->SetString("event", "text");
+            event->SetInt("document", current ? document_ : 0);
+            event->SetInt("request", request_);
+            size_t end = 0;
+            if (current) {
+                // CEF gives UTF-16 code units. The session limit counts Unicode characters.
+                for (int n = 0; n < limit_ && end < text.length(); ++n) {
+                    const auto unit = text.c_str()[end++];
+                    if (unit >= 0xd800 && unit <= 0xdbff && end < text.length() &&
+                        text.c_str()[end] >= 0xdc00 && text.c_str()[end] <= 0xdfff)
+                        ++end;
+                }
+            }
+            event->SetString("text", CefString(text.c_str(), end, false));
+            SendEvent(event);
+        }
+
+      private:
+        CefRefPtr<Page> page_;
+        int document_, request_, limit_;
+        IMPLEMENT_REFCOUNTING(Text);
+    };
+
     void Resize(Viewport next) {
         auto host = browser_->GetHost();
         const auto previous = std::exchange(viewport_, next);
@@ -1213,6 +1245,18 @@ void Session::Input(const std::string &line) {
         auto page = it == parked.end() ? active : it->second;
         if (page->navigation_.document() == document)
             page->LeaveFullscreen(true);
+        return;
+    }
+    int limit;
+    if (sscanf(line.c_str(), "page-text %d %d %d", &document, &request, &limit) == 3) {
+        auto it = parked.find(document);
+        auto page = it == parked.end() ? active : it->second;
+        auto visitor = CefRefPtr<Page::Text>(new Page::Text(page, document, request, limit));
+        if (page->browser_ && !page->closing_ && page->navigation_.can_read(document)) {
+            if (auto frame = page->browser_->GetMainFrame())
+                return frame->GetText(visitor);
+        }
+        visitor->Visit({});
         return;
     }
     if (sscanf(line.c_str(), "prune %d", &document) == 1) {

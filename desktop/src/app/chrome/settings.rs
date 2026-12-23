@@ -31,6 +31,7 @@ enum Field {
     Autofill,
     Manage,
     PageWindows,
+    AgentWrites,
     Permission(usize),
 }
 
@@ -51,6 +52,7 @@ enum Choice {
     Provider(usize),
     Manage,
     PageWindows,
+    AgentWrites,
     Revoke(usize),
 }
 
@@ -140,6 +142,10 @@ impl Shell {
             Choice::PageWindows => {
                 form.focus = Field::PageWindows;
                 self.set_page_windows(!self.panes.enabled, cx)?;
+            }
+            Choice::AgentWrites => {
+                form.focus = Field::AgentWrites;
+                self.agent_writes.set(!self.agent_writes.on())?;
             }
             Choice::Blocking => {
                 form.focus = Field::Blocking;
@@ -240,6 +246,7 @@ impl Shell {
                 Autofill,
                 Manage,
                 PageWindows,
+                AgentWrites,
             ];
             fields.extend((0..form.permissions.len()).map(Permission));
             if !site {
@@ -298,6 +305,8 @@ impl Shell {
             Autofill => Choice::Provider(form.cursor),
             Manage => Choice::Manage,
             PageWindows => Choice::PageWindows,
+            AgentWrites if matches!(name, "enter" | "space") => Choice::AgentWrites,
+            AgentWrites => return,
             Permission(index) if matches!(name, "enter" | "space") => Choice::Revoke(index),
             Permission(_) => return,
         };
@@ -480,6 +489,13 @@ impl Shell {
                 )),
         );
         panel = panel.child(
+            form.section(AgentWrites, "Let agents change trees", cx)
+                .child(toggle(self.agent_writes.on(), Choice::AgentWrites, cx))
+                .child(c.muted().child(
+                    "Allow local programs to open pages, rename trees, and save or close background trees. They can read page text even when this is off.",
+                )),
+        );
+        panel = panel.child(
             frame()
                 .mt_4()
                 .mb_2()
@@ -597,6 +613,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
         match action {
             Choice::Site => "site",
             Choice::PageWindows => "page-windows",
+            Choice::AgentWrites => "agent-writes",
             _ => "blocking",
         },
         cx,

@@ -1,5 +1,6 @@
 use super::*;
 use canopy::profiles::{Profile as Entry, Profiles};
+use canopy::{agent::Ask, instance::Reply};
 use gpui::{Div, Entity, FontWeight, Stateful};
 use std::collections::HashMap;
 
@@ -32,14 +33,23 @@ impl platform::Listener {
         window: &mut Window,
         cx: &mut Context<T>,
         open: fn(&mut T, &[Url], &mut Context<T>) -> Result<()>,
+        ask: fn(&mut T, Ask, Reply, &mut Context<T>),
     ) -> gpui::Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             while self.readable().await.is_ok() {
                 let result = this.update_in(cx, |owner, window, cx| {
-                    self.answer(|urls| {
-                        window.activate_window();
-                        open(owner, urls, cx)
-                    })
+                    let target = std::cell::RefCell::new((owner, cx));
+                    self.answer(
+                        |urls| {
+                            window.activate_window();
+                            let (owner, cx) = &mut *target.borrow_mut();
+                            open(owner, urls, cx)
+                        },
+                        |command, reply| {
+                            let (owner, cx) = &mut *target.borrow_mut();
+                            ask(owner, command, reply, cx);
+                        },
+                    )
                 });
                 match result {
                     Err(_) => break,
@@ -61,16 +71,27 @@ impl Host {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut listener_task = Some(listener.serve(window, cx, |host, urls, cx| {
-            if host.picker.is_none()
-                && let Some(browser) = &host.browser
-            {
-                browser.update(cx, |s, cx| s.open_urls(urls, cx))
-            } else {
-                host.pending.extend_from_slice(urls);
-                Ok(())
-            }
-        }));
+        let mut listener_task = Some(listener.serve(
+            window,
+            cx,
+            |host, urls, cx| {
+                if host.picker.is_none()
+                    && let Some(browser) = &host.browser
+                {
+                    browser.update(cx, |s, cx| s.open_urls(urls, cx))
+                } else {
+                    host.pending.extend_from_slice(urls);
+                    Ok(())
+                }
+            },
+            |host, ask, reply, cx| {
+                if let Some(browser) = &host.browser {
+                    browser.update(cx, |s, cx| s.answer(ask, reply, cx));
+                } else {
+                    reply.send(Err(anyhow::anyhow!("Choose a profile in Canopy first.")));
+                }
+            },
+        ));
         let main = window.window_handle().window_id();
         let mut host = Some(cx.entity());
         cx.on_window_closed(move |cx, id| {

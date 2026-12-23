@@ -164,6 +164,11 @@ impl Shell {
                     }
                     match output {
                         Output::Frame(frame) => app.paint(frame, cx),
+                        Output::Event(Event::Text {
+                            document,
+                            request,
+                            text,
+                        }) => app.receive_text(document, request, text),
                         Output::Event(Event::Scroll { document, y }) => {
                             app.record_scroll(document, y, cx)
                         }
@@ -239,6 +244,7 @@ impl Shell {
         if self.page.generation != generation {
             return;
         }
+        self.text_reads.cancel(None);
         self.page.generation += 1;
         let restart = generation == 0;
         let restore = restart && self.active_get().is_some();

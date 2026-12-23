@@ -103,6 +103,11 @@ impl HistorySnapshot {
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
+    Text {
+        document: u32,
+        request: u32,
+        text: String,
+    },
     Fullscreen {
         document: u32,
         fullscreen: bool,
@@ -319,7 +324,7 @@ impl Record {
         let w = word(stream)?;
         let h = word(stream)?;
         if w == u32::MAX {
-            if h > 1024 * 1024 {
+            if h > 2 * 1024 * 1024 {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "oversize event"));
             }
             let mut json = vec![0; h as usize];

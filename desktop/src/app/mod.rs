@@ -1,6 +1,7 @@
 mod address;
 mod blocking;
 mod chrome;
+mod cli;
 mod column;
 mod favorites;
 mod groups;
@@ -18,6 +19,7 @@ mod platform;
 mod profiles;
 mod recovery;
 mod replication;
+mod session;
 mod site_icons;
 mod surfaces;
 #[cfg(test)]
@@ -56,43 +58,18 @@ const RAIL: f32 = 264.;
 const BAR: f32 = 42.;
 
 pub(super) fn run() -> Result<()> {
-    let mut profile = None;
-    #[cfg(debug_assertions)]
-    let mut store = platform::Store::Keyring;
-    #[cfg(not(debug_assertions))]
-    let store = platform::Store::Keyring;
-    let mut addresses = Vec::new();
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--help" | "-h" => {
-                println!("Usage: canopy [--data-dir DIR] [URL...]");
-                return Ok(());
-            }
-            #[cfg(debug_assertions)]
-            "--secret-store" if args.next().as_deref() == Some("file") => {
-                store = platform::Store::File;
-            }
-            "--data-dir" if profile.is_none() => {
-                profile = Some(PathBuf::from(
-                    args.next().context("Missing data directory")?,
-                ));
-            }
-            "session" if addresses.is_empty() => {
-                bail!("The session CLI requires the GTK browser.")
-            }
-            _ if !arg.starts_with('-') => addresses.push(arg),
-            _ => bail!("Unexpected argument {arg}"),
-        }
-    }
-    let profile = match profile {
-        Some(dir) => Profile::in_directory(dir)?,
-        None => Profile::default_in(&platform::data_home()?)?,
+    let Some(cli::Launch {
+        profile,
+        profiles,
+        store,
+        addresses,
+    }) = cli::launch(std::env::args_os().skip(1))?
+    else {
+        return Ok(());
     };
     let dir = profile.directory().to_owned();
-    platform::prepare_profile(&dir)?;
-    let profiles = canopy::profiles::Profiles::open(&dir)?;
-    let search_engine = SearchEngineStore::load(&profiles.active().directory(&dir));
+    let active = profiles.active().directory(&dir);
+    let search_engine = SearchEngineStore::load(&active);
     let mut urls = Vec::new();
     for input in addresses {
         let (Destination::Search(url) | Destination::Address(url)) =
@@ -195,12 +172,18 @@ impl Shell {
             let mut app = Shell {
                 main_window: window.window_handle(),
                 host,
-                profile_lock: instance
-                    .map(|(listener, guard)| (listener.serve(window, cx, Shell::open_urls), guard)),
+                profile_lock: instance.map(|(listener, guard)| {
+                    (
+                        listener.serve(window, cx, Shell::open_urls, Shell::answer),
+                        guard,
+                    )
+                }),
                 fullscreen: Default::default(),
                 focus,
                 keyboard: keyboard::Keyboard::default(),
                 search_engine,
+                agent_writes: canopy::agent::Switch::load(&dir),
+                text_reads: Default::default(),
                 theme,
                 themes: chrome::Themes::load(&dir),
                 blocking,
@@ -454,6 +437,8 @@ struct Shell {
     themes: chrome::Themes,
     appearance: gpui::WindowAppearance,
     search_engine: SearchEngineStore,
+    agent_writes: canopy::agent::Switch,
+    text_reads: session::TextReads,
     tree: Tree,
     replication: replication::Session,
     logins: logins::LoginsUi,
@@ -513,9 +498,6 @@ impl Shell {
             .add_roots(if defer { urls } else { background })?;
         self.refresh()?;
         if defer {
-            if let Mode::Sync(form) = &mut self.mode {
-                form.update_tab_count(self.forest.tabs().len());
-            }
             cx.notify();
         } else {
             self.navigate(
@@ -745,6 +727,9 @@ impl Shell {
             self.save_sidebar();
         }
         self.sync_tabs(previous_tree, arrival);
+        if let Mode::Sync(form) = &mut self.mode {
+            form.update_tab_count(self.forest.tabs().len());
+        }
         self.mute.clear_matching(|visit| {
             self.forest
                 .tree_of(visit)
@@ -758,6 +743,7 @@ impl Shell {
                 self.page.send(format!("prune {}", p.document));
             }
             if !open {
+                self.text_reads.cancel(Some(p.document));
                 self.capture.end_document(p.document);
                 self.permissions.end_document(p.document);
                 self.page.send(format!("discard {}", p.document));
@@ -1278,6 +1264,14 @@ impl Shell {
         {
             self.fullscreen_changed(document, fullscreen, window, cx);
             return Ok(());
+        }
+        if let Event::Commit {
+            previous: document, ..
+        }
+        | Event::Browsing { document }
+        | Event::Crashed { document, .. } = event
+        {
+            self.text_reads.cancel(Some(document));
         }
         if let Event::Crashed { document, request } = event {
             self.crashed(document, request, cx);
