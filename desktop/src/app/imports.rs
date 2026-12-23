@@ -5,7 +5,11 @@ use canopy::{
     import::{self, BrowserKind, DiscoveredProfile, Section},
 };
 use rustix::fs::inotify;
-use std::{fs, io::Read, time::Duration};
+use std::{
+    fs,
+    io::Read,
+    time::{Duration, Instant},
+};
 
 pub(super) fn run(
     target: &Profile,
@@ -236,7 +240,7 @@ impl Shell {
                             shell.refresh_imports()
                         })??;
                     }
-                    deliver(batches?, |cookies, flush| {
+                    deliver(batches?, Duration::from_secs(30), |cookies, flush| {
                         this.update(cx, |shell, _| {
                             shell.send_cookies(generation, cookies, flush)
                         })?
@@ -299,19 +303,21 @@ fn watch(inbox: &Inbox) -> Result<async_io::Async<fs::File>> {
 
 async fn deliver(
     batches: Vec<Batch>,
+    timeout: Duration,
     mut send: impl FnMut(&[Cookie], bool) -> Result<async_channel::Receiver<bool>>,
 ) -> Result<()> {
+    let deadline = Instant::now() + timeout;
     for batch in batches {
         ensure!(!batch.cookies.is_empty(), "Empty cookie batch.");
         let mut chunks = batch.cookies.chunks(32);
         while let Some(cookies) = chunks.next() {
             let response = send(cookies, chunks.len() == 0)?;
             let success = futures_lite::future::or(
-                async { response.recv().await.context("Chromium stopped.") },
                 async {
-                    async_io::Timer::after(Duration::from_secs(30)).await;
+                    async_io::Timer::at(deadline).await;
                     bail!("Chromium did not confirm the cookies.")
                 },
+                async { response.recv().await.context("Chromium stopped.") },
             )
             .await?;
             ensure!(success, "Chromium rejected the cookies.");
@@ -398,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn rejected_flush_keeps_the_batch_and_later_batches_for_restart() -> Result<()> {
+    fn missing_reply_or_rejected_flush_keeps_batches_for_restart() -> Result<()> {
         let home = tempfile::tempdir()?;
         let inbox = Inbox::new(home.path());
         let cookie = |i: usize| Cookie {
@@ -413,10 +419,19 @@ mod tests {
         };
         inbox.post(&(0..80).map(cookie).collect::<Vec<_>>())?;
         inbox.post(&[cookie(80)])?;
+        let (_sender, reply) = async_channel::bounded(1);
+        let stalled = futures_lite::future::block_on(deliver(
+            inbox.collect()?,
+            Duration::from_millis(10),
+            |_, _| Ok(reply.clone()),
+        ));
+        assert!(stalled.unwrap_err().to_string().contains("did not confirm"));
+        assert_eq!(inbox.collect()?.len(), 2);
         let attempt = |allow_flush| {
             let mut names = Vec::new();
             let result = futures_lite::future::block_on(deliver(
                 inbox.collect().unwrap(),
+                Duration::from_secs(30),
                 |chunk, flush| {
                     names.extend(chunk.iter().map(|cookie| cookie.name.clone()));
                     let (tx, rx) = async_channel::bounded(1);
