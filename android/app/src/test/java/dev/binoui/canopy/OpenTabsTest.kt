@@ -4,7 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import uniffi.canopy_android.AddressScope
+import uniffi.canopy_android.NamedSession
 import uniffi.canopy_android.PageBadge
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.TabGroup
 import uniffi.canopy_android.TabRow
@@ -15,13 +17,41 @@ class OpenTabsTest {
     private fun group(name: String, vararg ids: String) = TabGroup(
         TreeBadge(TreeId(name), name, "example.org"),
         ids.map { id ->
-            TabRow(PageBadge(PageId(id), id, "https://example.org/$id", "example.org"), pinned = false, waiting = false)
+            TabRow(PageBadge(TabKind.WEB, PageId(id), id, "https://example.org/$id", "example.org"), pinned = false, waiting = false)
         },
     )
 
     private val valley = group("Kiso Valley", "guide", "bus", "inn")
     private val studio = group("Studio", "lamp", "desk")
     private val all = listOf(valley, studio)
+
+    @Test
+    fun namedSessionsKeepTreeFoldsAndRemoteOnlyMembersSeparate() {
+        val away = TreeId("elsewhere")
+        val other = group("Other", "separate")
+        val trip = NamedSession("1", "Trip", listOf(studio.tree.id, away, valley.tree.id), false)
+        val sections = tabSections(
+            listOf(valley, other, studio), setOf(valley.tree.id), searching = false, sessions = listOf(trip),
+        )
+        assertEquals(listOf(valley, studio, other), sections.map { it.group })
+        assertEquals(listOf("Trip", null, "Other trees"), sections.map { it.heading })
+        assertEquals(3, sections.activeTabIndex(PageId("desk")))
+        assertNull(sections.activeTabIndex(PageId("bus")))
+        val remote = sessionSections(listOf(away), listOf(trip)) { it }.single()
+        assertEquals(trip, remote.session)
+        assertEquals(listOf(away), remote.trees)
+    }
+
+    @Test
+    fun distinctSessionsWithTheSameTitleNeverCombineTheirTrees() {
+        val groups = listOf(
+            NamedSession("1", "Work", listOf(valley.tree.id), false),
+            NamedSession("2", "Work", listOf(studio.tree.id), false),
+        )
+        val sections = sessionSections(all, groups) { it.tree.id }
+        assertEquals(listOf("1", "2"), sections.map { it.session?.id })
+        assertEquals(listOf(listOf(valley), listOf(studio)), sections.map { it.trees })
+    }
 
     @Test
     fun firstOpenShowsEverySessionAndLocatesActiveTabBelowEarlierHeaders() {

@@ -80,6 +80,13 @@ pub(super) struct Classic {
 }
 
 impl View {
+    pub fn is_native(&self) -> bool {
+        self.navigation
+            .current
+            .as_ref()
+            .is_some_and(|doc| super::tab_kind(&doc.stored_url) != super::TabKind::Web)
+    }
+
     pub fn holds_a_page(&self) -> bool {
         self.navigation.current.is_some()
             || matches!(self.screen, Screen::Committing(_))
@@ -105,7 +112,7 @@ impl View {
 
     pub fn document(&self, key: ViewKey) -> Option<DocumentKey> {
         match self.screen {
-            Screen::Page => Some(DocumentKey {
+            Screen::Page if !self.is_native() => Some(DocumentKey {
                 view: key,
                 page: self.page()?,
                 generation: self.generation,

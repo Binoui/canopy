@@ -5,12 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.canopy_android.OutlinePage
 import uniffi.canopy_android.PageBadge
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.TreeId
 
 class TreeNavigatorTest {
     private fun page(id: String, parent: String?, trail: Boolean = false) = OutlinePage(
-        TreeId("a"), PageBadge(PageId(id), id, "https://example.org/$id", "example.org"),
+        TreeId("a"), PageBadge(TabKind.WEB, PageId(id), id, "https://example.org/$id", "example.org"),
         parent?.let(::PageId), pinned = false, waiting = false, trail = trail,
     )
 

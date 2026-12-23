@@ -17,6 +17,17 @@ class WebViewSlotTest {
     private val child = "https://example.org/child"
 
     @Test
+    fun nativeIdentifiersNeverReachTheWebView() {
+        val inputs = mutableListOf<BrowserInput>()
+        val engine = FakeEngine()
+        engine.onLoad = { error("WebView received $it") }
+        val slot = WebViewSlot(key, engine, { inputs.add(it) })
+        slot.issue(1uL, Operation.LoadUrl("canopy:note/abc"))
+        slot.issue(2uL, Operation.LoadUrl("canopy:image/abc"))
+        assertEquals(listOf(BrowserInput.Issued(key, 1uL, false), BrowserInput.Issued(key, 2uL, false)), inputs)
+    }
+
+    @Test
     fun loadUrlRunsBeforeTheAcknowledgementAndTheDriverReceivesItBeforeCallbacks() {
         val events = mutableListOf<Any>()
         val engine = FakeEngine()

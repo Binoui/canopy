@@ -57,8 +57,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.AddressScope
+import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.NamedSession
 import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.OmniboxQuery
 import uniffi.canopy_android.PageId
@@ -68,9 +69,11 @@ import uniffi.canopy_android.StartScreenData
 import uniffi.canopy_android.SuggestionCard
 import uniffi.canopy_android.SuggestionKeep
 import uniffi.canopy_android.SuggestionKey
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.WorkspaceAction
 
 private data class Shortcut(val url: String, val site: String, val title: String)
 
@@ -117,11 +120,13 @@ internal fun StartRequest?.addressScope(newSession: Boolean, from: String?): Add
 @Composable
 internal fun StartScreen(
     data: StartScreenData?,
+    sessions: List<NamedSession>,
     browser: BrowserController,
     request: StartRequest?,
     showing: Showing?,
     revision: ULong,
     onCancel: () -> Unit,
+    onAddImage: (AddressScope) -> Unit,
     onSettings: () -> Unit,
     onSubmit: (OmniboxQuery) -> Unit,
     onPick: (OmniboxPick) -> Unit,
@@ -197,7 +202,7 @@ internal fun StartScreen(
                         val title = when (mode) {
                             StartMode.Edit -> "Edit address"
                             StartMode.Branch -> "New branch"
-                            else -> if (newTree) "New session" else "New tab"
+                            else -> if (newTree) "New tree" else "New tab"
                         }
                         Text(title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -215,7 +220,7 @@ internal fun StartScreen(
                             focus.requestFocus()
                             keyboard?.show()
                         }
-                        ScopeButton("New session", Glyph.Session, newTree, Modifier.weight(1f)) {
+                        ScopeButton("New tree", Glyph.Session, newTree, Modifier.weight(1f)) {
                             newTree = true
                             focus.requestFocus()
                             keyboard?.show()
@@ -273,7 +278,7 @@ internal fun StartScreen(
                 if (launcher || mode == StartMode.Edit) LaunchedEffect(Unit) { focus.requestFocus() }
                 if (launcher) {
                     Text(
-                        if (tree == null || newTree) "Start a separate session" else "In ${tree.name}",
+                        if (tree == null || newTree) "Start a separate tree" else "In ${tree.name}",
                         Modifier.padding(start = 5.dp, top = 10.dp), style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -288,7 +293,7 @@ internal fun StartScreen(
                             newTree = false
                             if (choosing) keyboard?.hide()
                         }
-                        ScopeButton("New session", Glyph.Session, newTree, Modifier.weight(1f)) {
+                        ScopeButton("New tree", Glyph.Session, newTree, Modifier.weight(1f)) {
                             newTree = true
                             choosing = false
                         }
@@ -302,12 +307,12 @@ internal fun StartScreen(
                 StartLink("New branch", "At the top of this tree", selected = from == null,
                     leading = { Mark(Glyph.Branch) }) { from = null; choosing = false }
                 StartLink(page.displayName, "From this page", selected = from == page.id.ulid,
-                    leading = { SiteIcon(pictures, page.site, 23.dp) }) { from = page.id.ulid; choosing = false }
+                    leading = { PageIcon(pictures, page, 23.dp) }) { from = page.id.ulid; choosing = false }
                 if (pins.isNotEmpty()) StartSectionHeading("From a pin")
             }
             items(pins, key = { "pin:${it.id.ulid}" }) { pin ->
                 StartLink(pin.displayName, null, selected = from == pin.id.ulid,
-                    leading = { SiteIcon(pictures, pin.site, 23.dp) }) { from = pin.id.ulid; choosing = false }
+                    leading = { PageIcon(pictures, pin, 23.dp) }) { from = pin.id.ulid; choosing = false }
             }
             return@LazyColumn
         }
@@ -321,10 +326,27 @@ internal fun StartScreen(
             }
             return@LazyColumn
         }
+        if (mode != StartMode.Edit) {
+            item(key = "native-tabs") {
+                Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TextButton(onClick = {
+                        keyboard?.hide()
+                        browser.workspace(WorkspaceAction.CreateNote(scope))
+                    }) {
+                        Mark(Glyph.Note, 18.dp, colors.primary)
+                        Text("New note", Modifier.padding(start = 6.dp))
+                    }
+                    TextButton(onClick = { keyboard?.hide(); onAddImage(scope) }) {
+                        Mark(Glyph.Image, 18.dp, colors.primary)
+                        Text("Add image", Modifier.padding(start = 6.dp))
+                    }
+                }
+            }
+        }
         val bookmarks = start?.bookmarks.orEmpty()
         val recent = start?.recent.orEmpty()
         if (launcher) {
-            val shortcuts = (recent.map { Shortcut(it.url, it.site, it.displayName) } +
+            val shortcuts = (recent.filter { it.kind == TabKind.WEB }.map { Shortcut(it.url, it.site, it.displayName) } +
                 bookmarks.map { Shortcut(it.url, it.site, it.label) }).distinctBy { it.url }.take(6)
             if (shortcuts.isNotEmpty()) {
                 item { StartSectionHeading("Shortcuts") }
@@ -407,7 +429,9 @@ internal fun StartScreen(
         if (recent.isNotEmpty()) {
             item { StartSectionHeading("Recently visited") }
             items(recent, key = { "recent:${it.id.ulid}" }) { row ->
-                StartLink(row.displayName, row.site, leading = { SiteIcon(pictures, row.site, 23.dp) }) { navigate(row.url) }
+                StartLink(row.displayName, row.site, leading = { PageIcon(pictures, row, 23.dp) }) {
+                    if (row.kind == TabKind.WEB) navigate(row.url) else onPick(OmniboxPick.Visit(row.id))
+                }
             }
         }
         item {
@@ -422,6 +446,7 @@ internal fun StartScreen(
         if (elsewhere.isNotEmpty()) {
             elsewhereGroupItems(
                 groups = elsewhere,
+                sessions = sessions,
                 pictures = pictures,
                 onContinue = onContinueElsewhere,
                 onOpenPage = onOpenElsewherePage,

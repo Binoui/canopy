@@ -51,16 +51,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.first
+import uniffi.canopy_android.NamedSession
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.TabGroup
 import uniffi.canopy_android.TabRow
 import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.WorkspaceAction
 
-internal data class TabSection(val group: TabGroup, val expanded: Boolean)
+internal data class TabSection(val group: TabGroup, val expanded: Boolean, val heading: String?)
 
-internal fun tabSections(groups: List<TabGroup>, folded: Set<TreeId>, searching: Boolean) =
-    groups.map { TabSection(it, searching || it.tree.id !in folded) }
+internal fun tabSections(
+    groups: List<TabGroup>,
+    folded: Set<TreeId>,
+    searching: Boolean,
+    sessions: List<NamedSession> = emptyList(),
+) = sessionSections(groups, sessions) { it.tree.id }.flatMap { section ->
+    section.trees.mapIndexed { index, group ->
+        TabSection(group, searching || group.tree.id !in folded, section.heading?.takeIf { index == 0 })
+    }
+}
 
 internal fun List<TabSection>.activeTabIndex(page: PageId?): Int? {
     if (page == null) return null
@@ -78,6 +88,9 @@ internal fun List<TabSection>.activeTabIndex(page: PageId?): Int? {
 @Composable
 internal fun OpenTabs(
     groups: List<TabGroup>?,
+    sessions: List<NamedSession>,
+    treeActions: (TreeId) -> Unit,
+    updateSession: (WorkspaceAction) -> Unit,
     search: String?,
     active: PageId?,
     pictures: MapPictures,
@@ -86,7 +99,7 @@ internal fun OpenTabs(
     open: (PageId) -> Unit,
     close: (PageId) -> Unit,
     newTab: (TreeBadge) -> Unit,
-    newSession: () -> Unit,
+    newTree: () -> Unit,
     history: () -> Unit,
     elsewhere: () -> Unit,
     islands: () -> Unit,
@@ -94,8 +107,15 @@ internal fun OpenTabs(
 ) {
     val colors = MaterialTheme.colorScheme
     val searching = search != null
+    var editing by remember { mutableStateOf<TreeBadge?>(null) }
+    editing?.let { tree ->
+        SessionEditor(tree, sessions, dismiss = { editing = null }) { action ->
+            editing = null
+            updateSession(action)
+        }
+    }
     var folded by remember { mutableStateOf(emptySet<TreeId>()) }
-    val sections = remember(groups, folded, searching) { tabSections(groups.orEmpty(), folded, searching) }
+    val sections = remember(groups, folded, searching, sessions) { tabSections(groups.orEmpty(), folded, searching, sessions) }
     var revealed by remember { mutableStateOf(false) }
     val tabs = rememberLazyListState()
     val results = rememberLazyListState()
@@ -125,7 +145,7 @@ internal fun OpenTabs(
                                 tabs.requestScrollToItem(0)
                             })
                         }
-                        DropdownMenuItem(text = { Text("New session") }, onClick = newSession)
+                        DropdownMenuItem(text = { Text("New tree") }, onClick = newTree)
                         DropdownMenuItem(text = { Text("Elsewhere") }, onClick = elsewhere)
                         DropdownMenuItem(text = { Text("History") }, onClick = history)
                         DropdownMenuItem(text = { Text("Islands") }, onClick = islands)
@@ -145,12 +165,12 @@ internal fun OpenTabs(
             ) {
                 Text(if (searching) "No matching tabs" else "No open tabs", color = colors.onSurfaceVariant)
                 if (!searching) {
-                    TextButton(onClick = newSession) { Text("New session") }
+                    TextButton(onClick = newTree) { Text("New tree") }
                     TextButton(onClick = history) { Text("History") }
                 }
             }
             else -> {
-                LaunchedEffect(searching, active) {
+                LaunchedEffect(searching, active, sessions) {
                     if (searching || revealed) return@LaunchedEffect
                     val index = sections.activeTabIndex(active) ?: return@LaunchedEffect
                     revealed = true
@@ -165,14 +185,19 @@ internal fun OpenTabs(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
                     contentPadding = PaddingValues(bottom = 12.dp),
                 ) {
-                    sections.forEach { (group, expanded) ->
+                    sections.forEach { (group, expanded, heading) ->
                         val tree = group.tree
                         stickyHeader(key = "session:${tree.id.rootUlid}") {
-                            SessionHeader(
-                                group, expanded, searching, group.rows.any { it.page.id == active },
-                                toggle = { folded = if (expanded) folded + tree.id else folded - tree.id },
-                                add = { newTab(tree) },
-                            )
+                            Column(Modifier.background(colors.surfaceContainerLow)) {
+                                heading?.let { SessionTitle(it) }
+                                TreeHeader(
+                                    group, expanded, searching, group.rows.any { it.page.id == active },
+                                    toggle = { folded = if (expanded) folded + tree.id else folded - tree.id },
+                                    add = { newTab(tree) },
+                                    session = { editing = tree },
+                                    actions = { treeActions(tree.id) },
+                                )
+                            }
                         }
                         if (expanded) {
                             items(group.rows, key = { "tab:${it.page.id.ulid}" }) { tab ->
@@ -218,13 +243,15 @@ private fun TabSearch(query: String, onChange: (String) -> Unit, modifier: Modif
 }
 
 @Composable
-private fun SessionHeader(
+private fun TreeHeader(
     group: TabGroup,
     expanded: Boolean,
     searching: Boolean,
     current: Boolean,
     toggle: () -> Unit,
     add: () -> Unit,
+    session: () -> Unit,
+    actions: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val tree = group.tree
@@ -255,6 +282,14 @@ private fun SessionHeader(
                 Text(group.rows.size.toString(), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
             MarkButton(Glyph.Plus, "New tab in ${tree.name}", add)
+            Box {
+                var menu by remember { mutableStateOf(false) }
+                MarkButton(Glyph.More, "Tree and session actions for ${tree.name}", { menu = true })
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Manage session") }, onClick = { menu = false; session() })
+                    DropdownMenuItem(text = { Text("Tree actions") }, onClick = { menu = false; actions() })
+                }
+            }
         }
     }
 }
@@ -275,7 +310,7 @@ private fun OpenTabRow(tab: TabRow, current: Boolean, pictures: MapPictures, ope
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SiteIcon(pictures, page.site, 21.dp)
+            PageIcon(pictures, page, 21.dp)
             if (tab.waiting) {
                 Box(Modifier.size(6.dp).background(waitingColor(), CircleShape).semantics { contentDescription = "Waiting" })
             }

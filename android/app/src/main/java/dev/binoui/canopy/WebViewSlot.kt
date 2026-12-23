@@ -37,8 +37,9 @@ internal class WebViewSlot(
         val accepted = try {
             when (operation) {
                 is Operation.LoadUrl -> {
-                    engine.loadUrl(operation.url)
-                    true
+                    val allowed = operation.url.startsWith("https://") || operation.url.startsWith("http://")
+                    if (allowed) engine.loadUrl(operation.url)
+                    allowed
                 }
                 is Operation.Traverse -> {
                     val current = engine.history()

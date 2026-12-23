@@ -133,6 +133,7 @@ pub struct FlowCard {
     pub parent: Option<PageId>,
     pub rect: MapRect,
     pub label: String,
+    pub kind: super::TabKind,
     pub icon_site: String,
     pub dot: Option<MapDot>,
     pub here: bool,
@@ -146,6 +147,7 @@ impl From<map::FlowCard> for FlowCard {
             parent,
             rect,
             label,
+            kind,
             icon_site,
             dot,
             here,
@@ -157,6 +159,7 @@ impl From<map::FlowCard> for FlowCard {
             parent: parent.map(Into::into),
             rect: rect.into(),
             label,
+            kind: kind.into(),
             icon_site,
             dot: dot.map(Into::into),
             here,
@@ -220,6 +223,7 @@ pub struct Island {
     pub tree: TreeId,
     pub resting_page: PageId,
     pub title: String,
+    pub kind: super::TabKind,
     pub icon_site: String,
     pub center: MapPoint,
     pub page_count: u32,
@@ -234,6 +238,7 @@ impl From<map::Island> for Island {
             tree,
             resting_page,
             title,
+            kind,
             icon_site,
             center,
             page_count,
@@ -246,6 +251,7 @@ impl From<map::Island> for Island {
             tree: tree.into(),
             resting_page: resting_page.into(),
             title,
+            kind: kind.into(),
             icon_site,
             center: center.into(),
             page_count: u32::try_from(page_count).unwrap_or(u32::MAX),
@@ -258,6 +264,7 @@ impl From<map::Island> for Island {
 
 #[derive(uniffi::Record)]
 pub struct IslandPage {
+    pub kind: super::TabKind,
     pub icon_site: String,
     pub offset: MapPoint,
     pub dot: Option<MapDot>,
@@ -266,12 +273,14 @@ pub struct IslandPage {
 impl From<map::IslandPage> for IslandPage {
     fn from(
         map::IslandPage {
+            kind,
             icon_site,
             offset,
             dot,
         }: map::IslandPage,
     ) -> Self {
         Self {
+            kind: kind.into(),
             icon_site,
             offset: offset.into(),
             dot: dot.map(Into::into),

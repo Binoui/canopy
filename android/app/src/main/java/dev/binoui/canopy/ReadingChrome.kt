@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,11 +62,13 @@ import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.LinkChoice
 import uniffi.canopy_android.LinkOffer
+import uniffi.canopy_android.NamedSession
 import uniffi.canopy_android.PageAct
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Queue
 import uniffi.canopy_android.QueueRow
 import uniffi.canopy_android.TreeAct
+import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.siteInitial
@@ -139,6 +143,7 @@ internal fun LinkSheet(offer: LinkOffer, pictures: MapPictures, dismiss: () -> U
 @Composable
 internal fun ActionSheetView(
     sheet: ActionSheet,
+    onSession: (TreeBadge) -> Unit,
     pictures: MapPictures,
     dismiss: () -> Unit,
     onPageAct: (PageId, PageAct) -> Unit,
@@ -147,7 +152,7 @@ internal fun ActionSheetView(
     val colors = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = dismiss) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             when (sheet) {
@@ -161,7 +166,7 @@ internal fun ActionSheetView(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SiteIcon(pictures, sheet.page.site, 36.dp)
+                        PageIcon(pictures, sheet.page, 36.dp)
                         Column {
                             Text(
                                 sheet.page.name.ifBlank { sheet.page.site },
@@ -213,6 +218,7 @@ internal fun ActionSheetView(
                             }
                         }
                     }
+                    SheetAction("Manage session") { onSession(sheet.tree) }
                     sheet.choices.forEach { choice ->
                         SheetAction(
                             title = choice.label,
@@ -379,7 +385,7 @@ private fun QueueRowItem(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SiteIcon(pictures, row.page.site, 32.dp)
+            PageIcon(pictures, row.page, 32.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -471,6 +477,7 @@ private fun SheetAction(
 internal fun TreesScreen(
     trees: List<TreeCard>?,
     elsewhere: List<ElsewhereGroup>,
+    sessions: List<NamedSession>,
     pictures: MapPictures,
     open: (TreeId) -> Unit,
     onContinueElsewhere: (TreeId) -> Unit,
@@ -500,6 +507,7 @@ internal fun TreesScreen(
             if (elsewhere.isNotEmpty()) {
                 elsewhereGroupItems(
                     groups = elsewhere,
+                    sessions = sessions,
                     pictures = pictures,
                     onContinue = onContinueElsewhere,
                     onOpenPage = onOpenElsewherePage,

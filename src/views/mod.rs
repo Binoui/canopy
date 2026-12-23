@@ -38,6 +38,7 @@ mod outline;
 mod sync;
 mod tabs;
 mod view;
+mod workspace;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -54,8 +55,8 @@ use crate::{
     address::{self, web_url, Destination, SearchEngine, SearchEngineStore},
     browser::{
         policy::{self, BackFrom, BackTarget, StartupPage},
-        Browser, ForestScope, LinkPlan, LoadTicket, Navigation, NavigationTarget, Sound,
-        SourceContext, Step as BrowserStep, TreeId, Visibility, Visit, VisitId,
+        tab_kind, Browser, ForestScope, LinkPlan, LoadTicket, Navigation, NavigationTarget, Sound,
+        SourceContext, Step as BrowserStep, TabKind, TreeId, Visibility, Visit, VisitId,
     },
     forest::{self, waiting::Waiting, ForestProjection, TreeSummary},
     naming,
@@ -88,6 +89,7 @@ pub use outline::OutlinePage;
 pub use sync::SyncPump;
 pub use sync::{DeviceId, DeviceKind, ElsewhereGroup, ElsewhereTree};
 pub use tabs::{TabGroup, TabRow};
+pub use workspace::WorkspaceAction;
 
 const LIVE_LIMIT: usize = 2;
 
@@ -201,6 +203,7 @@ pub struct Failure {
 /// One thing that happened: an action of the person, or a callback of one web view.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Input {
+    Workspace(WorkspaceAction),
     /// The host is ready to show pages: at launch, and after it attached again.
     Resume,
     /// The host destroyed every web view. Nothing is shown until [`Input::Resume`].
@@ -647,6 +650,13 @@ pub enum Decision {
 /// Subframes and web addresses go ahead; `mailto:`, `tel:`, `intent:` and other app
 /// schemes go to other apps; the engine's own and local schemes are refused.
 pub fn decide(url: &str, main_frame: bool) -> Decision {
+    if url
+        .trim_start()
+        .split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("canopy"))
+    {
+        return Decision::Refuse;
+    }
     if !main_frame || web_url(url).is_ok() {
         return Decision::Proceed;
     }
@@ -889,6 +899,7 @@ impl Views {
                 | Input::RemoveDownload(_)
         );
         match input {
+            Input::Workspace(action) => self.workspace(action, &mut update)?,
             Input::Resume => self.resume(&mut update)?,
             Input::DetachHost => {
                 self.views.clear();
@@ -1038,12 +1049,7 @@ impl Views {
         self.navigate_address(url, scope, update)
     }
 
-    fn navigate_address(
-        &mut self,
-        url: Url,
-        scope: AddressScope,
-        update: &mut Update,
-    ) -> Result<(), Error> {
+    fn navigation_target(&mut self, scope: AddressScope) -> Result<NavigationTarget, Error> {
         match (scope, self.shown_page()) {
             (AddressScope::Branch { tree, parent }, shown) => {
                 let forest = self.forest()?;
@@ -1061,25 +1067,30 @@ impl Views {
                         "This starting page is no longer available.".into(),
                     ));
                 }
-                let target =
-                    parent.map_or(NavigationTarget::Branch(tree), NavigationTarget::ChildOf);
-                let key = self.load(None, Arrival::Add, update, |browser, navigation| {
-                    browser.navigate(navigation, url, target)
-                })?;
-                self.show(key, update);
+                Ok(parent.map_or(NavigationTarget::Branch(tree), NavigationTarget::ChildOf))
             }
-            (AddressScope::ThisTree, Some((view, page))) => {
-                self.load(
-                    Some(view),
-                    Arrival::Replace(page),
-                    update,
-                    |browser, navigation| {
-                        browser.navigate(navigation, url, NavigationTarget::ChildOf(page))
-                    },
-                )?;
-            }
-            _ => self.new_tree(url, update)?,
+            (AddressScope::ThisTree, Some((_, page))) => Ok(NavigationTarget::ChildOf(page)),
+            _ => Ok(NavigationTarget::Root),
         }
+    }
+
+    fn navigate_address(
+        &mut self,
+        url: Url,
+        scope: AddressScope,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let target = self.navigation_target(scope)?;
+        let (reuse, arrival) = match (scope, self.shown_page()) {
+            (AddressScope::ThisTree, Some((view, page))) if !self.views[&view].is_native() => {
+                (Some(view), Arrival::Replace(page))
+            }
+            _ => (None, Arrival::Add),
+        };
+        let key = self.load(reuse, arrival, update, |browser, navigation| {
+            browser.navigate(navigation, url, target)
+        })?;
+        self.show(key, update);
         update.chrome.push(ChromeEffect::EnterPage);
         Ok(())
     }
@@ -1185,6 +1196,9 @@ impl Views {
                 "This page is not in an open tree any more.".into(),
             ));
         }
+        if is_native_page(&forest, page) {
+            return self.open_native(page, step, arrival, update);
+        }
         let warm = self.views.iter().find(|(_, view)| {
             view.page() == Some(page)
                 && !view.issued_pending()
@@ -1226,6 +1240,9 @@ impl Views {
         update: &mut Update,
     ) -> Result<(), Error> {
         let forest = self.forest()?;
+        if is_native_page(&forest, page) {
+            return self.open_native(page, BrowserStep::Switch, Arrival::Add, update);
+        }
         let target = self
             .views
             .iter()
@@ -1319,6 +1336,16 @@ impl Views {
                 );
             }
             BackTarget::Parent(parent) => {
+                if view.is_native() || is_native_page(&forest, parent) {
+                    return self.open_with_step(
+                        parent,
+                        BrowserStep::Back {
+                            left: Sound::Silent,
+                        },
+                        Arrival::Add,
+                        update,
+                    );
+                }
                 self.load(
                     Some(key),
                     Arrival::Replace(page),
@@ -1529,6 +1556,9 @@ impl Views {
 
     fn view_act(&mut self, key: ViewKey, act: ViewAct, update: &mut Update) -> Result<(), Error> {
         if self.shown != Some(key) {
+            return Ok(());
+        }
+        if self.views[&key].is_native() && !matches!(act, ViewAct::Forward { .. }) {
             return Ok(());
         }
         match act {
@@ -1769,6 +1799,9 @@ impl Views {
         let Some(view) = self.views.get_mut(&key) else {
             return Ok(());
         };
+        if view.is_native() {
+            return Ok(());
+        }
         match observation {
             Observation::Press => view.press_at_ms = Some(at_ms),
             Observation::Requested { url, redirect } => {
@@ -2172,7 +2205,7 @@ impl Views {
         update: &mut Update,
         request: impl FnOnce(&mut Browser, &mut Navigation) -> anyhow::Result<Url>,
     ) -> Result<ViewKey, Error> {
-        let (key, url) = match target {
+        let (key, url) = match target.filter(|key| !self.views[key].is_native()) {
             Some(key) => {
                 let view = self.views.get_mut(&key).expect("a live view");
                 (key, request(&mut self.browser, &mut view.navigation)?)
@@ -2370,7 +2403,7 @@ impl Views {
         };
         let document = view.document(key);
         let address = match view.screen {
-            Screen::Page => view
+            Screen::Page if !view.is_native() => view
                 .navigation
                 .current
                 .as_ref()
@@ -2449,6 +2482,12 @@ impl Views {
     }
 }
 
+fn is_native_page(forest: &ForestProjection, page: VisitId) -> bool {
+    forest
+        .visit(page)
+        .is_some_and(|p| tab_kind(&p.url) != TabKind::Web)
+}
+
 fn view_tree(view: &View, forest: &ForestProjection) -> Option<TreeId> {
     let anchor = view.page().or_else(|| view.navigation.pending_anchor())?;
     forest.tree_of(anchor)
@@ -2471,7 +2510,10 @@ fn tree_badge(
 fn badge(page: &Visit) -> PageBadge {
     PageBadge {
         id: page.id,
-        name: naming::page_name(&page.title, &page.url),
+        name: match tab_kind(&page.url) {
+            TabKind::Web => naming::page_name(&page.title, &page.url),
+            TabKind::Note | TabKind::Image => page.title.clone(),
+        },
         url: page.url.clone(),
         site: naming::site_key(&page.url).to_owned(),
     }
@@ -2499,6 +2541,8 @@ mod tests {
             ("market://details?id=org.example", true, Decision::Outside),
             ("about:blank", true, Decision::Refuse),
             ("file:///sdcard/secret", true, Decision::Refuse),
+            ("canopy:note/hello", true, Decision::Refuse),
+            ("CANOPY:image/hello", false, Decision::Refuse),
             ("javascript:alert(1)", true, Decision::Refuse),
             ("chrome-error://chromewebdata/", true, Decision::Refuse),
             ("content://contacts/people", true, Decision::Refuse),

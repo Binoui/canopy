@@ -92,12 +92,14 @@ import uniffi.canopy_android.SearchPreset
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.Subject
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.ThemeMode
 import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Undo
 import uniffi.canopy_android.ViewAct
+import uniffi.canopy_android.WorkspaceAction
 import uniffi.canopy_android.syncServerPreset
 
 private const val LIBRARY_PAGE_SIZE = 50
@@ -141,6 +143,7 @@ private sealed interface ChromeSheet {
     data class Link(val offer: LinkOffer) : ChromeSheet
     data class Image(val offer: ImageOffer) : ChromeSheet
     data class Actions(val sheet: ActionSheet) : ChromeSheet
+    data class Session(val tree: TreeBadge) : ChromeSheet
     data class Note(val tree: TreeId, val text: String) : ChromeSheet
     data class Rename(val tree: TreeId, val initialName: String) : ChromeSheet
     data object Queue : ChromeSheet
@@ -221,6 +224,7 @@ internal fun CanopyScreen(
     val handedOffSave by browser.passwords.handedOffSave.collectAsState()
     val passwordsState by browser.passwords.state.collectAsState()
     val showing = frame?.showing
+    val native = showing?.page?.takeIf { it.isNative }
     val maps by browser.maps.collectAsState()
     var level by rememberSaveable { mutableStateOf(ZoomLevel.Page) }
     var forestTab by rememberSaveable { mutableStateOf(ForestTab.Open) }
@@ -264,6 +268,9 @@ internal fun CanopyScreen(
         if (pendingUndo != null) {
             showUndoSnackbar(pendingUndo)
         }
+    }
+    val pickImage = rememberImagePicker(browser) { message ->
+        scope.launch { snackbar.showSnackbar(message) }
     }
     val motion = remember(scope) { ZoomMotion(scope) }
     val scene = motion.scene
@@ -414,6 +421,7 @@ internal fun CanopyScreen(
                 LaunchedEffect(room, frame?.revision, showing?.tree?.id, selectedTree) {
                     if (room.height > 0) browser.readMaps(room, selectedTree)
                 }
+                val sessions = maps?.sessions.orEmpty()
                 val currentMaps = maps?.takeIf { it.room == room }
                 val flow = currentMaps?.flow?.takeIf { it.tree == (selectedTree ?: showing?.tree?.id) }
                 val placement = remember(flow, room) { flow?.let { FlowPlacement(it, room) } }
@@ -454,6 +462,7 @@ internal fun CanopyScreen(
                 }
 
                 val pinchDisabled = sheet != null || startVisible ||
+                    (native != null && level == ZoomLevel.Page) ||
                     engine.popup != null ||
                     engine.prompt != null ||
                     engine.dialog != null ||
@@ -697,7 +706,7 @@ internal fun CanopyScreen(
                     level == ZoomLevel.Page &&
                         !moving &&
                         !startVisible && openingPage == null &&
-                        showing != null &&
+                        showing != null && native == null &&
                         sheet == null &&
                         engine.popup == null &&
                         engine.prompt == null &&
@@ -737,10 +746,22 @@ internal fun CanopyScreen(
                             factory = { pages },
                             modifier = Modifier.fillMaxSize().padding(top = if (reading) PageToolbarHeight else 0.dp),
                             update = {
-                                val showPage = reading && !fullScreen && !startVisible && openingPage == null
+                                val showPage = reading && native == null && !fullScreen && !startVisible && openingPage == null
                                 it.visibility = if (showPage) View.VISIBLE else View.INVISIBLE
                             },
                         )
+                        if (native != null && reading && !fullScreen && !startVisible && openingPage == null) {
+                            key(native.id) {
+                                Box(Modifier.fillMaxSize().padding(top = PageToolbarHeight)) {
+                                    val revision = frame?.revision ?: 0uL
+                                    when (native.kind) {
+                                        TabKind.NOTE -> showing.tree?.let { NoteTab(browser, native.id, it.id, revision) }
+                                        TabKind.IMAGE -> ImageViewer(browser, native, revision)
+                                        TabKind.WEB -> Unit
+                                    }
+                                }
+                            }
+                        }
                         if (pullProgress > 0.02f && level == ZoomLevel.Page && !moving) {
                             Surface(
                                 modifier = Modifier
@@ -791,6 +812,7 @@ internal fun CanopyScreen(
                                     val treesPanel = panel as? PanelData.Trees
                                     TreesScreen(
                                         trees = treesPanel?.trees,
+                                        sessions = sessions,
                                         elsewhere = treesPanel?.elsewhere.orEmpty(),
                                         pictures = browser.pictures,
                                         open = openTree,
@@ -809,6 +831,7 @@ internal fun CanopyScreen(
                                         ) {
                                             elsewhereGroupItems(
                                                 groups = mapElsewhere,
+                                                sessions = sessions,
                                                 pictures = browser.pictures,
                                                 onContinue = continueElsewhere,
                                                 onOpenPage = openElsewherePage,
@@ -837,6 +860,7 @@ internal fun CanopyScreen(
                                                 ) {
                                                     elsewhereGroupItems(
                                                         groups = mapElsewhere,
+                                                        sessions = sessions,
                                                         pictures = browser.pictures,
                                                         onContinue = continueElsewhere,
                                                         onOpenPage = openElsewherePage,
@@ -945,11 +969,13 @@ internal fun CanopyScreen(
                                 else -> key(start) {
                                     StartScreen(
                                         data = (panel as? PanelData.Start)?.data,
+                                        sessions = sessions,
                                         browser = browser,
                                         request = start,
                                         showing = showing,
                                         revision = frame?.revision ?: 0uL,
                                         onCancel = ::cancelStart,
+                                        onAddImage = pickImage,
                                         onSettings = { sheet = ChromeSheet.Settings },
                                         onSubmit = submitOmnibox,
                                         onPick = pickOmnibox,
@@ -983,6 +1009,9 @@ internal fun CanopyScreen(
                             OpenTabs(
                                 groups = (panel as? PanelData.OpenTabs)?.takeIf { it.query == tabs.search.orEmpty() }?.groups,
                                 search = tabs.search,
+                                sessions = sessions,
+                                treeActions = showTreeActions,
+                                updateSession = browser::workspace,
                                 active = showing?.page?.id,
                                 pictures = browser.pictures,
                                 back = ::backFromPanel,
@@ -993,7 +1022,7 @@ internal fun CanopyScreen(
                                 },
                                 close = { browser.send(BrowserInput.CloseTab(it)) },
                                 newTab = { beginStart(StartMode.NewTab, it) },
-                                newSession = { beginStart(StartMode.NewTree) },
+                                newTree = { beginStart(StartMode.NewTree) },
                                 history = { openLibrary(LibraryDestination.History) },
                                 elsewhere = { openLibrary(LibraryDestination.Elsewhere) },
                                 islands = { dismiss(); showIslands.value() },
@@ -1012,13 +1041,13 @@ internal fun CanopyScreen(
                                         val groups = maps?.elsewhere
                                         when {
                                             groups == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
-                                            groups.isEmpty() -> Text("No sessions on other devices", Modifier.padding(16.dp))
+                                            groups.isEmpty() -> Text("No trees on other devices", Modifier.padding(16.dp))
                                             else -> LazyColumn(
                                                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 elsewhereGroupItems(
-                                                    groups, browser.pictures, continueElsewhere, openElsewherePage, showTreeActions,
+                                                    groups, sessions, browser.pictures, continueElsewhere, openElsewherePage, showTreeActions,
                                                 )
                                             }
                                         }
@@ -1231,6 +1260,7 @@ internal fun CanopyScreen(
                     )
                     is ChromeSheet.Actions -> ActionSheetView(
                         sheet = openSheet.sheet,
+                        onSession = { sheet = ChromeSheet.Session(it) },
                         pictures = browser.pictures,
                         dismiss = dismiss,
                         onPageAct = { page, act ->
@@ -1248,6 +1278,10 @@ internal fun CanopyScreen(
                             }
                         },
                     )
+                    is ChromeSheet.Session -> SessionEditor(openSheet.tree, sessions, dismiss) {
+                        dismiss()
+                        browser.workspace(it)
+                    }
                     is ChromeSheet.Note -> TreeNoteDialog(
                         initial = openSheet.text,
                         dismiss = dismiss,
@@ -1299,6 +1333,14 @@ internal fun CanopyScreen(
                             onHistory = { openLibrary(LibraryDestination.History) },
                             onElsewhere = { openLibrary(LibraryDestination.Elsewhere) },
                             onNewBranch = { beginStart(StartMode.Branch) },
+                            onAddNote = {
+                                dismiss()
+                                browser.workspace(WorkspaceAction.CreateNote(AddressScope.ThisTree))
+                            },
+                            onAddImage = {
+                                dismiss()
+                                current.tree?.let { tree -> pickImage(AddressScope.Branch(tree.id, current.page?.id)) }
+                            },
                             onCloseBranch = ::closeBranch,
                             onTree = { current.tree?.let { navigator(Panel.Navigator(it.id)) } },
                             onMap = { dismiss(); goTo(ZoomLevel.Flow) },
@@ -1329,6 +1371,8 @@ internal fun CanopyScreen(
                         )
                     }
                     ChromeSheet.Settings -> SettingsSheet(
+                        browser = browser,
+                        revision = frame?.revision ?: 0uL,
                         theme = themeMode,
                         blocking = frame?.blocking ?: BlockingState(on = true, detail = null),
                         captureEnabled = frame?.captureEnabled ?: true,
@@ -1496,10 +1540,10 @@ private fun IslandsBar(
             shape = RoundedCornerShape(18.dp),
         ) {
             Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
-                Text("Search or start a session", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Search or start a tree", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        BarChip("New session", newSession) { Mark(Glyph.Plus, 26.dp, colors.primary) }
+        BarChip("New tree", newSession) { Mark(Glyph.Plus, 26.dp, colors.primary) }
     }
 }
 

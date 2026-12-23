@@ -25,6 +25,7 @@ pub struct Island {
     pub tree: TreeId,
     pub resting_page: VisitId,
     pub title: String,
+    pub kind: crate::browser::TabKind,
     pub icon_site: String,
     pub center: Point,
     pub page_count: usize,
@@ -35,6 +36,7 @@ pub struct Island {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IslandPage {
+    pub kind: crate::browser::TabKind,
     pub icon_site: String,
     /// Position relative to the island center, in dp.
     pub offset: Point,
@@ -67,6 +69,7 @@ pub fn islands(forest: &ForestProjection, here: Option<VisitId>, room: Room) -> 
                 tree: tree.id,
                 resting_page: rest.id,
                 title: tree.title.clone(),
+                kind: crate::browser::tab_kind(&icon.url),
                 icon_site: site_key(&icon.url).to_owned(),
                 center,
                 page_count,
@@ -106,6 +109,7 @@ fn ring(forest: &ForestProjection, root: VisitId) -> (usize, Vec<IslandPage>) {
             let angle = -TAU / 4.0 + i as f64 * TAU / count;
             let (y, x) = angle.sin_cos();
             IslandPage {
+                kind: crate::browser::tab_kind(&forest.visit(id).unwrap().url),
                 icon_site: site_key(&forest.visit(id).unwrap().url).to_owned(),
                 offset: Point {
                     x: RING_RADIUS * x,

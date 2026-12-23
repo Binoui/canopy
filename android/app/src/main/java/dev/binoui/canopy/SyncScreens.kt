@@ -16,10 +16,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -65,6 +65,7 @@ import kotlinx.coroutines.delay
 import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.ElsewhereTree
+import uniffi.canopy_android.NamedSession
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.SyncCodeAction
 import uniffi.canopy_android.SyncCodePreview
@@ -1687,6 +1688,7 @@ private fun SyncDeviceRow(
 
 internal fun LazyListScope.elsewhereGroupItems(
     groups: List<ElsewhereGroup>,
+    sessions: List<NamedSession>,
     pictures: MapPictures,
     onContinue: (TreeId) -> Unit,
     onOpenPage: (TreeId, PageId) -> Unit,
@@ -1697,15 +1699,20 @@ internal fun LazyListScope.elsewhereGroupItems(
         item(key = "elsewhere-head:${group.deviceId}") {
             ElsewhereGroupHeading(group, cardModifier)
         }
-        items(group.trees, key = { "elsewhere:${group.deviceId}:${it.tree.id.rootUlid}" }) { tree ->
-            ElsewhereTreeCard(
-                tree = tree,
-                pictures = pictures,
-                onContinue = { onContinue(tree.tree.id) },
-                onOpenPage = { page -> onOpenPage(tree.tree.id, page) },
-                onActions = { onActions(tree.tree.id) },
-                modifier = cardModifier,
-            )
+        sessionSections(group.trees, sessions) { it.tree.id }.forEach { section ->
+            section.heading?.let { title ->
+                item(key = "elsewhere-session:${group.deviceId}:${section.session?.id}") { SessionTitle(title) }
+            }
+            items(section.trees, key = { "elsewhere:${group.deviceId}:${it.tree.id.rootUlid}" }) { tree ->
+                ElsewhereTreeCard(
+                    tree = tree,
+                    pictures = pictures,
+                    onContinue = { onContinue(tree.tree.id) },
+                    onOpenPage = { page -> onOpenPage(tree.tree.id, page) },
+                    onActions = { onActions(tree.tree.id) },
+                    modifier = cardModifier,
+                )
+            }
         }
     }
 }

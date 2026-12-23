@@ -184,7 +184,7 @@ internal fun FlowBoard(
                                 alignment = Alignment.TopCenter, contentScale = ContentScale.Crop,
                             )
                         } else {
-                            SiteIcon(pictures, card.iconSite, 28.dp)
+                            PageIcon(pictures, card.kind, card.iconSite, 28.dp)
                         }
                         card.dot?.let { WaitingDot(it, Modifier.align(Alignment.TopEnd).padding(6.dp)) }
                     }
@@ -193,7 +193,7 @@ internal fun FlowBoard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        SiteIcon(pictures, card.iconSite, 13.dp)
+                        PageIcon(pictures, card.kind, card.iconSite, 13.dp)
                         Text(card.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -268,20 +268,20 @@ private fun IslandCard(
                 }
                 val picture = pictures.page(island.restingPage)
                 if (picture == null) {
-                    SiteIcon(pictures, island.iconSite, 38.dp)
+                    PageIcon(pictures, island.kind, island.iconSite, 38.dp)
                 } else {
                     Image(
                         picture.asImageBitmap(), null,
                         Modifier.size(width = 48.dp, height = 62.dp).clip(RoundedCornerShape(8.dp)),
                         alignment = Alignment.TopCenter, contentScale = ContentScale.Crop,
                     )
-                    SiteIcon(pictures, island.iconSite, 18.dp, Modifier.offset(19.dp, 25.dp))
+                    PageIcon(pictures, island.kind, island.iconSite, 18.dp, Modifier.offset(19.dp, 25.dp))
                 }
                 for (page in island.pages) {
                     val position = Modifier.offset(page.offset.x.dp, page.offset.y.dp)
                     val dot = page.dot
                     if (dot != null) WaitingDot(dot, position)
-                    else SiteIcon(pictures, page.iconSite, 14.dp, position)
+                    else PageIcon(pictures, page.kind, page.iconSite, 14.dp, position)
                 }
             }
             Text(
