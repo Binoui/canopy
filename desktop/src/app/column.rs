@@ -1,6 +1,6 @@
 use super::{groups::Layout, local};
 use canopy::{
-    browser::{Standing, TreeId, VisitId, VisitState},
+    browser::{Browser, NamedSession, Standing, TreeId, VisitId, VisitState},
     forest::ForestProjection,
 };
 use serde::{Deserialize, Serialize};
@@ -73,12 +73,34 @@ impl Column {
     }
 }
 
-pub(super) struct TabArrival {
-    pub previous: Option<VisitId>,
-    pub id: VisitId,
+pub(super) enum TabUpdate {
+    Refresh,
+    Arrival {
+        previous: Option<VisitId>,
+        id: VisitId,
+    },
+    Sessions(Vec<NamedSession>),
 }
 
 impl Organization {
+    pub fn open(
+        dir: &Path,
+        browser: &mut Browser,
+        forest: &ForestProjection,
+    ) -> anyhow::Result<Self> {
+        let mut sidebar = Self::load(dir);
+        if sidebar.preserve_sessions
+            && let Ok(entries) = local::load(dir, SESSIONS)
+            && let Some(layout) = Layout::legacy(entries, forest)
+        {
+            browser.import_sessions(&layout.sessions())?;
+            sidebar.layout = layout;
+            sidebar.preserve_sessions = false;
+            sidebar.save_layout(dir)?;
+        }
+        Ok(sidebar)
+    }
+
     pub fn load(dir: &Path) -> Self {
         let mut sidebar = local::load(dir, FILE).unwrap_or_else(|_| Self {
             preserve_original: true,
@@ -106,6 +128,10 @@ impl Organization {
             (!empty).then_some(&*self),
         )?;
         self.preserve_original = false;
+        self.save_layout(dir)
+    }
+
+    fn save_layout(&mut self, dir: &Path) -> anyhow::Result<()> {
         local::save(
             dir,
             SESSIONS,

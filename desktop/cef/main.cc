@@ -96,7 +96,8 @@ class Session final : public CefBaseRefCounted {
     int live = 0;
     bool failed = false;
 
-    Page *Focused() const { return (reference_focused_ ? reference : active).get(); }
+    bool native = false;
+    Page *Focused() const { return reference_focused_ ? reference.get() : native ? nullptr : active.get(); }
     void Detach(Page *page);
     void Input(const std::string &line);
     void Close();
@@ -941,7 +942,7 @@ class Page final : public CefClient,
     }
 
     bool Visible() const {
-        return session_.active == this || session_.companion == this || session_.reference == this;
+        return (!session_.native && session_.active == this) || session_.companion == this || session_.reference == this;
     }
 
     void Freeze(bool freeze, int token = 0) {
@@ -1096,9 +1097,9 @@ void Session::Refocus(bool focus_reference) {
     auto next = Focused();
     if (previous == next)
         return;
-    if (previous->browser_ && !previous->closing_)
+    if (previous && previous->browser_ && !previous->closing_)
         previous->Blur();
-    if (next->browser_ && !next->closing_ && !next->popup_)
+    if (next && next->browser_ && !next->closing_ && !next->popup_)
         next->browser_->GetHost()->SetFocus(true);
 }
 
@@ -1133,6 +1134,8 @@ void Session::SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page) {
 }
 
 void Session::Companion(int document) {
+    if (native && document && active->navigation_.document() == document)
+        return SetRole(companion, active);
     auto peer = parked.find(document);
     if (peer == parked.end() || !peer->second->browser_ || peer->second->closing_)
         return SetRole(companion, nullptr);
@@ -1156,6 +1159,7 @@ void Session::Reference(int document) {
 void Session::Select(CefRefPtr<Page> next, int peer) {
     next->Freeze(false);
     const bool visible = next->Visible();
+    native = false;
     auto previous = std::exchange(active, next);
     auto host = previous->browser_->GetHost();
     if (previous->popup_)
@@ -1244,7 +1248,7 @@ void Session::Input(const std::string &line) {
     }
     if (sscanf(line.c_str(), "files %d %d %n", &document, &request, &offset) == 2) {
         auto page = Focused();
-        if (page->AcceptsInput() && page->navigation_.document() == document)
+        if (page && page->AcceptsInput() && page->navigation_.document() == document)
             page->files_.reply(document, request, std::string_view(line).substr(offset));
         return;
     }
@@ -1314,6 +1318,19 @@ void Session::Input(const std::string &line) {
     }
     if (active->mode_ != Mode::Browser)
         return active->Input(line);
+    if (sscanf(line.c_str(), "native %d", &document) == 1) {
+        native = true;
+        if (active->popup_)
+            active->popup_->Close();
+        active->Blur();
+        active->permissions_->foreground(false);
+        active->downloads_->active = false;
+        active->logins_->enable(active->browser_, 0, false);
+        Companion(document);
+        if (!active->Visible())
+            active->browser_->GetHost()->WasHidden(true);
+        return;
+    }
     if (sscanf(line.c_str(), "companion %d", &document) == 1)
         return Companion(document);
     const auto command = std::string_view(line).substr(0, line.find(' '));
@@ -1338,6 +1355,15 @@ void Session::Input(const std::string &line) {
         if (auto page = Take(document); page && page->browser_ && !page->closing_) {
             Select(page, peer);
         } else if (active->navigation_.document() == document) {
+            if (std::exchange(native, false)) {
+                active->permissions_->foreground(true);
+                active->downloads_->active = true;
+                active->logins_->enable(active->browser_, document, active->logins_enabled_);
+                auto host = active->browser_->GetHost();
+                host->WasHidden(false);
+                host->SetFocus(Focused() == active.get());
+                host->Invalidate(PET_VIEW);
+            }
             if (count == 2)
                 Companion(peer);
             active->logins_->inspect(active->browser_, document);

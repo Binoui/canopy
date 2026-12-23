@@ -38,9 +38,11 @@ enum Action {
     Restore(VisitId),
     Place(VisitId, panes::Placement),
     NewPage(Scope),
+    Create(Scope, native::Create),
     NewSession(TreeId),
     RenameGroup(TreeId),
     Ungroup(TreeId),
+    KeepSession(canopy::browser::SessionId, bool),
     MoveTree(TreeId, Option<TreeId>),
     MoveBranch(VisitId, TreeId),
     TreeOptions(TreeId, Point<Pixels>),
@@ -132,6 +134,12 @@ impl Shell {
     }
 
     fn page_items(&self, menu: &mut Menu, id: VisitId) {
+        let scope = Scope::Search(PaletteScope::From(id));
+        menu.add("Add note", Action::Create(scope, native::Create::Note));
+        menu.add("Add image…", Action::Create(scope, native::Create::Image));
+        if self.is_native(id) {
+            return;
+        }
         let tree = self.forest.tree_of(id);
         menu.add(
             if self.mute.is_visit_muted(id, tree) {
@@ -240,15 +248,17 @@ impl Shell {
                 if pinned { "Unpin page" } else { "Pin page" },
                 Action::Change(Change::PinPage(page.id)),
             );
-            menu.add(
-                if saved {
-                    "Remove bookmark"
-                } else {
-                    "Bookmark page"
-                },
-                Action::Change(Change::Bookmark(page.id)),
-            );
-            self.favorite_item(&mut menu, page);
+            if !self.is_native(page.id) {
+                menu.add(
+                    if saved {
+                        "Remove bookmark"
+                    } else {
+                        "Bookmark page"
+                    },
+                    Action::Change(Change::Bookmark(page.id)),
+                );
+                self.favorite_item(&mut menu, page);
+            }
             menu.divider();
         }
         menu.add("Settings", Action::Settings);
@@ -283,6 +293,19 @@ impl Shell {
         menu.divider();
         menu.add("Rename session", Action::RenameGroup(member));
         menu.add("Ungroup", Action::Ungroup(member));
+        if let Some(group) = self.organization.layout.group(member)
+            && let Ok(pins) = self.tree.browser.offline_sessions()
+        {
+            let keep = !pins.contains(&group.id);
+            menu.add(
+                if keep {
+                    "Keep session images offline"
+                } else {
+                    "Stop keeping session images offline"
+                },
+                Action::KeepSession(group.id, keep),
+            );
+        }
         self.menu = Some(menu);
         cx.notify();
     }
@@ -412,7 +435,9 @@ impl Shell {
             }
         }
         menu.divider();
-        menu.add("Copy address", Action::Copy(v.url.to_string()));
+        if !self.is_native(id) {
+            menu.add("Copy address", Action::Copy(v.url.to_string()));
+        }
         menu.add(
             if self.forest.standing(id) == Some(Standing::Pinned) {
                 "Unpin page"
@@ -421,7 +446,9 @@ impl Shell {
             },
             Action::Change(Change::PinPage(id)),
         );
-        self.favorite_item(&mut menu, v);
+        if !self.is_native(id) {
+            self.favorite_item(&mut menu, v);
+        }
         menu.divider();
         self.page_items(&mut menu, id);
         self.menu = Some(menu);
@@ -657,8 +684,15 @@ impl Shell {
                 }
             }
             Action::Place(id, side) => self.place(id, side, cx),
+            Action::Create(scope, action) => self.create_native(scope, action, cx),
             Action::NewPage(scope) => self.open(scope, false, cx),
             Action::NewSession(id) => self.group_tree(id, cx),
+            Action::KeepSession(session, keep) => {
+                match self.tree.browser.keep_session_images(session, keep) {
+                    Ok(()) => self.replication.engine.poke(),
+                    Err(error) => self.notice(error.to_string()),
+                }
+            }
             Action::RenameGroup(id) => self.rename_group(id, cx),
             Action::Ungroup(id) => {
                 self.organize(Some("Session ungrouped"), cx, |o| o.layout.ungroup(id))
@@ -736,7 +770,7 @@ impl Shell {
     pub(crate) fn context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let menu = self.menu.as_ref()?;
         let detached = self.detached_focused()
-            || (self.has_window_reference() && self.reference_input().is_some());
+            || (self.has_window_reference() && self.focused_reference().is_some());
         if self.is_detached(window) != detached {
             return None;
         }

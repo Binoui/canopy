@@ -1,6 +1,6 @@
 use crate::app::{Shell, chrome, panes::Placement, surfaces::page_image};
 use canopy::{
-    browser::VisitId,
+    browser::{TabKind, VisitId},
     map::{FlowCard, FlowMap, Room, flow_trees},
 };
 use gpui::{
@@ -810,7 +810,7 @@ impl Shell {
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if this.panes.menu.is_some()
                     || this.menu.is_some()
-                    || this.reference_input().is_some()
+                    || this.focused_reference().is_some()
                     || matches!(this.mode, super::Mode::Row { .. })
                 {
                     return;
@@ -984,7 +984,7 @@ impl Shell {
                     } else {
                         c.faint
                     }))
-                    .child(self.site_icon(&visit.url, 16., cx));
+                    .child(self.visit_icon(visit, 16., cx));
             }
             return tile
                 .bg(rgb(c.faint))
@@ -1024,7 +1024,11 @@ impl Shell {
             .doc_for(id)
             .filter(|doc| self.viewing(*doc))
             .and_then(|doc| self.frame_for(doc));
-        let tip = format!("{title}\n{}", visit.url);
+        let tip = if self.is_native(id) {
+            title.clone()
+        } else {
+            format!("{title}\n{}", visit.url)
+        };
         let title = div()
             .opacity(progress)
             .font_weight(FontWeight::SEMIBOLD)
@@ -1032,18 +1036,32 @@ impl Shell {
             .child(title);
         let inset = px(12. * scale);
         let top = div().flex_1().min_h_0().flex().flex_col().overflow_hidden();
-        let top = match frame {
-            Some(f) => top
+        let picture = frame
+            .map(|f| page_image(f, ObjectFit::Contain).into_any_element())
+            .or_else(|| {
+                self.visit_thumbnail(visit).map(|path| {
+                    gpui::img(path)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                })
+            });
+        let top = match picture {
+            Some(picture) => top
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
                         .bg(rgb(c.bg))
-                        .child(page_image(f, ObjectFit::Contain)),
+                        .child(picture),
                 )
                 .child(
                     title
+                        .flex_shrink_0()
                         .truncate()
                         .mx(inset)
                         .mt(px(6. * scale))
@@ -1053,7 +1071,7 @@ impl Shell {
                 .px(inset)
                 .pt(inset)
                 .justify_between()
-                .child(self.site_icon(&visit.url, 32. * scale, cx))
+                .child(self.visit_icon(visit, 32. * scale, cx))
                 .child(
                     title
                         .text_size(px(16. * scale))
@@ -1062,10 +1080,12 @@ impl Shell {
                         .line_clamp(3),
                 ),
         };
-        let site = if matches!(visit.url.scheme(), "http" | "https") {
-            visit.url[url::Position::BeforeHost..url::Position::AfterPort].to_owned()
-        } else {
-            visit.url.to_string()
+        let site = match card.kind {
+            TabKind::Image => "Image".to_owned(),
+            TabKind::Note => "Note".to_owned(),
+            TabKind::Web => {
+                visit.url[url::Position::BeforeHost..url::Position::AfterPort].to_owned()
+            }
         };
         tile.text_size(px(12. * scale))
             .line_height(px(18. * scale))

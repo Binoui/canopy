@@ -158,6 +158,9 @@ impl Shell {
             Some(doc) => self
                 .web_view(doc, content, window, cx)
                 .capture_any_mouse_down(cx.listener(|s, _, _, cx| s.focus_float(cx))),
+            None if let Some(visit) = self.reference_visit().filter(|v| self.is_native(*v)) => {
+                self.native_pane(visit, cx)
+            }
             None => div()
                 .flex_1()
                 .flex()
@@ -229,7 +232,7 @@ impl Shell {
                 let page = self.reference_visit().and_then(|id| self.forest.visit(id));
                 let menu = vec![PaneAction::Address(doc), PaneAction::Reload(doc)];
                 bar.children(self.history_buttons(Some(doc), page, cx))
-                    .child(self.pane_options(doc, frame, menu, cx))
+                    .child(self.pane_options(self.reference_visit().unwrap(), doc, frame, menu, cx))
             })
             .child(
                 button("float-collapse", tip)
@@ -237,7 +240,7 @@ impl Shell {
                     .child(chrome::icon(icon, 16., c.muted))
                     .on_click(cx.listener(|s, _, _, cx| s.collapse_float(cx))),
             )
-            .when(doc.is_some(), |bar| {
+            .when(self.reference_visit().is_some(), |bar| {
                 bar.child(
                     button("float-dock", "Dock this page")
                         .px(px(6.))

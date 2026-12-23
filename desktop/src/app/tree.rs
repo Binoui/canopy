@@ -10,9 +10,10 @@ use canopy::{
     browser::{
         ArchiveReceipt, BookmarkDraft, BranchReceipt, Browser, ClosedTab, Deleted, Document,
         ForestScope, Landing, Move, MoveOutcome, MoveSet, MoveTo, Navigation, NavigationTarget,
-        PageInTree, PendingTarget, Place, SessionVerb, Sound, Standing, Step, TabPlacement, TreeId,
-        Visibility, VisitId, VisitState,
+        PageInTree, PendingTarget, Place, SessionVerb, Sound, Standing, Step, TabKind,
+        TabPlacement, TreeId, Visibility, VisitId, VisitState,
         policy::{StartupPage, clicked_route, same_open_tree, startup_choice},
+        tab_kind,
     },
     forest::ForestProjection,
 };
@@ -103,6 +104,7 @@ impl Act {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
+    Native(VisitId),
     Select {
         document: u32,
         step: Step,
@@ -535,6 +537,25 @@ impl View {
         }
     }
 
+    pub fn native(&self) -> Option<VisitId> {
+        self.current()
+            .filter(|d| tab_kind(&d.page_url) != TabKind::Web)
+            .map(|d| d.visit)
+    }
+
+    pub fn select_native(
+        &mut self,
+        browser: &mut Browser,
+        id: VisitId,
+        visibility: Visibility,
+    ) -> Result<()> {
+        let old = self.current().map(|d| d.visit);
+        browser.select_native(&mut self.navigation, id, visibility)?;
+        let step = self.step.take();
+        self.record_step(old, step);
+        Ok(())
+    }
+
     pub fn location(&self) -> Option<&Url> {
         self.navigation.current.as_ref().map(|doc| &doc.page_url)
     }
@@ -633,9 +654,13 @@ impl Tree {
     }
 
     pub fn restore_peer(&mut self, view: &mut View, visit: VisitId) -> Result<(Url, Target)> {
-        let target = View::cold_restore(&self.browser, visit)?;
         let url = self.browser.restore(&mut view.navigation, visit)?;
-        check_address(&url)?;
+        let target = if tab_kind(&url) == TabKind::Web {
+            check_address(&url)?;
+            View::cold_restore(&self.browser, visit)?
+        } else {
+            Target::Native(visit)
+        };
         Ok((url, target))
     }
 
@@ -762,6 +787,7 @@ impl View {
             return Ok(None);
         };
         let target = match browser.requested_restore(navigation) {
+            Some(visit) if tab_kind(&url) != TabKind::Web => Target::Native(visit),
             Some(visit) if step == Step::Reload => {
                 match current.filter(|page| {
                     page.committed.page_url == url && page.history.current().is_some()
@@ -1122,6 +1148,10 @@ impl Tree {
 
 fn check_address(url: &Url) -> Result<()> {
     ensure!(
+        matches!(url.scheme(), "http" | "https"),
+        "Only web addresses can be opened here."
+    );
+    ensure!(
         url.username().is_empty() && url.password().is_none(),
         "Remove the username and password from this address before saving it in history."
     );
@@ -1198,6 +1228,56 @@ mod tests {
             idle: Idle::Active,
             site: None,
         }
+    }
+
+    #[test]
+    fn native_visits_restore_in_either_pane_and_survive_web_history() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let db = profile.path().join("tree.db");
+        let mut tree = Tree::open(&db)?;
+        let note = tree.browser.create_note(NavigationTarget::Root, "")?;
+        let (url, target) = tree.request(Act::Select(note), &[])?.unwrap();
+        assert_eq!(target, Target::Native(note));
+        assert!(
+            super::super::Load::new(1, url.clone(), target)
+                .command()
+                .is_none()
+        );
+        assert!(
+            tree.request(Act::Go(url.clone(), NavigationTarget::Root), &[])
+                .is_err()
+        );
+        tree.view
+            .select_native(&mut tree.browser, note, Visibility::Selected)?;
+        assert_eq!(tree.forest()?.current(), Some(note));
+        load(
+            &mut tree,
+            Act::Go(A.parse()?, NavigationTarget::ChildOf(note)),
+            A,
+        )?;
+        let link = tree.current().unwrap().visit;
+        let mut peer = View::default();
+        assert_eq!(tree.restore_peer(&mut peer, note)?.1, Target::Native(note));
+        peer.select_native(&mut tree.browser, note, Visibility::Unfocused)?;
+        assert_eq!(tree.forest()?.current(), Some(link));
+        assert_eq!(
+            tree.request(Act::Back, &[])?.unwrap().1,
+            Target::Native(note)
+        );
+        tree.view
+            .select_native(&mut tree.browser, note, Visibility::Selected)?;
+        load(&mut tree, Act::Forward, A)?;
+        assert_eq!(tree.current().unwrap().visit, link);
+        tree.request(Act::Select(note), &[])?;
+        tree.view
+            .select_native(&mut tree.browser, note, Visibility::Selected)?;
+        drop(tree);
+        let mut tree = Tree::open(&db)?;
+        assert_eq!(
+            tree.request(Act::Resume, &[])?,
+            Some((url, Target::Native(note)))
+        );
+        Ok(())
     }
 
     #[test]
