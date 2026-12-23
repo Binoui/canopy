@@ -18,6 +18,14 @@ Middle-click or **Ctrl+click** a link to open a linked tab in the background. Cl
 
 The arrow on a tab folds its linked tabs. Hover over the folded row to see their titles. Click the title to resume reading. Use **Find** at the top of the sidebar to search by tree, session, or page name.
 
+### Add a note or an image
+
+Press **Ctrl+N** for a new tree or **Ctrl+T** for a new branch. Choose **Note**, **Image…** or **Paste image** under the address field. Drop image files on the window to import them. From a note, paste a screenshot with **Ctrl+V** to put it directly below the note.
+
+The first line names the note. Click the checkbox button to add a task. Click its marker to mark it done. The clock button shows recent edits on this computer. Click a link below the text to open a child page. Press **Ctrl+Alt+S** and select the note from the sidebar to read and write side by side.
+
+The image viewer has zoom controls and **Keep offline**. Right-click a session and choose **Keep session images offline** to download the originals for the whole group. See [storage and sync](../docs/guide.md#notes-and-images) for the limits.
+
 ### Group trees in a session
 
 Drag one tree onto the center of another to put both in a session. Each tree keeps its own history. To start with one tree, right-click it and choose **New session with this tree**. Type a name and press **Enter**.
@@ -47,7 +55,9 @@ Right-click a favorite to move it left or right or to remove it. Removing the la
 
 To reverse a sidebar move, click **Undo** before you click the page or make another change. The notice lasts up to six seconds. Undo also works after you group trees or drop a branch on **New tree**. It returns the branch and its descendants to their original place in the tree and sidebar. **Ctrl+Shift+T** still reopens the last tab you closed.
 
-Canopy saves session names, membership, order, and session folds in `sessions.json`. The profile’s `sidebar.json` keeps tree folds, linked tab order, page nicknames, and hidden or closed tabs. Include both files when you back up the profile. These settings stay on this device.
+Back up the entire profile and [update paired devices](../docs/guide.md#sync-across-devices) before you launch the new desktop version. Older builds cannot open a schema 24 database. Canopy imports existing session folders on first use. If sync is on, this can pause incoming tabs on older devices until you update them.
+
+Renaming a session, moving trees between sessions or ungrouping them also updates your other devices when sync is on. Each device keeps its own sidebar order and folds in `sessions.json`. The profile’s `sidebar.json` keeps tree folds, linked tab order, page nicknames, and hidden or closed tabs.
 
 ### Open and switch tabs
 

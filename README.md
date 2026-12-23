@@ -28,7 +28,7 @@ On Android, tap the tab count to see open tabs grouped by session. Tap **+** to 
 
 ## Pick up on another device
 
-[Sync](docs/guide.md#sync-across-devices) is optional. Once you've paired your devices, open **Elsewhere** on your phone and tap **Continue here** to move a session from your computer. Tab order and pane layouts stay on each device.
+[Sync](docs/guide.md#sync-across-devices) is optional. Once you've paired your devices, your session names and the trees in each session sync across devices. Open **Elsewhere** on your phone and tap **Continue here** to pick up a tree from your computer. Tab order, folds and pane layouts stay on each device.
 
 You can [pair by QR code](docs/guide.md#pair-an-android-device-by-qr) or use a sync code without an email address. Only scan a code from your own device. Pairing gives the new device access to your sessions, bookmarks, and Canopy vault logins. Short passages of saved text sync too.
 
