@@ -38,6 +38,25 @@ pub const MAX_KDF_P: u32 = 4;
 pub const KIND_BATCH: &str = "batch";
 pub const KIND_SNAPSHOT: &str = "snapshot";
 
+pub const PAIRING_SECONDS: u64 = 60;
+
+#[derive(Serialize, Deserialize)]
+pub struct StartPairing {
+    pub wrapped_key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PairingTicket {
+    pub token: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RedeemPairing {
+    pub token: String,
+    pub email: String,
+    pub device_id: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Prelogin {
     pub email: String,

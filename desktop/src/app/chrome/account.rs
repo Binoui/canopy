@@ -28,6 +28,7 @@ enum CodeAction {
 
 enum Prompt {
     EnterCode(CodeAction),
+    Preparing(Instant),
     Pair(qrcode::QrCode, Instant),
     Submitted(SyncCode),
     Replace {
@@ -110,7 +111,7 @@ impl Form {
 
     pub(crate) fn hide_pairing(&mut self) -> bool {
         self.prompt
-            .take_if(|prompt| matches!(prompt, Prompt::Pair(..)))
+            .take_if(|prompt| matches!(prompt, Prompt::Pair(..) | Prompt::Preparing(_)))
             .is_some()
     }
 
@@ -357,6 +358,36 @@ impl Shell {
             self.sync_message = None;
             cx.notify();
         }
+    }
+
+    fn pair_email(&mut self, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        self.prompt(Some(Prompt::Preparing(started)), cx);
+        let (send, receive) = async_channel::bounded(1);
+        self.replication.engine.request(SyncRequest::CreatePairing {
+            done: Box::new(move |result| {
+                let _ = send.try_send(result);
+            }),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receive.recv().await
+                .unwrap_or_else(|_| Err("Pairing is unavailable.".into()))
+                .and_then(|text| qrcode::QrCode::new(text.expose().as_bytes())
+                    .map_err(|_| "The server address is too long for QR pairing.".to_owned()));
+            let _ = this.update(cx, |shell, cx| {
+                if !matches!(&shell.mode, Mode::Sync(form) if matches!(form.prompt, Some(Prompt::Preparing(t)) if t == started)) {
+                    return;
+                }
+                let deadline = started + Duration::from_secs(60);
+                match result {
+                    Ok(qr) if deadline > Instant::now() => shell.prompt(Some(Prompt::Pair(qr, deadline)), cx),
+                    other => {
+                        shell.prompt(None, cx);
+                        shell.sync_message = Some(other.err().unwrap_or_else(|| "Pairing timed out. Try again.".into()));
+                    }
+                }
+            });
+        }).detach();
     }
 
     fn confirm_prompt(&mut self, cx: &mut Context<Self>) {
@@ -634,10 +665,10 @@ fn sign_in(form: &Form, status: &Status, cx: &mut Context<Shell>) -> Div {
             })
     };
     if let Some(n) = form.copied_tabs {
-        let trees = if n == 1 { "session" } else { "sessions" };
+        let trees = if n == 1 { "tree" } else { "trees" };
         let here = format!("Sign in and move {n} open {trees} here");
-        let leave = "Sign in and leave sessions on the previous device";
-        let hint = "Your previous browser stays signed in. Sessions you move here will appear under Elsewhere there. You can also leave them open on the previous device.";
+        let leave = "Sign in and leave trees on the previous device";
+        let hint = "Your previous browser stays signed in. Trees you move here will appear under Elsewhere there. You can also leave them open on the previous device.";
         pane.child(div().text_color(rgb(c.muted)).child(hint))
             .child(choice("move-trees", here, true, form.focus != Leave, cx))
             .child(choice(
@@ -697,11 +728,19 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
                     .child(code_card(form, next, cx))
                     .child(action("close-replacement", "Done", cx, |s, cx| s.prompt(None, cx)));
             }
+            Prompt::Preparing(_) => return pane
+                .child("Preparing a one-time QR code…")
+                .child(action("cancel-pair", "Cancel", cx, |s,cx| s.prompt(None,cx))),
             Prompt::Pair(qr, _) => {
+                let warning = if SyncCode::is_login(&account.email) {
+                    "This QR hides after one minute. Anyone with a copy can read your synced data, including passwords, until you replace the code."
+                } else {
+                    "Only scan with your own device. This QR grants access to synced data, including passwords. It works once and expires in one minute."
+                };
                 return pane
                     .child(div().child("In Canopy on Android, open Settings → Sync → Join and scan this QR code."))
                     .child(row().justify_center().child(qr_image(qr.clone(), 288.)))
-                    .child(div().child("This QR hides after one minute. Anyone with a copy can read your synced data, including passwords, until you replace the code."))
+                    .child(div().child(warning))
                     .child(action("hide-qr", "Hide QR code", cx, |s,cx| s.prompt(None,cx)));
             }
             Prompt::Replace { next, .. } => (
@@ -714,7 +753,7 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
             ),
             Prompt::Rename(name) => (field(name, "Device name", None, form, cx), "Save"),
             Prompt::SignOut => (
-                div().child("Sign out on this device? Your local sessions will stay here."),
+                div().child("Sign out on this device? Your local trees will stay here."),
                 "Sign out",
             ),
             Prompt::Remove(id) => {
@@ -760,6 +799,13 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
                     s.prompt(Some(Prompt::EnterCode(CodeAction::Replace)), cx)
                 })),
         );
+    } else {
+        pane = pane.child(action(
+            "pair-device",
+            "Pair with QR code",
+            cx,
+            Shell::pair_email,
+        ));
     }
     pane = pane.child(c.muted().child("Devices"));
     for (i, device) in account
@@ -790,7 +836,7 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
 
 fn summary(status: &Status) -> String {
     match &status.state {
-        State::Off => "Canopy encrypts your sessions, bookmarks, saved passwords and saved page text before upload. Only use your own sync code.",
+        State::Off => "Canopy encrypts your trees, bookmarks, saved passwords and saved page text before upload. Only use your own sync code.",
         State::Working => "Syncing…",
         State::UpToDate { .. } => "Up to date",
         State::Offline { pending, .. } => {
@@ -815,7 +861,7 @@ fn summary(status: &Status) -> String {
                 .map_or("another device", |d| d.name.as_str());
             return format!("Sync paused. Check the clock on {name}.");
         }
-        State::Removed => "This device was removed from sync. Your local sessions are still here.",
+        State::Removed => "This device was removed from sync. Your local trees are still here.",
         State::Failed { message } => return message.clone(),
     }
     .into()
@@ -825,7 +871,7 @@ fn notice_text(notice: &Notice) -> String {
     match notice {
         Notice::RecoveryKey(_) => "A recovery key was generated.",
         Notice::PasswordChanged => "Your sync password changed.",
-        Notice::SignedOut => "Signed out. Your local sessions are still here.",
+        Notice::SignedOut => "Signed out. Your local trees are still here.",
         Notice::SignedOutLocally => "Signed out locally. The server still lists this device until Canopy reconnects.",
         Notice::CredentialsNotSaved(why) => return format!("The keyring could not save your sign-in ({why}). Unlock sync again after restarting Canopy."),
         Notice::ClockSkew { .. } => "Another device's clock is ahead of this computer.",

@@ -546,6 +546,14 @@ internal fun SyncSheet(
                         }
                     }
 
+                    OutlinedButton(
+                        onClick = { activeDialog = SyncDialog.Code(SyncCodeAction.SHOW_QR) },
+                        enabled = !working,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Show pairing QR code")
+                    }
+
                     if (signedInAccount.email != null) {
                         HorizontalDivider(Modifier.padding(vertical = 2.dp))
                         Text(
@@ -577,13 +585,6 @@ internal fun SyncSheet(
                             }
                         }
                     } else {
-                        OutlinedButton(
-                            onClick = { activeDialog = SyncDialog.Code(SyncCodeAction.SHOW_QR) },
-                            enabled = !working,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Show pairing QR code")
-                        }
                         OutlinedButton(
                             onClick = {
                                 if (status.notice == SyncNotice.PasswordChanged) onRequest(SyncRequest.DismissNotice)

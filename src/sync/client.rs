@@ -3,10 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use canopy_sync_wire::{
-    AccountView, DeviceMetaPut, ErrorBody, KdfInfo, PasswordChange, Prelogin, Rebind, Rebound,
-    RecoveryBegin, RecoveryBegun, RecoveryReset, RecoverySet, Reset, ResetBegin, ResetBegun,
-    Session, SignIn, SignUp, SignedUp, StreamsPage, ERROR_CODE_INVALID_CREDENTIALS,
-    ERROR_CODE_PASSWORD_CHANGED, HEADER_COVERS, HEADER_DIGEST, HEADER_EPOCH,
+    AccountView, DeviceMetaPut, ErrorBody, KdfInfo, PairingTicket, PasswordChange, Prelogin,
+    Rebind, Rebound, RecoveryBegin, RecoveryBegun, RecoveryReset, RecoverySet, RedeemPairing,
+    Reset, ResetBegin, ResetBegun, Session, SignIn, SignUp, SignedUp, StartPairing, StreamsPage,
+    ERROR_CODE_INVALID_CREDENTIALS, ERROR_CODE_PASSWORD_CHANGED, HEADER_COVERS, HEADER_DIGEST,
+    HEADER_EPOCH,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -265,7 +266,13 @@ impl Client {
         req: &Req,
         expected: &[u16],
     ) -> Result<Resp, ClientError> {
-        let text = self.send_json(JsonMethod::Post, path, token, req, expected)?;
+        let text = zeroize::Zeroizing::new(self.send_json(
+            JsonMethod::Post,
+            path,
+            token,
+            req,
+            expected,
+        )?);
         decode_json(&text)
     }
 
@@ -286,6 +293,18 @@ impl Client {
 
     pub(crate) fn sign_in(&self, req: &SignIn) -> Result<Session, ClientError> {
         self.post_json("/v1/sessions", None, req, &[200])
+    }
+
+    pub(crate) fn start_pairing(
+        &self,
+        token: &str,
+        req: &StartPairing,
+    ) -> Result<PairingTicket, ClientError> {
+        self.post_json("/v1/pairings", Some(token), req, &[200])
+    }
+
+    pub(crate) fn redeem_pairing(&self, req: &RedeemPairing) -> Result<Session, ClientError> {
+        self.post_json("/v1/pairings/redeem", None, req, &[200])
     }
 
     pub(crate) fn rebind(&self, token: &str, req: &Rebind) -> Result<Rebound, ClientError> {

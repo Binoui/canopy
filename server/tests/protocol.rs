@@ -5728,3 +5728,63 @@ fn schema_v1_to_v2_migration_preserves_wiped_sessions() {
         .unwrap();
     assert_eq!(old_table, 0);
 }
+
+#[test]
+fn pairing_is_session_bound_single_use_and_never_takes_over_an_existing_device() {
+    use canopy_sync_wire::{PairingTicket, RedeemPairing, StartPairing};
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let email = "alice@example.com";
+    let alice = sign_up_user(&server, &agent, email, "pw", None);
+    let wrapped_key = BASE64URL_NOPAD.encode(&rand_bytes::<73>());
+    let start = || {
+        agent
+            .post(&server.url("/v1/pairings"))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .send_json(&StartPairing {
+                wrapped_key: wrapped_key.clone(),
+            })
+            .unwrap()
+            .body_mut()
+            .read_json::<PairingTicket>()
+            .unwrap()
+            .token
+    };
+    let redeem_url = server.url("/v1/pairings/redeem");
+    let redeem = |token: &str, email: &str, id: &str| {
+        agent
+            .post(&redeem_url)
+            .send_json(&RedeemPairing {
+                token: token.to_owned(),
+                email: email.to_owned(),
+                device_id: id.to_owned(),
+            })
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    let first = start();
+    let second = start();
+    assert_eq!(redeem(&first, email, &new_ulid()), 401);
+    assert_eq!(redeem(&second, "another@example.com", &new_ulid()), 401);
+    assert_eq!(redeem(&second, email, &alice.device_id), 409);
+    let mut results = std::thread::scope(|scope| {
+        let a = scope.spawn(|| redeem(&second, email, &new_ulid()));
+        let b = scope.spawn(|| redeem(&second, email, &new_ulid()));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    results.sort();
+    assert_eq!(results, [200, 401]);
+    let third = start();
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+    assert_eq!(redeem(&third, email, &new_ulid()), 401);
+}

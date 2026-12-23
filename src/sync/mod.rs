@@ -5,6 +5,8 @@ use url::Url;
 
 pub(crate) mod client;
 pub(crate) mod keys;
+mod pairing;
+pub use pairing::EmailPairing;
 mod profile;
 mod setup;
 pub use profile::ProfileAccount;
@@ -97,6 +99,10 @@ pub struct DeviceLabel {
 
 /// Account actions and switches. Results arrive as `Status` from a later `pump`.
 pub enum Request {
+    CreatePairing {
+        done: Box<dyn FnOnce(Result<Secret, String>) + Send>,
+    },
+    JoinPairing(EmailPairing),
     SignUp {
         server: Url,
         email: String,
@@ -376,6 +382,7 @@ impl Sync {
         if matches!(
             request,
             Request::SignIn { .. }
+                | Request::JoinPairing(_)
                 | Request::SignUp { .. }
                 | Request::Recover { .. }
                 | Request::ResetAccount { .. }

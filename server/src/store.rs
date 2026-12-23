@@ -178,6 +178,16 @@ impl Store {
                 );
             }
         }
+        // A restart discards pending pairings. They never enter account backups.
+        tx.execute_batch(
+            "CREATE TEMP TABLE pairings (
+                token_hash BLOB PRIMARY KEY,
+                issuer BLOB NOT NULL UNIQUE,
+                cred_version INTEGER NOT NULL,
+                wrapped_key BLOB NOT NULL,
+                expires_at INTEGER NOT NULL
+            )",
+        )?;
         tx.commit()
             .context("Failed to commit schema initialization transaction")?;
 
@@ -413,6 +423,63 @@ impl Store {
         .map_err(db_err)
     }
 
+    pub fn start_pairing(
+        &self,
+        auth: &AuthContext,
+        wrapped: &WrappedKeyBytes,
+    ) -> Result<String, ApiError> {
+        let (token, hash) = generate_token()?;
+        self.write_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+            let now = now_unix_secs();
+            tx.execute(
+                "DELETE FROM pairings WHERE expires_at <= ?1 OR issuer = ?2",
+                params![now, auth.token_hash.as_slice()],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "INSERT INTO pairings (token_hash, issuer, cred_version, wrapped_key, expires_at)
+                 SELECT ?1, ?2, cred_version, ?3, ?4 FROM accounts WHERE id = ?5",
+                params![
+                    hash.as_slice(),
+                    auth.token_hash.as_slice(),
+                    wrapped.as_bytes(),
+                    now + canopy_sync_wire::PAIRING_SECONDS as i64,
+                    auth.account_id
+                ],
+            )
+            .map_err(db_err)?;
+            Ok(token)
+        })
+    }
+
+    pub fn redeem_pairing(
+        &self,
+        hash: &[u8; 32],
+        email: &Email,
+        device_id: &DeviceId,
+        max_devices: usize,
+    ) -> Result<Session, ApiError> {
+        self.write_tx(|tx| {
+            let now = now_unix_secs();
+            let (account_id, key_epoch, wrapped, has_recovery): (String, u32, Vec<u8>, bool) = tx.query_row(
+                "SELECT a.id, a.key_epoch, p.wrapped_key, a.recovery_auth_hash IS NOT NULL
+                 FROM pairings p
+                 JOIN sessions s ON s.token_hash = p.issuer
+                 JOIN accounts a ON a.id = s.account_id AND a.cred_version = p.cred_version
+                 JOIN devices d ON d.account_id = a.id AND d.id = s.device_id
+                 WHERE p.token_hash = ?1 AND p.expires_at > ?2 AND a.email = ?3 AND d.retired_at IS NULL",
+                params![hash.as_slice(), now, email.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).optional().map_err(db_err)?
+                .ok_or_else(|| ApiError::unauthorized("Invalid or expired pairing. Generate a new QR code."))?;
+            ensure_device_id_unused(tx, &account_id, device_id)?;
+            tx.execute("DELETE FROM pairings WHERE token_hash = ?1", [hash.as_slice()]).map_err(db_err)?;
+            let token = enroll_device_tx(tx, &account_id, device_id, max_devices, now)?;
+            Ok(Session { account_id, token, key_epoch, wrapped_key: BASE64URL_NOPAD.encode(&wrapped), has_recovery })
+        })
+    }
+
     pub fn finish_signin(
         &self,
         account_id: &str,
@@ -421,7 +488,6 @@ impl Store {
         max_devices: usize,
     ) -> Result<Session, ApiError> {
         let now = now_unix_secs();
-        let (token, token_hash) = generate_token()?;
 
         self.write_tx(|tx| {
             let (key_epoch, wrapped_key, has_recovery, cred_version): (u32, Vec<u8>, bool, i64) =
@@ -438,50 +504,7 @@ impl Store {
                 return Err(ApiError::unauthorized("credentials changed"));
             }
 
-            // An active device of this account signing in again resumes: an installation
-            // without a keyring keeps its device id in its database and its token in memory
-            // only, so each start signs in again as the same device. Its older sessions end.
-            let retired: Option<bool> = tx
-                .query_row(
-                    "SELECT retired_at IS NOT NULL FROM devices WHERE account_id = ?1 AND id = ?2",
-                    params![account_id, device_id.as_str()],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(db_err)?;
-            match retired {
-                Some(true) => return Err(ApiError::conflict("device_id already registered")),
-                Some(false) => {
-                    tx.execute(
-                        "DELETE FROM sessions WHERE account_id = ?1 AND device_id = ?2",
-                        params![account_id, device_id.as_str()],
-                    )
-                    .map_err(db_err)?;
-                    tx.execute(
-                        "UPDATE devices SET last_seen_at = ?3 WHERE account_id = ?1 AND id = ?2",
-                        params![account_id, device_id.as_str(), now],
-                    )
-                    .map_err(db_err)?;
-                }
-                None => {
-                    ensure_device_slot_tx(tx, account_id, max_devices, DEVICE_ROW_OVERHEAD_BYTES)?;
-                    charge_account_quota_tx(tx, account_id, 0, DEVICE_ROW_OVERHEAD_BYTES, false)?;
-                    tx.execute(
-                        "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
-                         VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
-                        params![account_id, device_id.as_str(), &[][..], now],
-                    )
-                    .map_err(db_err)?;
-                }
-            }
-
-            tx.execute(
-                "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![token_hash.as_slice(), account_id, device_id.as_str(), now],
-            )
-            .map_err(db_err)?;
-
+            let token = enroll_device_tx(tx, account_id, device_id, max_devices, now)?;
             Ok(Session {
                 account_id: account_id.to_owned(),
                 token,
@@ -1801,6 +1824,61 @@ impl Store {
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
+}
+
+fn enroll_device_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    device_id: &DeviceId,
+    max_devices: usize,
+    now: i64,
+) -> Result<String, ApiError> {
+    let (token, token_hash) = generate_token()?;
+    // An active device of this account signing in again resumes: an installation
+    // without a keyring keeps its device id in its database and its token in memory
+    // only, so each start signs in again as the same device. Its older sessions end.
+    let retired: Option<bool> = tx
+        .query_row(
+            "SELECT retired_at IS NOT NULL FROM devices WHERE account_id = ?1 AND id = ?2",
+            params![account_id, device_id.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    match retired {
+        Some(true) => return Err(ApiError::conflict("device_id already registered")),
+        Some(false) => {
+            tx.execute(
+                "DELETE FROM sessions WHERE account_id = ?1 AND device_id = ?2",
+                params![account_id, device_id.as_str()],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "UPDATE devices SET last_seen_at = ?3 WHERE account_id = ?1 AND id = ?2",
+                params![account_id, device_id.as_str(), now],
+            )
+            .map_err(db_err)?;
+        }
+        None => {
+            ensure_device_slot_tx(tx, account_id, max_devices, DEVICE_ROW_OVERHEAD_BYTES)?;
+            charge_account_quota_tx(tx, account_id, 0, DEVICE_ROW_OVERHEAD_BYTES, false)?;
+            tx.execute(
+                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
+                         VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
+                params![account_id, device_id.as_str(), &[][..], now],
+            )
+            .map_err(db_err)?;
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![token_hash.as_slice(), account_id, device_id.as_str(), now],
+    )
+    .map_err(db_err)?;
+
+    Ok(token)
 }
 
 fn ensure_session_active_tx(tx: &Transaction<'_>, auth: &AuthContext) -> Result<(), ApiError> {

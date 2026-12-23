@@ -10,10 +10,11 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use canopy_sync_wire::{
-    AccountView, CredentialChange, DeviceMetaPut, HealthView, KdfInfo, PasswordChange, Prelogin,
-    Rebind, Rebound, RecoveryBegin, RecoveryBegun, RecoveryReset, RecoverySet, Reset, ResetBegin,
-    ResetBegun, ResetRequest, Session, SignIn, SignUp, SignedUp, StreamsPage,
-    ERROR_CODE_INVALID_CREDENTIALS, HEADER_COVERS, HEADER_DIGEST, HEADER_EPOCH,
+    AccountView, CredentialChange, DeviceMetaPut, HealthView, KdfInfo, PairingTicket,
+    PasswordChange, Prelogin, Rebind, Rebound, RecoveryBegin, RecoveryBegun, RecoveryReset,
+    RecoverySet, RedeemPairing, Reset, ResetBegin, ResetBegun, ResetRequest, Session, SignIn,
+    SignUp, SignedUp, StartPairing, StreamsPage, ERROR_CODE_INVALID_CREDENTIALS, HEADER_COVERS,
+    HEADER_DIGEST, HEADER_EPOCH,
 };
 use serde::Deserialize;
 use tokio::sync::{watch, Semaphore};
@@ -345,6 +346,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/prelogin", post(prelogin))
         .route("/v1/accounts", post(sign_up))
         .route("/v1/sessions", post(sign_in))
+        .route("/v1/pairings", post(start_pairing))
+        .route("/v1/pairings/redeem", post(redeem_pairing))
         .route("/v1/sessions/rebind", post(rebind))
         .route("/v1/sessions/current", delete(sign_out))
         .route("/v1/account", get(get_account))
@@ -538,6 +541,42 @@ async fn sign_in(
     })
     .await?;
     state.watchers.notify(&account_for_notify);
+    Ok(Json(session))
+}
+
+async fn start_pairing(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    BearerAuth(auth): BearerAuth,
+    Json(req): Json<StartPairing>,
+) -> Result<Json<PairingTicket>, ApiError> {
+    state.rate_limiter.check(LimitBucket::SignIn, ip, None)?;
+    let wrapped = WrappedKeyBytes::parse(&req.wrapped_key, "wrapped_key")?;
+    let token = run_blocking(move || state.store.start_pairing(&auth, &wrapped)).await?;
+    Ok(Json(PairingTicket { token }))
+}
+
+async fn redeem_pairing(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<RedeemPairing>,
+) -> Result<Json<Session>, ApiError> {
+    let email = Email::parse(&req.email)?;
+    state
+        .rate_limiter
+        .check(LimitBucket::SignIn, ip, Some(email.normalized()))?;
+    let token = zeroize::Zeroizing::new(req.token);
+    AuthSecret::parse(&token, "pairing token")?;
+    let hash = sha256(token.as_bytes());
+    let device_id = DeviceId::parse(&req.device_id)?;
+    let max_devices = state.config.limits.max_devices_per_account;
+    let session = run_blocking(move || {
+        state
+            .store
+            .redeem_pairing(&hash, &email, &device_id, max_devices)
+    })
+    .await?;
+    state.watchers.notify(&session.account_id);
     Ok(Json(session))
 }
 

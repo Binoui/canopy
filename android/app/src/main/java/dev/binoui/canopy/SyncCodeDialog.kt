@@ -80,6 +80,7 @@ internal fun SyncCodeDialog(
     var submitted by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val working = status.state is SyncState.Working
+    val oneTime = action == SyncCodeAction.SHOW_QR && status.account?.email != null
     val title = when (action) {
         SyncCodeAction.SCAN -> "Scan QR code"
         SyncCodeAction.SHOW_QR -> "Show pairing QR code"
@@ -102,6 +103,10 @@ internal fun SyncCodeDialog(
         }
     }
 
+    LaunchedEffect(oneTime) {
+        if (oneTime) check("")
+    }
+
     LaunchedEffect(status.notice, submitted) {
         if (submitted && status.notice == SyncNotice.PasswordChanged) onDismiss()
     }
@@ -119,7 +124,7 @@ internal fun SyncCodeDialog(
     AlertDialog(
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         onDismissRequest = onDismiss,
-        title = { Text(if (preview is SyncCodePreview.Pairing) "Confirm server" else title) },
+        title = { Text(if (preview is SyncCodePreview.Pairing || preview is SyncCodePreview.EmailPairing) "Confirm server" else title) },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -128,6 +133,7 @@ internal fun SyncCodeDialog(
                 when (val result = preview) {
                     null -> when {
                         checking -> CircularProgressIndicator()
+                        oneTime -> Text("Generate a one-time QR code for your other device.")
                         action == SyncCodeAction.SCAN -> if (error == null) {
                             Text("Center the QR code from your other device in the camera view.")
                             SyncCamera(onScan = ::check, onError = { error = it })
@@ -145,12 +151,19 @@ internal fun SyncCodeDialog(
                             )
                         }
                     }
+                    is SyncCodePreview.EmailPairing -> {
+                        Text(result.email, style = MaterialTheme.typography.titleMedium)
+                        Text(result.server, style = MaterialTheme.typography.titleMedium)
+                        Text("Only join your own account. This shares saved passwords and browsing data. The QR works once and expires in one minute.")
+                    }
                     is SyncCodePreview.Pairing -> {
                         Text(result.server, style = MaterialTheme.typography.titleMedium)
                         Text("Only continue if this is your server and you scanned your own device. Sync includes saved logins and browsing data.")
                     }
                     is SyncCodePreview.Qr -> {
-                        Text("Scan with Canopy on your other device. This screen closes after one minute. Anyone with a copy can join until you replace the code.")
+                        if (oneTime) {
+                            Text("Only scan with your own device. This QR shares synced data, including passwords. It works once and expires in one minute.")
+                        } else Text("Scan with Canopy on your other device. This screen closes after one minute. Anyone with a copy can join until you replace the code.")
                         PairingQr(result.text)
                     }
                     is SyncCodePreview.Replacement -> {
@@ -185,14 +198,18 @@ internal fun SyncCodeDialog(
         confirmButton = {
             when (val result = preview) {
                 null -> if (action != SyncCodeAction.SCAN) {
-                    Button(onClick = { check(current) }, enabled = current.isNotBlank() && !checking) {
+                    Button(onClick = { check(current) }, enabled = (oneTime || current.isNotBlank()) && !checking) {
                         Text(if (action == SyncCodeAction.REPLACE) "Generate new code" else "Show QR code")
                     }
                 } else if (error != null) {
                     TextButton(onClick = { error = null }) { Text("Try again") }
                 }
-                is SyncCodePreview.Pairing -> {
-                    val request = result.request(status.state)
+                is SyncCodePreview.EmailPairing, is SyncCodePreview.Pairing -> {
+                    val request = if (result is SyncCodePreview.EmailPairing) {
+                        SyncRequest.JoinPairing(result.text)
+                    } else {
+                        (result as SyncCodePreview.Pairing).request(status.state)
+                    }
                     Button(
                         onClick = {
                             onDismiss()

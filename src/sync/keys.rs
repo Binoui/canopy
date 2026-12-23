@@ -381,6 +381,13 @@ fn stretch_for_test(password: &str, params: &KdfParams) -> Result<Stretched> {
 }
 
 #[allow(dead_code)]
+impl WrapKey {
+    pub(super) fn from_pairing_bytes(bytes: &[u8; 32]) -> Self {
+        Self(Zeroizing::new(*bytes))
+    }
+}
+
+#[allow(dead_code)]
 impl Stretched {
     pub(crate) fn split(&self) -> (AuthKey, WrapKey) {
         let auth = AuthKey(hkdf_expand_32(&*self.0, INFO_AUTH));

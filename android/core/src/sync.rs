@@ -101,9 +101,21 @@ pub enum SyncCodeAction {
 
 #[derive(uniffi::Enum)]
 pub enum SyncCodePreview {
-    Pairing { server: String, code: String },
-    Qr { text: String },
-    Replacement { code: String },
+    Pairing {
+        server: String,
+        code: String,
+    },
+    EmailPairing {
+        server: String,
+        email: String,
+        text: String,
+    },
+    Qr {
+        text: String,
+    },
+    Replacement {
+        code: String,
+    },
 }
 
 fn parse_sync_code(server: &str, input: &str) -> Result<SyncCode, BrowserError> {
@@ -125,6 +137,20 @@ fn preview_code(
         Ok::<_, BrowserError>(code)
     };
     Ok(match action {
+        SyncCodeAction::Scan if input.starts_with("CANOPY-PAIR-1\n") => {
+            if profile.is_some() {
+                return Err(BrowserError::Input(
+                    "Pair a new profile, or use your existing sign-in.".into(),
+                ));
+            }
+            let pairing = sync::EmailPairing::parse(input)
+                .map_err(|_| BrowserError::Input("Scan a valid Canopy pairing QR code.".into()))?;
+            SyncCodePreview::EmailPairing {
+                server: pairing.server().url().to_string(),
+                email: pairing.email().to_owned(),
+                text: input.to_owned(),
+            }
+        }
         SyncCodeAction::Scan => {
             let code = SyncCode::from_pairing(input)
                 .map_err(|_| BrowserError::Input("Scan a Canopy Sync QR code.".into()))?;
@@ -155,6 +181,9 @@ fn preview_code(
 
 #[derive(Clone, Eq, PartialEq, uniffi::Enum)]
 pub enum SyncRequest {
+    JoinPairing {
+        text: String,
+    },
     CreateWithCode {
         server: String,
         code: String,
@@ -222,6 +251,7 @@ pub enum SyncRequest {
 impl std::fmt::Debug for SyncRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::JoinPairing { .. } => f.write_str("JoinPairing([REDACTED])"),
             Self::CreateWithCode { .. } => f.write_str("CreateWithCode([REDACTED])"),
             Self::JoinWithCode { .. } => f.write_str("JoinWithCode([REDACTED])"),
             Self::UnlockWithCode { .. } => f.write_str("UnlockWithCode([REDACTED])"),
@@ -503,6 +533,25 @@ impl MobileBrowser {
     ) -> Result<SyncCodePreview, BrowserError> {
         let input = Zeroizing::new(input);
         let profile = self.lock()?.sync_identity()?;
+        if matches!(action, SyncCodeAction::ShowQr)
+            && profile
+                .as_ref()
+                .is_some_and(|(_, email)| !SyncCode::is_login(email))
+        {
+            let (send, receive) = std::sync::mpsc::channel();
+            self.lock()?.sync_request(sync::Request::CreatePairing {
+                done: Box::new(move |result| {
+                    let _ = send.send(result);
+                }),
+            });
+            let secret = receive
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .map_err(|_| BrowserError::Input("Pairing timed out. Try again.".into()))?
+                .map_err(BrowserError::Input)?;
+            return Ok(SyncCodePreview::Qr {
+                text: secret.expose().to_owned(),
+            });
+        }
         preview_code(action, &input, profile)
     }
 
@@ -569,6 +618,12 @@ impl SyncRequest {
             Ok(trimmed.to_owned())
         };
         Ok(match self {
+            Self::JoinPairing { text } => {
+                let pairing = sync::EmailPairing::parse(&Zeroizing::new(text)).map_err(|_| {
+                    BrowserError::Input("Scan a valid Canopy pairing QR code.".into())
+                })?;
+                sync::Request::JoinPairing(pairing)
+            }
             Self::CreateWithCode {
                 server,
                 code,
@@ -1065,6 +1120,38 @@ mod tests {
             .parse(|| None)
             .is_ok());
         assert!(SyncRequest::Background.parse(|| None).is_ok());
+    }
+
+    #[test]
+    fn one_time_scan_previews_only_on_a_new_profile_and_redacts_the_join_request() {
+        let text = concat!("CANOPY-PAIR-1\nhttps://sync.example.org/group\n", "dGVzdEBleGFtcGxlLm9yZw\n", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P3HksSM");
+        let SyncCodePreview::EmailPairing {
+            server,
+            email,
+            text: saved,
+        } = preview_code(SyncCodeAction::Scan, text, None).unwrap()
+        else {
+            panic!("expected email QR")
+        };
+        assert_eq!(email, "test@example.org");
+        assert_eq!(server, "https://sync.example.org/group");
+        assert!(preview_code(
+            SyncCodeAction::Scan,
+            text,
+            Some((server.parse().unwrap(), email))
+        )
+        .is_err());
+        let request = SyncRequest::JoinPairing { text: saved };
+        assert!(!format!("{request:?}").contains("CANOPY-PAIR"));
+        assert!(matches!(
+            request.parse(|| None),
+            Ok(sync::Request::JoinPairing(_))
+        ));
+        assert!(SyncRequest::JoinPairing {
+            text: text.replace("/group", "/other")
+        }
+        .parse(|| None)
+        .is_err());
     }
 
     #[test]

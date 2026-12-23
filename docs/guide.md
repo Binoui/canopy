@@ -410,9 +410,11 @@ Keep the code. Canopy cannot show it again after setup. If setup was interrupted
 
 ### Pair an Android device by QR
 
-On a connected device, open **Sync**. Choose **Pair with QR code** on Linux or **Show pairing QR code** on Android and enter your saved sync code. Canopy generates the QR on that device. On the new Android device, open **Settings → Sync → Join**, scan the QR with Canopy, check the server address and confirm. Only scan a QR from your own device. Joining shares your synced data, including saved passwords, with the group.
+On the device that already syncs, open **Sync**. Choose **Pair with QR code** on Linux or **Show pairing QR code** on Android. On the new Android device, open **Settings → Sync → Join → Scan QR code**. Check the server and account before you confirm. Only scan from your own device. Joining shares saved passwords and browsing data with that account.
 
-The QR contains the server address and the reusable sync code. Anyone who photographs it can join until you replace the code. Hide it when you finish. The QR disappears after a minute, but saved copies remain usable. You can always enter the address and code manually, including when adding a Linux device.
+**Email accounts.** Canopy generates a one-time QR for your existing account. You do not need your password to pair. Anyone with a copy can join once within one minute, even if you hide the QR. Generating a new QR on the same device invalidates the previous one. If your server needs an update, choose **Use email instead** on Android and sign in with your original server, email and password. Creating a sync code would start a separate group.
+
+**Sync code groups.** Enter your saved sync code when prompted. This QR contains the server address and the reusable sync code. It disappears after a minute, but anyone with a copy can join until you replace the code. You can also enter the address and code manually, including when adding a Linux device.
 
 ### Replace a sync code
 

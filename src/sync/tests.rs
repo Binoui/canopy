@@ -3942,3 +3942,89 @@ fn sync_code_rotation_locks_siblings_and_preserves_group_data() {
     );
     assert_eq!(server.store.list_accounts().unwrap().len(), 1);
 }
+
+fn email_pairing(profile: &Profile) -> Secret {
+    let (tx, rx) = std::sync::mpsc::channel();
+    profile.sync.request(Request::CreatePairing {
+        done: Box::new(move |result| tx.send(result).unwrap()),
+    });
+    rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
+}
+
+#[test]
+fn email_pairing_restores_existing_trees_once_and_preserves_password_sign_in() {
+    use super::EmailPairing;
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("a"), "Desktop");
+    let email = "Owner@example.com";
+    review_sign_up(&mut a, &server, email);
+    let owner = a.sync.status().account.unwrap();
+    let tree = a.commit_root("https://example.test/keep", "Existing tree");
+    let qr = email_pairing(&a);
+    let text = qr.expose();
+    assert!(!text.contains("review-passphrase-2026"));
+    assert!(EmailPairing::parse(&format!("{text}\n")).is_err());
+    assert!(EmailPairing::parse(&text.replace("127.0.0.1", "localhost")).is_err());
+    let pairing = EmailPairing::parse(text).unwrap();
+    assert_eq!(pairing.server().url(), &server.url);
+    assert_eq!(pairing.email(), email);
+    let mut b = Profile::open(root.path().join("b"), "Tablet");
+    b.sync.request(Request::JoinPairing(pairing));
+    let timeout = Duration::from_secs(20);
+    wait_until(&mut [&mut a, &mut b], timeout, |ps| {
+        ps[1].forest().tree(TreeId(tree)).is_some()
+    });
+    let tablet = b.sync.status().account.unwrap();
+    assert_eq!(tablet.email, email);
+    assert_ne!(owner.this_device, tablet.this_device);
+    let mut c = Profile::open(root.path().join("c"), "Other");
+    c.sync
+        .request(Request::JoinPairing(EmailPairing::parse(text).unwrap()));
+    wait_until(
+        &mut [&mut c],
+        timeout,
+        |ps| matches!(ps[0].sync.status().state, State::Failed { ref message } if message.contains("already used")),
+    );
+    assert!(c.sync.status().account.is_none());
+    c.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: email.into(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    let next = b.commit_root("https://example.test/new", "From tablet");
+    wait_until(&mut [&mut a, &mut b, &mut c], timeout, |ps| {
+        ps.iter().all(|p| p.forest().tree(TreeId(next)).is_some())
+    });
+    assert_eq!(server.store.list_accounts().unwrap().len(), 1);
+    assert_eq!(
+        a.sync.status().account.unwrap().this_device,
+        owner.this_device
+    );
+}
+
+#[test]
+fn email_pairing_is_invalidated_by_a_password_change_on_the_issuing_device() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("a"), "Desktop");
+    review_sign_up(&mut a, &server, "owner@example.com");
+    let qr = email_pairing(&a);
+    a.sync.request(Request::ChangePassword {
+        current: Secret::new("review-passphrase-2026".to_owned()),
+        new: Secret::new("fresh-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        ps[0].sync.status().notice == Some(Notice::PasswordChanged)
+    });
+    let mut b = Profile::open(root.path().join("b"), "Tablet");
+    b.sync.request(Request::JoinPairing(
+        super::EmailPairing::parse(qr.expose()).unwrap(),
+    ));
+    wait_until(
+        &mut [&mut b],
+        Duration::from_secs(10),
+        |ps| matches!(ps[0].sync.status().state, State::Failed { ref message } if message.contains("expired")),
+    );
+    assert!(b.sync.status().account.is_none());
+}

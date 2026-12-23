@@ -859,6 +859,32 @@ impl Pusher {
 
     fn handle_request(&mut self, req: Request) {
         match req {
+            Request::CreatePairing { done } => {
+                let result = self
+                    .session
+                    .as_ref()
+                    .ok_or_else(|| "Reconnect this device before pairing.".to_owned())
+                    .and_then(|session| {
+                        super::EmailPairing::issue(&session.client, &session.blob)
+                            .map_err(|error| error.to_string())
+                    });
+                done(result);
+            }
+            Request::JoinPairing(pairing) => {
+                if self.profile.is_some() || self.session.is_some() || self.unlock_target.is_some()
+                {
+                    self.emit_failed(
+                        "Use a new profile to pair, or sign in to this profile with its password.",
+                    );
+                    return;
+                }
+                self.sticky = None;
+                self.emit_status(State::Working, None);
+                match pairing.redeem(DeviceId(ulid::Ulid::new())) {
+                    Ok((client, blob)) => self.enroll(client, blob, false, false),
+                    Err(error) => self.emit_failed(error.to_string()),
+                }
+            }
             Request::SignUp {
                 server,
                 email,
@@ -1759,7 +1785,24 @@ impl Pusher {
         all_rows: bool,
         best_effort_save: bool,
     ) {
-        let device_key = account_key.device_key();
+        let blob = VaultBlob {
+            version: VAULT_VERSION,
+            server: client.server().clone(),
+            account_id,
+            email,
+            key_epoch,
+            device_id,
+            session_token: token,
+            account_key,
+        };
+        self.enroll(client, blob, all_rows, best_effort_save);
+    }
+
+    fn enroll(&mut self, client: Client, blob: VaultBlob, all_rows: bool, best_effort_save: bool) {
+        let device_id = blob.device_id;
+        let account_id = blob.account_id;
+        let token = &blob.session_token;
+        let device_key = blob.account_key.device_key();
         match seal_device_label(&device_key, account_id, device_id, &self.device) {
             Ok(meta_b64) => {
                 if let Err(err) = client.put_device_meta(token.expose(), device_id, meta_b64) {
@@ -1786,16 +1829,6 @@ impl Pusher {
                 }
             }
         }
-        let blob = VaultBlob {
-            version: VAULT_VERSION,
-            server: client.server().clone(),
-            account_id,
-            email,
-            key_epoch,
-            device_id,
-            session_token: token,
-            account_key,
-        };
         if let Err(SecretError::Failed(msg)) = self.save_vault(blob.encode()) {
             if !best_effort_save {
                 self.unsaved = None;
