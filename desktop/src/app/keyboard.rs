@@ -47,8 +47,11 @@ pub(super) struct Keyboard {
     selection: Range<usize>,
     bounds: Vec<[i32; 4]>,
     copy: Option<CopyRequest>,
-    click: Option<Instant>,
+    activated: Option<Instant>,
 }
+
+/// How long a click or key press lets a page copy. Matches Chromium's transient activation.
+const ACTIVATION: Duration = Duration::from_secs(5);
 
 struct CopyRequest {
     id: u32,
@@ -239,6 +242,9 @@ impl Shell {
         if self.keyboard.marked.is_some() {
             return;
         }
+        if !event.is_held {
+            self.allow_page_copy(target.document());
+        }
         if key == "enter" {
             match target {
                 InputTarget::Active(_) => self.tree.page_press(),
@@ -291,9 +297,9 @@ impl Shell {
         }
     }
 
-    pub(super) fn allow_click_copy(&mut self, document: u32) {
+    pub(super) fn allow_page_copy(&mut self, document: u32) {
         if self.sync_keyboard().map(InputTarget::document) == Some(document) {
-            self.keyboard.click = Some(Instant::now());
+            self.keyboard.activated = Some(Instant::now());
         }
     }
 
@@ -304,15 +310,15 @@ impl Shell {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        // Only accept one write for a recent click in the same focused document.
+        // Only accept one write for a recent click or key press in the same focused document.
         if self.keyboard.focus.map(InputTarget::document) == Some(document)
             && self.keyboard_target() == self.keyboard.focus
             && self.desktop_origin(document, origin).is_some()
             && self
                 .keyboard
-                .click
+                .activated
                 .take()
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+                .is_some_and(|at| at.elapsed() < ACTIVATION)
             && !text.is_empty()
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));

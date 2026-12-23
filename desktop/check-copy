@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+echo "$EVIDENCE"
+clipboard() { python3 -c 'import tkinter; print(tkinter.Tk().clipboard_get())'; }
+copied() {
+    for _ in {1..20}; do [[ $(clipboard) == "$1" ]] && break; sleep .1; done
+    [[ $(clipboard) == "$1" ]] || { echo "Expected $1 on the clipboard, saw $(clipboard)" >&2; exit 1; }
+    echo "PASS clipboard $1"
+}
+open_window "$url/write-text"
+expect 'Write text'
+xdotool windowfocus "$id"
+"$V" click 348 90
+expect direct
+copied 'written direct'
+"$V" click 348 150
+expect delayed
+copied 'written delayed'
+"$V" click 348 210
+expect item
+copied 'written item'
+"$V" click 348 330
+expect 'long NotAllowedError'
+copied 'written item'
+"$V" click 348 270
+expect 'late NotAllowedError'
+copied 'written item'
+xdotool key shift+Tab shift+Tab shift+Tab Return
+expect direct
+copied 'written direct'
+echo 'PASS page buttons copy through navigator.clipboard'
+close_window

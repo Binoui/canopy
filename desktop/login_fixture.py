@@ -136,6 +136,26 @@ function copyLink(cancel = false) {
     document.title = canceled ? 'Canceled' : copied ? 'Copied' : 'Failed';
 }
 </script>""")
+        if self.path == "/write-text":
+            return self.page("Write text", """
+<style>h2{display:none}body{margin:0}button{display:block;margin:0;width:240px;height:60px}</style>
+<button onclick="copy('direct')">Direct</button>
+<button onclick="setTimeout(copy, 1500, 'delayed')">After a request</button>
+<button onclick="copyItem()">Rich text</button>
+<button onclick="setTimeout(copy, 6500, 'late')">Late</button>
+<button onclick="copy('long', 'x'.repeat(200000))">Too long</button>
+<script>
+const report = (name, done) => done.then(() => name, error => name + ' ' + error.name)
+    .then(title => { document.title = title; });
+function copy(name, text = 'written ' + name) {
+    report(name, navigator.clipboard.writeText(text));
+}
+function copyItem() {
+    const blob = type => new Blob([type === 'text/html' ? '<b>written item</b>' : 'written item'], {type});
+    report('item', navigator.clipboard.write([new ClipboardItem({
+        'text/plain': blob('text/plain'), 'text/html': Promise.resolve(blob('text/html'))})]));
+}
+</script>""")
         if self.path == "/key-codes":
             return self.page("Key codes", """
 <script>

@@ -22,6 +22,28 @@ constexpr char desktopScript[] = R"js(((prompt, send) => {
             if (!event.defaultPrevented) send(origin, 'copy', text);
         });
     }, true);
+    // Chromium writes to the private compositor's clipboard. Forward plain text to the desktop,
+    // and reject what the desktop would not receive so the page does not report a copy.
+    const clipboard = navigator.clipboard;
+    const activation = navigator.userActivation;
+    const isActive = Function.call.bind(
+        Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive').get, activation);
+    function forward(name, plain) {
+        if (!clipboard?.[name]) return;
+        const write = clipboard[name].bind(clipboard);
+        clipboard[name] = async (...args) => {
+            if (!isActive()) throw new DOMException('Copy needs a click or key press', 'NotAllowedError');
+            await write(...args);
+            const text = await plain(...args);
+            if (text && send(origin, 'copy', text) === undefined)
+                throw new DOMException('Text is too long to copy', 'NotAllowedError');
+        };
+    }
+    forward('writeText', String);
+    forward('write', async items => {
+        const item = [...items].find(item => item.types.includes('text/plain'));
+        return item && (await item.getType('text/plain')).text();
+    });
     let pendingPrompt = Promise.resolve();
     function ask(site, kind) {
         pendingPrompt = pendingPrompt.then(() => prompt(site, kind));
