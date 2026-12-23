@@ -4,6 +4,8 @@
 #include "navigation.h"
 
 class Desktop {
+    // Leave room under SendEvent's 1 MiB limit even with JSON escaping.
+    static constexpr size_t max_copy_length = 128 * 1024;
     CefRefPtr<CefV8Context> context_;
     CefRefPtr<CefV8Value> callback_;
     int serial_ = 0;
@@ -41,6 +43,14 @@ class Desktop {
         data->SetInt(0, id);
         data->SetString(1, args[0]->GetStringValue());
         data->SetString(2, action);
+        if (action == "copy") {
+            if (args.size() != 3 || !args[2]->IsString())
+                return true;
+            auto text = args[2]->GetStringValue();
+            if (text.empty() || text.length() > max_copy_length)
+                return true;
+            data->SetString(3, text);
+        }
         if (action == "locate" && args.size() == 3)
             data->SetBool(3, args[2]->GetBoolValue());
         if (action == "notify" && args.size() == 5) {
@@ -57,6 +67,18 @@ class Desktop {
             return;
         const auto action = data->GetString(2);
         auto event = CefDictionaryValue::Create();
+        event->SetInt("document", document);
+        event->SetString("origin", site);
+        if (action == "copy") {
+            if (data->GetSize() != 4)
+                return;
+            auto text = data->GetString(3);
+            if (text.empty() || text.length() > max_copy_length)
+                return;
+            event->SetString("event", "pagecopy");
+            event->SetString("text", text);
+            return SendEvent(event);
+        }
         if (action == "notify") {
             if (data->GetSize() != 6 || data->GetString(3).length() > 512 ||
                 data->GetString(4).length() > 4096 || data->GetString(5).length() > 256)
@@ -70,8 +92,6 @@ class Desktop {
             return;
         }
         event->SetString("event", "desktop");
-        event->SetInt("document", document);
-        event->SetString("origin", site);
         event->SetInt("id", data->GetInt(0));
         event->SetString("action", action);
         SendEvent(event);

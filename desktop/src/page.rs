@@ -198,6 +198,11 @@ pub enum Event {
         revision: u32,
         text: String,
     },
+    PageCopy {
+        document: u32,
+        origin: String,
+        text: String,
+    },
     Popup {
         document: u32,
         url: String,

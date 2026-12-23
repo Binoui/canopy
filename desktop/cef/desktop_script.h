@@ -4,6 +4,24 @@ constexpr char desktopScript[] = R"js(((prompt, send) => {
     if (!isSecureContext || self !== top || self.origin !== location.origin ||
         !/^https?:$/.test(location.protocol)) return;
     const origin = self.origin;
+    // A site can select a temporary textarea, copy it and blur it in one click.
+    // Snapshot the selection during copy, then let page handlers cancel the default.
+    let click;
+    const phase = Object.getOwnPropertyDescriptor(Event.prototype, 'eventPhase').get;
+    const eventPhase = Function.call.bind(phase);
+    addEventListener('click', event => {
+        if (event.isTrusted) click = new WeakRef(event);
+    }, true);
+    addEventListener('copy', event => {
+        const trigger = click?.deref();
+        if (!event.isTrusted || !trigger || !eventPhase(trigger)) return;
+        click = undefined;
+        if (document.activeElement?.type === 'password') return;
+        const text = getSelection()?.toString();
+        if (text) queueMicrotask(() => {
+            if (!event.defaultPrevented) send(origin, 'copy', text);
+        });
+    }, true);
     let pendingPrompt = Promise.resolve();
     function ask(site, kind) {
         pendingPrompt = pendingPrompt.then(() => prompt(site, kind));

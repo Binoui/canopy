@@ -1029,6 +1029,7 @@ impl Shell {
                 let (x, y) = local(e.position);
                 let modifier = if e.modifiers.control { " ctrl" } else { "" };
                 let clicks = e.click_count;
+                s.allow_click_copy(doc);
                 s.input_for(doc, format!("up {x} {y} {clicks}{modifier}"), cx);
                 if let Some(url) = s.panes.link.take() {
                     cx.notify();

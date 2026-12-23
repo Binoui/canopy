@@ -15,6 +15,16 @@ subprocess.run(["cef/build"], check=True)
 
 PAGE = b"""<script>
 (async () => {
+    // Streaming players bootstrap their decoders in dedicated blob workers.
+    const url = URL.createObjectURL(new Blob(["postMessage('ready')"], {type: 'text/javascript'}));
+    const worker = new Worker(url);
+    await new Promise((resolve, reject) => {
+        worker.onmessage = ({data}) => data === 'ready' ? resolve() : reject(Error('worker reply'));
+        worker.onerror = () => reject(Error('worker error'));
+        setTimeout(() => reject(Error('worker timed out')), 5000);
+    });
+    worker.terminate();
+    URL.revokeObjectURL(url);
     if (await Notification.requestPermission() !== 'granted') throw Error('permission');
     await navigator.serviceWorker.register('/worker.js');
     const {active} = await navigator.serviceWorker.ready;
@@ -97,6 +107,7 @@ def check(process, origin, events, navigation):
     send(f"load {navigation} {origin}/")
     doc = expect("commit", request=navigation, url=origin + "/")["document"]
     prompt = expect("permission", kind="notifications", origin=origin, document=doc)
+    print("PASS dedicated blob worker started and replied")
     send(f"permission {prompt['id']} {doc} {origin} allow")
     for n in (1, 2, 3):
         request = expect("desktop", action="notify", origin=origin, document=doc,

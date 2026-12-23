@@ -46,9 +46,11 @@ class WorkerNotifications final : public CefDevToolsMessageObserver {
     static CefRefPtr<CefRegistration> attach(CefRefPtr<CefBrowser> browser) {
         auto host = browser->GetHost();
         auto observer = host->AddDevToolsMessageObserver(new WorkerNotifications);
+        // Chromium also pauses dedicated workers at startup. Include them so
+        // install() can resume them without injecting the service worker script.
         auto params = CefParseJSON(R"({
             "autoAttach":true, "waitForDebuggerOnStart":true, "flatten":false,
-            "filter":[{"type":"service_worker"},{"exclude":true}]
+            "filter":[{"type":"service_worker"},{"type":"worker"},{"exclude":true}]
         })",
                                    JSON_PARSER_RFC);
         host->ExecuteDevToolsMethod(0, "Target.setAutoAttach", params->GetDictionary());
