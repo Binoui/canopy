@@ -130,6 +130,7 @@ impl Shell {
     ) {
         let generation = self.page.generation;
         self.blocking.disconnected = false;
+        self.watch_imports(cx);
         cx.spawn(async move |this, cx| {
             if let Ok(message) = streams.audio_errors.recv().await {
                 let _ = this.update(cx, |app, cx| {
@@ -317,9 +318,6 @@ impl Shell {
                             app.watch_helper(streams, window, cx);
                             app.apply_theme(cx);
                             app.configure_logins();
-                            if let Some(command) = app.loading.as_ref().and_then(Load::command) {
-                                app.page.send(command);
-                            }
                         }
                         Err(error) => {
                             app.tree.failed();

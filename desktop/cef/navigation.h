@@ -20,8 +20,8 @@ inline void SendEvent(CefRefPtr<CefDictionaryValue> event) {
     auto value = CefValue::Create();
     value->SetDictionary(event);
     auto json = CefWriteJSON(value, JSON_WRITER_DEFAULT).ToString();
-    // A session reply can contain 200,000 JSON escapes of six bytes each.
-    if (json.empty() || json.size() > 2 * 1024 * 1024)
+    constexpr size_t max_event_bytes = 2 * 1024 * 1024;
+    if (json.empty() || json.size() > max_event_bytes)
         return;
     const uint32_t header[] = {UINT32_MAX, uint32_t(json.size())};
     if (fwrite(header, sizeof header, 1, stdout) != 1 ||

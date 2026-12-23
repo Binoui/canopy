@@ -6,6 +6,7 @@ mod column;
 mod favorites;
 mod groups;
 mod history;
+mod imports;
 mod keyboard;
 mod launcher;
 mod local;
@@ -198,6 +199,7 @@ impl Shell {
                 dir,
                 appearance: window.appearance(),
                 replication,
+                imports: imports::Imports::new(store),
                 logins: logins::LoginsUi::new(),
                 login_panel: None,
                 sync_status: canopy::sync::Status::default(),
@@ -441,6 +443,7 @@ struct Shell {
     text_reads: session::TextReads,
     tree: Tree,
     replication: replication::Session,
+    imports: imports::Imports,
     logins: logins::LoginsUi,
     login_panel: Option<chrome::passwords::Panel>,
     permissions: chrome::permissions::Permissions,
@@ -1158,7 +1161,9 @@ impl Shell {
     fn start_load(&mut self, url: Url, target: Target) -> Load {
         self.next_request += 1;
         let load = Load::new(self.next_request, url, target);
-        if let Some(command) = load.command() {
+        if self.imports.ready
+            && let Some(command) = load.command()
+        {
             self.page.send(command);
         }
         load
@@ -1312,6 +1317,10 @@ impl Shell {
         let mut arrival = None;
         let mut then_form = None;
         match event {
+            Event::Cookies { request, success } => {
+                self.imports.acknowledge(request, success);
+                return Ok(());
+            }
             Event::Favicon { document, icon } => {
                 self.receive_icon(document, icon, cx);
                 return Ok(());

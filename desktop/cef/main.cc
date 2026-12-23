@@ -15,6 +15,7 @@
 #include "gpu.h"
 #include "gtk_cookies.h"
 #include "gtk_storage.h"
+#include "import_cookies.h"
 #include "keyboard.h"
 #include "logins.h"
 #include "navigation.h"
@@ -905,21 +906,23 @@ class Page final : public CefClient,
             event->SetString("event", "text");
             event->SetInt("document", current ? document_ : 0);
             event->SetInt("request", request_);
-            size_t end = 0;
-            if (current) {
-                // CEF gives UTF-16 code units. The session limit counts Unicode characters.
-                for (int n = 0; n < limit_ && end < text.length(); ++n) {
-                    const auto unit = text.c_str()[end++];
-                    if (unit >= 0xd800 && unit <= 0xdbff && end < text.length() &&
-                        text.c_str()[end] >= 0xdc00 && text.c_str()[end] <= 0xdfff)
-                        ++end;
-                }
-            }
+            const size_t end = current ? CodePointPrefix(text, limit_) : 0;
             event->SetString("text", CefString(text.c_str(), end, false));
             SendEvent(event);
         }
 
       private:
+        static size_t CodePointPrefix(const CefString &text, int limit) {
+            size_t end = 0;
+            for (int n = 0; n < limit && end < text.length(); ++n) {
+                const auto unit = text.c_str()[end++];
+                if (unit >= 0xd800 && unit <= 0xdbff && end < text.length() &&
+                    text.c_str()[end] >= 0xdc00 && text.c_str()[end] <= 0xdfff)
+                    ++end;
+            }
+            return end;
+        }
+
         CefRefPtr<Page> page_;
         int document_, request_, limit_;
         IMPLEMENT_REFCOUNTING(Text);
@@ -1234,6 +1237,11 @@ void Session::Input(const std::string &line) {
             reference->Input(line);
     }
     int document, request, muted, offset = 0;
+    int flush;
+    if (sscanf(line.c_str(), "cookies %d %d %n", &request, &flush, &offset) == 2 && request > 0) {
+        CefRefPtr<ImportCookies> job = new ImportCookies(request, flush != 0);
+        return job->write(std::string_view(line).substr(offset));
+    }
     if (sscanf(line.c_str(), "files %d %d %n", &document, &request, &offset) == 2) {
         auto page = Focused();
         if (page->AcceptsInput() && page->navigation_.document() == document)
