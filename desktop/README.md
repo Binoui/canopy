@@ -51,7 +51,7 @@ Canopy saves session names, membership, order, and session folds in `sessions.js
 
 ### Open and switch tabs
 
-Launching again brings the existing window forward. Each supplied URL opens in a standalone tab. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
+Launching again brings the existing window forward. Each supplied URL opens in a standalone tab. Canopy shows the last one unless Sync, Settings or the password manager is open.
 
 Canopy fills six shortcuts automatically. It counts the days you visited each bookmark over the past 30 days, breaking ties by the last visit day and then by when you saved it. With no visits, your newest bookmarks come first. Under **More bookmarks**, click **Newest** to switch to **A to Z**.
 
@@ -200,6 +200,34 @@ Canopy lists executable `canopy-login-NAME` helpers next to the browser or on `P
 **Manage passwords** always edits the Canopy vault. Search by site or username, add or edit logins, and manage sites where Canopy should never save a password. You have ten seconds to undo a deletion. Revealed passwords hide after 30 seconds. Canopy also clears a copied password after 30 seconds if it still owns the clipboard entry.
 
 **Import CSV** previews the changes and lets you skip or replace conflicting logins. **Export CSV** asks for confirmation before writing the file. The file is readable only by its owner, but **the passwords are in plain text**. Delete it after use.
+
+### Import from another browser
+
+In **Settings** (`Ctrl+,`), choose a local Chrome, Chromium, Brave or Firefox profile. Canopy copies history and bookmarks into your active profile. Chromium-based imports also copy cookies and saved passwords. Unlock your system keyring if prompted. Repeating an import refreshes that source's history and adds missing bookmarks.
+
+You can also run these commands from a terminal. Omit the profile path to use the first profile Canopy finds for that browser.
+
+```sh
+canopy --import-chrome [PROFILE]
+canopy --import-chromium [PROFILE]
+canopy --import-brave [PROFILE]
+canopy --import-firefox [PROFILE]
+canopy --import-bookmarks bookmarks.html
+canopy --export-bookmarks canopy-bookmarks.html
+```
+
+### Use canopy session
+
+With Canopy running, use `canopy session` to list open trees, waiting pages and trees saved for later. Add `--json` for IDs or `--text` for visible page text. If you started Canopy with `--data-dir DIR`, use the same option for the command.
+
+```sh
+canopy session --json
+canopy session search WORDS...
+canopy session read PAGE
+canopy session tree PAGE
+```
+
+Local programs running as you can read page text, including private messages. The [commands that change trees](../docs/guide.md#let-agents-open-pages-and-name-trees) require **Settings → Let agents change trees**. This setting starts off in each profile. Commands leave the current page selected. Each tree in the output has its own ID, even when you group several trees into one sidebar session. GPUI waits for you to select queued pages before loading them. `read` uses live text when available and falls back to existing saved text.
 
 ### Profile
 

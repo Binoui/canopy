@@ -26,7 +26,7 @@ cargo run --locked -p canopy --features desktop --bin canopy-gtk
 cargo test --locked -p canopy --features desktop
 ```
 
-Quit one browser before switching to the other. They share the profile lock and forest. The session CLI, GTK smoke tests and Linux release packages still use this build. The packaged binary keeps the name `canopy`.
+Quit one browser before switching to the other. They share the profile lock and forest. GTK smoke tests and Linux release packages use this build. The packaged binary keeps the name `canopy`.
 
 ## Check the project
 
@@ -39,7 +39,7 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-For GPUI run these checks with Xvfb, xdotool, ImageMagick, Python and sqlite3. The scripts use private profiles. The continuity and keyring checks also build GTK. The keyring check uses gnome-keyring-daemon on a private D-Bus session.
+For GPUI run these checks with Xvfb, xdotool, ImageMagick, Python, jq and sqlite3. The scripts use private profiles. The continuity and keyring checks also build GTK. The keyring check uses gnome-keyring-daemon on a private D-Bus session.
 
 ```sh
 desktop/check-tree
@@ -47,6 +47,8 @@ desktop/check-continuity
 desktop/check-gtk-cookies
 desktop/check-gtk-keyring
 desktop/check-settings
+desktop/check-browser-import
+desktop/check-session-cli
 cargo test --locked -p canopy-desktop --bin canopy -- --ignored --test-threads=1
 ```
 
