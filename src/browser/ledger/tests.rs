@@ -2860,7 +2860,7 @@ fn migration_21_backfills_bookmark_order_and_seeds_capped_captures() {
             .connection
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        23
+        24
     );
     let ordered: Vec<String> = upgraded
         .bookmarks()
@@ -3414,4 +3414,26 @@ fn mixed_version_v2_reader_reads_bookmarks_and_holds_v3_captures() {
         1
     );
     receiver.ledger_check().unwrap();
+}
+
+#[test]
+fn workspace_readers_hold_even_a_native_url_sent_in_its_own_batch() {
+    use crate::browser::NavigationTarget;
+    let pass = Pass::for_test();
+    let mut sender = browser();
+    sender.create_note(NavigationTarget::Root, "Plans").unwrap();
+    let mut seen = false;
+    while let Some(out) = sender.ledger_take_batch_capped(&pass, 1).unwrap() {
+        let (_, _, _, min_reader, rows) = decode_outgoing(&out).unwrap();
+        if rows[0].field == Some(Field::Url) || rows[0].field == Some(Field::Workspace) {
+            assert_eq!(min_reader, 4);
+            let (_, _, _, _, legacy) = decode_plain_body_with_reader(&out.body, 3).unwrap();
+            assert!(legacy.is_empty());
+            seen = true;
+        }
+        sender.ledger_acked(&pass, out.seq).unwrap();
+    }
+    assert!(seen);
+    let snap = sender.ledger_take_snapshot(&pass, false).unwrap();
+    assert_eq!(decode_outgoing(&snap).unwrap().3, 4);
 }

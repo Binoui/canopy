@@ -279,7 +279,7 @@ private fun Directory(
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(Modifier.size(32.dp)) {
-                        SiteIcon(pictures, card.resting.site, 25.dp)
+                        PageIcon(pictures, card.resting, 25.dp)
                         if (card.resting.site != card.tree.site) SiteIcon(pictures, card.tree.site, 17.dp, Modifier.align(Alignment.BottomEnd))
                     }
                     val detail = if (card.resting.displayName == card.tree.name) card.resting.site else card.resting.displayName
@@ -292,7 +292,7 @@ private fun Directory(
             items(matches[id].orEmpty().filter { it.page.id != card.resting.id }, key = { "hit:${it.page.id.ulid}" }) { row ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { open(id, row.page.id) }.padding(start = 50.dp, end = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SiteIcon(pictures, row.page.site, 20.dp)
+                    PageIcon(pictures, row.page, 20.dp)
                     ShortLabel(row.page.displayName, row.page.site, Modifier.weight(1f))
                 }
             }
@@ -355,7 +355,7 @@ private fun Outline(
                     Mark(Glyph.Down, 16.dp, colors.onSurfaceVariant)
                     Text("Show ${row.folded} steps", Modifier.padding(start = 8.dp), color = colors.onSurfaceVariant, fontSize = 12.sp)
                 } else {
-                    SiteIcon(pictures, page.site, 21.dp)
+                    PageIcon(pictures, page, 21.dp)
                     Text(page.displayName, Modifier.weight(1f).padding(horizontal = 10.dp),
                         fontSize = 14.sp, color = if (active) colors.primary else colors.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)

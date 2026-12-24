@@ -24,4 +24,4 @@ Start GPUI with the stress seed and run `$V doctor`. Read the [profile evidence 
 
 ## Gotchas
 
-F2 after F6 edits the tree name. Rename a session from its **…** menu. Session membership and page nicknames stay on this device. Run `desktop/check-session-tabs` and `desktop/check-sessions` for the private profile checks.
+F2 after F6 edits the tree name. Rename a session from its **…** menu. Names and session membership sync. Session folds, sidebar order and page nicknames stay on this device. Inspect `sync_ledger` rows with `field='workspace'` in the private profile for the shared records. Run `desktop/check-session-tabs` and `desktop/check-sessions` for the private profile checks.

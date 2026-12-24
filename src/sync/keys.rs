@@ -513,6 +513,15 @@ impl AccountKey {
         DeviceKey(hkdf_expand_32(&*self.0, INFO_DEVICES))
     }
 
+    pub(super) fn asset_keys(&self, account: AccountId, epoch: u32) -> AssetKeys {
+        AssetKeys {
+            encryption: hkdf_expand_32(&*self.0, b"canopy-sync/v1/assets"),
+            ids: hkdf_expand_32(&*self.0, b"canopy-sync/v1/asset-ids"),
+            account,
+            epoch,
+        }
+    }
+
     pub(crate) fn logins_key(
         &self,
         account: AccountId,
@@ -523,6 +532,47 @@ impl AccountKey {
             epoch,
             hkdf_expand_32(&*self.0, INFO_LOGINS),
         )
+    }
+}
+
+pub(super) struct AssetKeys {
+    encryption: Zeroizing<[u8; 32]>,
+    ids: Zeroizing<[u8; 32]>,
+    account: AccountId,
+    epoch: u32,
+}
+
+pub(super) struct Asset<'a> {
+    pub id: String,
+    aad: Vec<u8>,
+    key: &'a [u8; 32],
+}
+
+impl AssetKeys {
+    pub(super) fn asset(&self, hash: &str, part: &str) -> Asset<'_> {
+        let mut aad = key_wrap_aad(
+            b"canopy-sync/v1/asset",
+            ENVELOPE_VERSION,
+            self.account,
+            self.epoch,
+        );
+        push_field(&mut aad, hash.as_bytes());
+        push_field(&mut aad, part.as_bytes());
+        Asset {
+            id: data_encoding::HEXLOWER.encode(&digest_bytes(&*self.ids, &aad)),
+            aad,
+            key: &self.encryption,
+        }
+    }
+}
+
+impl Asset<'_> {
+    pub(super) fn seal(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+        seal_aead(self.key, &self.aad, bytes)
+    }
+
+    pub(super) fn open(&self, envelope: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        open_aead(self.key, &self.aad, envelope, "Image authentication failed")
     }
 }
 
@@ -672,6 +722,35 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use ulid::Ulid;
+
+    #[test]
+    fn encrypted_images_bind_account_epoch_hash_and_part() -> Result<()> {
+        let key = AccountKey::generate()?;
+        let account = AccountId::generate()?;
+        let keys = key.asset_keys(account, 1);
+        let hash = "2".repeat(64);
+        let original = keys.asset(&hash, "original");
+        let body = original.seal(b"photo")?;
+        assert_eq!(original.open(&body)?.as_slice(), b"photo");
+        assert_ne!(original.seal(b"photo")?, body);
+        assert_eq!(original.id.len(), 64);
+        assert!(HEXLOWER.decode(original.id.as_bytes()).is_ok());
+        assert_ne!(original.id, hash);
+        let next = key.asset_keys(account, 2);
+        let other = key.asset_keys(AccountId::generate()?, 1);
+        let unrelated = AccountKey::generate()?.asset_keys(account, 1);
+        for wrong in [
+            next.asset(&hash, "original"),
+            other.asset(&hash, "original"),
+            unrelated.asset(&hash, "original"),
+            keys.asset(&hash, "preview"),
+            keys.asset(&"3".repeat(64), "original"),
+        ] {
+            assert_ne!(wrong.id, original.id);
+            assert!(wrong.open(&body).is_err());
+        }
+        Ok(())
+    }
 
     struct ZeroizeSpyAlloc;
 

@@ -9,6 +9,34 @@ use canopy::{
 };
 use std::sync::Arc;
 
+fn default_interface(routes: &str) -> Option<&str> {
+    routes
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            let interface = fields.next()?;
+            let destination = fields.next()?;
+            let flags = u32::from_str_radix(fields.nth(1)?, 16).ok()?;
+            let metric = fields.nth(2)?.parse::<u32>().ok()?;
+            let mask = fields.next()?;
+            (destination == "00000000" && mask == "00000000" && flags & 1 != 0)
+                .then_some((metric, interface))
+        })
+        .min_by_key(|&(metric, _)| metric)
+        .map(|(_, interface)| interface)
+}
+
+fn wifi_route() -> bool {
+    std::fs::read_to_string("/proc/net/route").is_ok_and(|routes| {
+        default_interface(&routes).is_some_and(|net| {
+            Path::new("/sys/class/net")
+                .join(net)
+                .join("wireless")
+                .is_dir()
+        })
+    })
+}
+
 pub(super) struct Session {
     pub engine: Sync,
     installation: Option<Installation>,
@@ -138,6 +166,9 @@ impl Shell {
     }
 
     pub(super) fn pump_sync(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        if self.tree.browser.image_settings()?.download == canopy::browser::ImageDownload::Wifi {
+            self.tree.browser.set_image_wifi(wifi_route())?;
+        }
         let pump = self
             .replication
             .engine
@@ -187,7 +218,7 @@ impl Shell {
             return Ok(());
         }
         self.refresh_bookmarks()?;
-        self.refresh_from_store(None)?;
+        self.refresh_from_store(TabUpdate::Sessions(self.tree.browser.named_sessions()?))?;
         let applied = pump.applied.unwrap_or_default();
         let forgotten = self.tree.forget(&applied.removed);
         if forgotten.pending {
@@ -214,7 +245,7 @@ impl Shell {
             self.navigate(Act::Resume, cx);
             if mode.overlay() && !stale_capture {
                 self.mode = mode;
-            } else if self.loading.is_none() {
+            } else if !self.has_page() && self.loading.is_none() {
                 self.open(Scope::Search(PaletteScope::NewTree), false, cx);
             }
         }
@@ -257,4 +288,20 @@ fn previous_gpui_profile_keeps_its_visits_vault_and_installation() -> Result<()>
     assert!(!home.path().join("canopy").exists());
     assert!(!dir.join("forest.sqlite3").exists());
     Ok(())
+}
+
+#[test]
+fn wifi_auto_download_uses_the_preferred_active_default_route() {
+    assert_eq!(
+        default_interface(
+            "wlan0 00000000 0 0003 0 0 600 00000000\neth0 00000000 0 0003 0 0 100 00000000"
+        ),
+        Some("eth0")
+    );
+    assert_eq!(
+        default_interface(
+            "wlan0 00000000 0 0000 0 0 0 00000000\neth0 00000000 0 0003 0 0 100 00FFFFFF"
+        ),
+        None
+    );
 }

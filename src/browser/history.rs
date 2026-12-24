@@ -1,5 +1,5 @@
 use super::{Browser, TreeId, VisitId, VisitState};
-use crate::{address::web_url, forest::ForestProjection, suggest::SuggestionKey};
+use crate::{forest::ForestProjection, suggest::SuggestionKey};
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashSet;
@@ -45,7 +45,7 @@ impl Browser {
             arrivals.push(Arrival {
                 visit,
                 tree,
-                url: web_url(page.url.as_str())?,
+                url: page.url.clone(),
                 title: page.title.clone(),
                 from: from.map(|v| v.parse()).transpose()?,
                 parent: page.parent,

@@ -183,6 +183,9 @@ jq -e '.[0].Group.folded' "$sessions"
 "$V" doctor
 position
 expect Hotels
+ready() { "$V" cli session --json | jq -e '.shown.title == "Hotels" and (.shown.loading | not) and .pending == null' >/dev/null; }
+for _ in {1..60}; do ready && break; sleep .15; done
+ready
 grouped
 jq -e --arg tree "$root" '.folded == [$tree]' "$sidebar"
 jq -e '.[0].Group.folded' "$sessions"

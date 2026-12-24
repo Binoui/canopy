@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import uniffi.canopy_android.PageBadge
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
+import uniffi.canopy_android.TabKind
 
 internal enum class Glyph(data: String) {
     Canopy("M6 12h10M8 12c4 0 4-7.5 7.6-7.5M8 12c4 0 4 7.5 7.6 7.5"),
@@ -60,6 +61,8 @@ internal enum class Glyph(data: String) {
     Close("M5 5l14 14M5 19 19 5"),
     Search("M16 16l5 5"),
     Tune("M3 7h3m5 0h10M3 17h10m5 0h3"),
+    Note("M5 3h10l4 4v14H5zM14 3v5h5M8 12h8M8 16h6"),
+    Image("M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M15 8h1"),
     Session("M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"),
     Branch("M6 4v13q0 2 2 2h11M6 14q0-7 7-7h6m-3-3 3 3-3 3"),
     Check("m4 12 5 5L20 6"),
@@ -110,6 +113,24 @@ internal fun MarkButton(
     ) { Mark(glyph, if (glyph == Glyph.Plus) 26.dp else 22.dp, if (selected) colors.primary else colors.onSurface) }
 }
 
+internal val PageBadge.isNative get() = kind != TabKind.WEB
+
+@Composable
+internal fun PageIcon(pictures: MapPictures, page: PageBadge, size: Dp) {
+    PageIcon(pictures, page.kind, page.site, size)
+}
+
+@Composable
+internal fun PageIcon(pictures: MapPictures, kind: TabKind, site: String, size: Dp, modifier: Modifier = Modifier) {
+    Box(modifier) {
+        when (kind) {
+            TabKind.WEB -> SiteIcon(pictures, site, size)
+            TabKind.NOTE -> Mark(Glyph.Note, size)
+            TabKind.IMAGE -> Mark(Glyph.Image, size)
+        }
+    }
+}
+
 internal val PageBadge.displayName get() = name.ifBlank { site }
 internal fun pageCount(n: Int) = if (n == 1) "1 page" else "$n pages"
 
@@ -140,6 +161,7 @@ internal fun PageToolbar(
 ) {
     val colors = MaterialTheme.colorScheme
     val url = activePageUrl(showing)
+    val native = showing.page?.takeIf { it.isNative }
     Box {
         Row(
             Modifier.fillMaxWidth().height(PageToolbarHeight).background(colors.surfaceContainerLow).padding(horizontal = 3.dp),
@@ -148,14 +170,19 @@ internal fun PageToolbar(
             MarkButton(Glyph.Back, "Back", back)
             Row(
                 Modifier.weight(1f).heightIn(min = 40.dp).clip(CircleShape)
-                    .background(colors.surface).clickable(onClickLabel = "Edit address", onClick = edit)
+                    .background(colors.surface).then(if (native == null) Modifier.clickable(onClickLabel = "Edit address", onClick = edit) else Modifier)
                     .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Mark(Glyph.Tune, 17.dp, colors.onSurfaceVariant)
+                val glyph = when (native?.kind) {
+                    TabKind.NOTE -> Glyph.Note
+                    TabKind.IMAGE -> Glyph.Image
+                    else -> Glyph.Tune
+                }
+                Mark(glyph, 17.dp, colors.onSurfaceVariant)
                 Text(
-                    Uri.parse(url).host ?: url, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    native?.displayName ?: Uri.parse(url).host ?: url, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -190,10 +217,10 @@ internal fun TreeBar(
                 val (label, action) = when (destination) {
                     BarDestination.Map -> when {
                         selected -> "Return to page"
-                        hasSession -> "Session map"
+                        hasSession -> "Tree map"
                         else -> "Islands"
                     } to onMap
-                    BarDestination.NewTab -> (if (selected) "Cancel new tab or session" else "New tab or session") to onPlus
+                    BarDestination.NewTab -> (if (selected) "Cancel new tab or tree" else "New tab or tree") to onPlus
                     BarDestination.Tabs -> "Open tabs, $count" to onTabs
                 }
                 Box(

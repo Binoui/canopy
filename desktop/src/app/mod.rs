@@ -29,12 +29,12 @@ mod tree;
 
 use canopy::{
     address::{Destination, SearchEngineStore, destination_with},
-    browser::{Bookmark, Capture, Landing, TreeId, Visit, VisitId},
+    browser::{Bookmark, Capture, Landing, TabKind, TreeId, Visibility, Visit, VisitId, tab_kind},
     forest::{ForestProjection, TreeSummary},
     palette::{PaletteItem, PaletteScope},
 };
 use chrome::SidebarItem;
-use column::{Column, Organization, TabArrival};
+use column::{Column, Organization, TabUpdate};
 use favorites::{FavoriteEdit, FavoriteIntent, Favorites};
 use palette::{HistoryAction, Palette, Presentation, Scope};
 
@@ -131,12 +131,14 @@ impl Shell {
         let dir = profile.directory().to_owned();
         let search_engine = SearchEngineStore::load(&dir);
         let helper = platform::Helper::prepare(&dir)?;
-        let tree = Tree::open(&profile.database())?;
+        let mut tree = Tree::open(&profile.database())?;
         let (replication, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
         let theme = tree.browser.theme_mode()?;
         let provider = canopy::logins::provider::configured(&dir);
         let (blocking, blocker) = blocking::Blocking::open(&dir);
         let forest = tree.forest()?;
+        let organization = Organization::open(&dir, &mut tree.browser, &forest)?;
+        let sessions = tree.browser.named_sessions()?;
         let bookmarks = tree.browser.bookmarks()?;
         let migration_notice = helper.import_webkit(&dir);
         let mut site_icons = SiteIcons::load(&dir);
@@ -191,10 +193,11 @@ impl Shell {
                 provider,
                 permissions: chrome::permissions::Permissions::load(&dir),
                 panes: panes::Panes::load(&dir),
-                organization: Organization::load(&dir),
+                organization,
                 favorites,
                 shortcuts: launcher::Preferences::load(&dir),
                 site_icons,
+                native: Default::default(),
                 favorites_scroll: gpui::ScrollHandle::new(),
                 dir,
                 appearance: window.appearance(),
@@ -260,7 +263,7 @@ impl Shell {
             .detach();
             app.replication.foreground(true);
             app.prune_pairs(cx);
-            app.sync_tabs(None, None);
+            app.sync_tabs(None, TabUpdate::Sessions(sessions));
             app.rebuild();
             if let Some(message) = migration_notice {
                 app.notice(message);
@@ -275,7 +278,7 @@ impl Shell {
         } else if let Err(error) = self.open_urls(urls, cx) {
             self.failure(error.to_string(), cx);
         }
-        if self.loading.is_none() && self.error.is_none() {
+        if !self.has_page() && self.loading.is_none() && self.error.is_none() {
             self.open(Scope::Search(PaletteScope::NewTree), false, cx);
         }
     }
@@ -399,11 +402,12 @@ impl Load {
     }
 
     fn command(&self) -> Option<String> {
-        if self.attempt != Attempt::Issued {
+        if self.attempt != Attempt::Issued || !matches!(self.url.scheme(), "http" | "https") {
             return None;
         }
         let id = self.id;
         Some(match self.target {
+            Target::Native(_) => return None,
             Target::Select { document, .. } => format!("select {id} {document}"),
             Target::Traverse {
                 document,
@@ -459,6 +463,7 @@ struct Shell {
     collapsed: bool,
     shortcuts: launcher::Preferences,
     site_icons: SiteIcons,
+    native: chrome::native::Native,
     sidebar_scroll: gpui::ScrollHandle,
     pending_page: Option<(VisitId, gpui::Task<()>)>,
     result_scroll: gpui::ScrollHandle,
@@ -516,10 +521,7 @@ impl Shell {
     }
 
     fn focused_page(&self) -> Option<&Visit> {
-        let visit = self
-            .reference_input()
-            .and_then(|_| self.reference_visit())
-            .or_else(|| self.forest.current())?;
+        let visit = self.focused_reference().or_else(|| self.forest.current())?;
         self.forest.visit(visit)
     }
 
@@ -536,7 +538,16 @@ impl Shell {
             .unwrap_or_default();
     }
 
-    fn sync_tabs(&mut self, previous_tree: Option<TreeId>, arrival: Option<TabArrival>) {
+    fn sync_tabs(&mut self, previous_tree: Option<TreeId>, update: TabUpdate) {
+        let mut changed = self.organization.reconcile(&self.forest);
+        let arrival = match update {
+            TabUpdate::Sessions(sessions) => {
+                changed |= self.organization.layout.apply_sessions(sessions);
+                None
+            }
+            TabUpdate::Arrival { previous, id } => Some((previous, id)),
+            TabUpdate::Refresh => None,
+        };
         if let Mode::Find(p) = &mut self.mode
             && match p.scope {
                 Scope::InSession(id) => self.organization.layout.group(id).is_none(),
@@ -547,8 +558,7 @@ impl Shell {
             p.switch_destination(Scope::Search(PaletteScope::NewTree));
         }
 
-        let mut changed = self.organization.reconcile(&self.forest);
-        if let Some(TabArrival { previous, id }) = arrival
+        if let Some((previous, id)) = arrival
             && let Some(tree) = self.forest.tree_of(id)
         {
             changed |= self.organization.arrive(tree, previous, id);
@@ -559,15 +569,17 @@ impl Shell {
             if tree.root() == id
                 && let Some(target) = self.loading.as_mut().and_then(|l| l.join_session.take())
             {
+                let mut layout = self.organization.layout.clone();
                 match target {
-                    SessionTarget::Create => {
-                        let layout = &mut self.organization.layout;
-                        layout.create(&[tree], layout.new_title());
-                    }
+                    SessionTarget::Create => layout.create(&[tree], layout.new_title()),
                     SessionTarget::Join(member) => {
-                        self.organization.layout.move_to(tree, Some(member));
-                        self.organization.layout.reveal(tree);
+                        layout.move_to(tree, Some(member));
+                        layout.reveal(tree);
                     }
+                }
+                match self.update_sessions(&layout) {
+                    Ok(()) => self.organization.layout = layout,
+                    Err(error) => self.notice(format!("Could not add tree to session. {error}")),
                 }
                 changed = true;
             }
@@ -622,7 +634,7 @@ impl Shell {
 
     fn refresh(&mut self) -> Result<()> {
         self.replication.engine.poke();
-        self.refresh_from_store(None)
+        self.refresh_from_store(TabUpdate::Refresh)
     }
 
     fn reconcile_idle(&mut self, grace: std::time::Duration) -> bool {
@@ -714,12 +726,13 @@ impl Shell {
 
     fn refresh_tab(&mut self, previous: Option<VisitId>, id: VisitId) -> Result<()> {
         self.replication.engine.poke();
-        self.refresh_from_store(Some(TabArrival { previous, id }))
+        self.refresh_from_store(TabUpdate::Arrival { previous, id })
     }
 
-    fn refresh_from_store(&mut self, arrival: Option<TabArrival>) -> Result<()> {
+    fn refresh_from_store(&mut self, update: TabUpdate) -> Result<()> {
         let previous_tree = self.active().map(|t| t.id);
         self.forest = self.tree.forest()?;
+        self.refresh_native();
         let closed = self.organization.closed.len();
         self.organization.closed.retain(|id| {
             self.forest
@@ -729,7 +742,7 @@ impl Shell {
         if self.organization.closed.len() != closed {
             self.save_sidebar();
         }
-        self.sync_tabs(previous_tree, arrival);
+        self.sync_tabs(previous_tree, update);
         if let Mode::Sync(form) = &mut self.mode {
             form.update_tab_count(self.forest.tabs().len());
         }
@@ -807,6 +820,7 @@ impl Shell {
     }
 
     fn change(&mut self, action: Change, cx: &mut Context<Self>) {
+        self.flush_notes();
         if let Err(e) = self.apply(action, cx) {
             self.failure(e.to_string(), cx);
         }
@@ -826,6 +840,17 @@ impl Shell {
         self.refresh_bookmarks()?;
         self.refresh()?;
         self.prune_pairs(cx);
+        Ok(())
+    }
+
+    fn update_sessions(&mut self, next: &groups::Layout) -> Result<()> {
+        if self
+            .organization
+            .layout
+            .update_sessions(&mut self.tree.browser, next)?
+        {
+            self.replication.engine.poke();
+        }
         Ok(())
     }
 
@@ -925,7 +950,12 @@ impl Shell {
             .as_ref()
             .filter(|load| load.attempt == Attempt::Issued)
             .map(|load| load.url.as_str())
-            .or_else(|| self.tree.location().map(Url::as_str))
+            .or_else(|| {
+                self.tree
+                    .location()
+                    .filter(|u| tab_kind(u) == TabKind::Web)
+                    .map(Url::as_str)
+            })
             .unwrap_or("")
     }
 
@@ -967,7 +997,11 @@ impl Shell {
                 let Some(visit) = self.forest.visit(id) else {
                     return;
                 };
-                Act::Go(visit.url.clone(), p.scope.target())
+                if tab_kind(&visit.url) == TabKind::Web {
+                    Act::Go(visit.url.clone(), p.scope.target())
+                } else {
+                    Act::Select(id)
+                }
             } else {
                 Act::Select(id)
             };
@@ -993,7 +1027,7 @@ impl Shell {
         } else if let Mode::Row { origin, .. } = self.mode {
             Some(origin)
         } else if self.third_visible() {
-            self.reference_input().and(self.reference_visit())
+            self.focused_reference()
         } else {
             None
         };
@@ -1021,11 +1055,7 @@ impl Shell {
                 match scope {
                     Scope::Pane(_) if self.vacant_pane() == Some(parent) => {
                         self.panes.inactive_launcher = None;
-                        self.navigate(act, cx);
-                        if let Some(load) = &mut self.loading {
-                            load.placement = Some(PaneTarget::Vacant);
-                        }
-                        return;
+                        return self.navigate_to(act, Some(PaneTarget::Vacant), None, cx);
                     }
                     Scope::Third(_)
                         if self.can_add_third() && self.forest.current() == Some(parent) =>
@@ -1034,7 +1064,7 @@ impl Shell {
                     }
                     Scope::Reference(_) if self.reference_visit() == Some(parent) => {
                         self.focus_float(cx);
-                        if self.reference_input().is_some() {
+                        if self.focused_reference().is_some() {
                             return self.reference_navigation(act, cx);
                         }
                     }
@@ -1055,13 +1085,21 @@ impl Shell {
             }
             _ => None,
         };
-        self.navigate(act, cx);
-        if let Some(load) = &mut self.loading {
-            load.join_session = session;
-        }
+        self.navigate_to(act, None, session, cx);
     }
 
     fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
+        self.navigate_to(act, None, None, cx);
+    }
+
+    fn navigate_to(
+        &mut self,
+        act: Act,
+        placement: Option<PaneTarget>,
+        session: Option<SessionTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_notes();
         self.exit_fullscreen(true, cx);
         if self.map_in(self.detached_focused()) {
             self.map = None;
@@ -1075,7 +1113,6 @@ impl Shell {
         }
         self.leave_reference(&act);
         if let Act::Select(visit) = &act
-            && self.document.is_some()
             && self.panes.other.doc.is_some()
             && self.doc_for(*visit) == self.panes.other.doc
         {
@@ -1084,10 +1121,12 @@ impl Shell {
         self.cancel();
         self.login_panel = None;
         self.mode = Mode::Read;
-        let replace_tab = self
-            .forest
-            .current()
-            .filter(|_| act.replaces_tab() && self.vacant_pane().is_none());
+        let replace_tab = self.forest.current().filter(|_| {
+            placement.is_none()
+                && act.replaces_tab()
+                && self.vacant_pane().is_none()
+                && self.tree.view.native().is_none()
+        });
         match self.tree.view.request(
             &mut self.tree.browser,
             &self.tree.audible,
@@ -1148,14 +1187,49 @@ impl Shell {
                 );
                 if let Some(load) = &mut self.loading {
                     load.replace_tab = replace_tab;
+                    load.placement = placement;
+                    load.join_session = session;
                 }
-                self.ensure_helper(cx);
                 self.error = None;
+                if let Target::Native(id) = target {
+                    if let Err(e) = self.show_native(id, replace_tab, placement, cx) {
+                        self.loading = None;
+                        self.failure(e.to_string(), cx);
+                    }
+                } else {
+                    self.ensure_helper(cx);
+                }
             }
             Ok(None) => {}
             Err(error) => self.failure(error.to_string(), cx),
         }
         cx.notify();
+    }
+
+    fn show_native(
+        &mut self,
+        id: VisitId,
+        replace_tab: Option<VisitId>,
+        placement: Option<PaneTarget>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let previous = self.tree.current().map(|d| d.visit);
+        self.tree
+            .view
+            .select_native(&mut self.tree.browser, id, Visibility::Selected)?;
+        self.blur_keyboard();
+        self.cancel_permission();
+        self.document = None;
+        self.refresh_tab(replace_tab, id)?;
+        self.loading = None;
+        self.transfer_reference(previous);
+        let peer = self.commit_pane(previous, placement);
+        self.panes.viewports.clear();
+        self.page
+            .send(format!("native {}", peer.unwrap_or_default()));
+        self.bind_peer(peer);
+        self.restore_panes_after_load(cx);
+        Ok(())
     }
 
     fn start_load(&mut self, url: Url, target: Target) -> Load {
@@ -1442,7 +1516,7 @@ impl Shell {
             } if request == expected && request != 0 => {
                 self.tree.failed();
                 self.loading = None;
-                if self.document.is_none() {
+                if !self.has_page() {
                     self.open(Scope::Search(PaletteScope::NewTree), false, cx);
                 }
                 return Ok(());
@@ -1497,7 +1571,7 @@ impl Shell {
                     return Ok(());
                 }
                 let matches = match target {
-                    Some(Target::Select { .. }) => false,
+                    Some(Target::Select { .. } | Target::Native(_)) => false,
                     Some(Target::Load { .. }) => previous == 0,
                     Some(Target::Reload { document, .. }) => previous == document && active,
                     Some(Target::Traverse { document, .. }) => {
@@ -1673,7 +1747,8 @@ impl Shell {
             } if request == expected && (request != 0 || self.document == Some(document)) => {
                 let message =
                     format!("Chromium couldn't load this page ({code}). Try another address.");
-                if self.panes.other.doc.is_some()
+                if self.tree.view.native().is_some()
+                    || self.panes.other.doc.is_some()
                     || self.selecting_other_page()
                     || (request != 0
                         && (self.loading.as_ref().is_some_and(|l| l.placement.is_some())
@@ -1841,6 +1916,7 @@ impl Shell {
                 .as_ref()
                 .and_then(|r| r.page.view.location())
                 .or_else(|| self.forest.visit(visit).map(|v| &v.url))
+                .filter(|url| tab_kind(url) == TabKind::Web)
                 .map(Url::to_string)
                 .unwrap_or_default()
         } else if address {
@@ -1913,7 +1989,7 @@ impl Shell {
     }
 
     fn focused_scope(&self) -> Scope {
-        if let Some(visit) = self.reference_input().and_then(|_| self.reference_visit()) {
+        if let Some(visit) = self.focused_reference() {
             return Scope::Reference(visit);
         }
         Scope::Search(
@@ -1995,7 +2071,7 @@ impl Shell {
             cx.notify();
         } else if let Mode::Edit { source, .. } = self.mode {
             self.open(source, false, cx);
-        } else if self.document.is_none() && self.loading.is_none() && self.error.is_none() {
+        } else if !self.has_page() && self.loading.is_none() && self.error.is_none() {
             self.open(Scope::Search(PaletteScope::NewTree), false, cx);
         } else {
             self.mode = Mode::Read;
@@ -2138,7 +2214,7 @@ impl Shell {
             if key == "escape" && self.panes.link.take().is_some() {
                 return;
             }
-            if key == "escape" && self.third_visible() && self.reference_doc().is_none() {
+            if key == "escape" && self.third_visible() && self.reference_visit().is_none() {
                 return self.close_float(cx);
             }
             if ctrl
@@ -2172,17 +2248,22 @@ impl Shell {
             if ctrl && alt && key == "f" {
                 return self.toggle_float(cx);
             }
-            if ctrl && alt && key == "m" && self.reference_doc().is_some() {
+            if ctrl && alt && key == "m" && self.reference_visit().is_some() {
                 return self.collapse_float(cx);
             }
             if ctrl && alt && key == "p" {
                 return self.toggle_window(cx);
             }
-            if self.reference_input().is_some() {
+            if self.focused_reference().is_some() {
                 if ctrl && !alt && !shift && key == "w" {
                     return self.close_float(cx);
                 }
-                if !ctrl && !alt && key != "f5" && !self.find_focused() {
+                if self.reference_input().is_some()
+                    && !ctrl
+                    && !alt
+                    && key != "f5"
+                    && !self.find_focused()
+                {
                     if key == "escape" && self.third_visible() && self.restore_panes() {
                         return;
                     }
@@ -2308,7 +2389,10 @@ impl Shell {
                 return;
             }
             (true, false, "d") if !matches!(self.mode, Mode::Edit { .. }) => {
-                if let Some(page) = self.focused_page() {
+                if let Some(page) = self
+                    .focused_page()
+                    .filter(|v| tab_kind(&v.url) == TabKind::Web)
+                {
                     self.change(Change::Bookmark(page.id), cx);
                 }
                 return;
@@ -2376,6 +2460,16 @@ impl Shell {
                 return;
             }
             _ => {}
+        }
+        if ctrl
+            && !alt
+            && key == "v"
+            && let Mode::Find(p) = &self.mode
+            && p.start()
+            && !p.quick()
+            && self.paste_image(p.scope, cx)
+        {
+            return;
         }
         if let Mode::Find(edit) = &mut self.mode {
             if key == "enter" {
@@ -2504,6 +2598,7 @@ impl Shell {
                     }
                 }
             }
+            Mode::Read if let Some(id) = self.focused_note() => self.note_key(id, event, cx),
             Mode::Read => self.page_key(event, window, cx),
             _ => {}
         }
@@ -2530,6 +2625,13 @@ impl Render for Shell {
         if self.error.is_some() {
             if window.window_title() != "Page unavailable · Canopy" {
                 window.set_window_title("Page unavailable · Canopy");
+            }
+        } else if self.tree.view.native().is_some()
+            && let Some(page) = self.current()
+        {
+            let title = format!("{} · Canopy", page.label());
+            if window.window_title() != title {
+                window.set_window_title(&title);
             }
         } else if self.forest.current().is_none() && window.window_title() != "Canopy" {
             window.set_window_title("Canopy");
@@ -2559,7 +2661,7 @@ impl Render for Shell {
             .h(px(h))
             .overflow_hidden()
             .bg(rgb(c.bg));
-        let floating_only = self.document.is_some() && self.document == self.reference_doc();
+        let floating_only = self.reference_is_main();
         if self.map_in(false) {
             surface = surface.child(self.map_view(w, h, cx));
         } else if self.mode.overlay() && !self.detached_focused() {
@@ -2646,6 +2748,7 @@ impl Render for Shell {
             .text_size(px(12.5))
             .text_color(rgb(c.text))
             .on_key_down(cx.listener(Self::key))
+            .on_drop(cx.listener(Self::drop_images))
             .when(!local_headers, |root| {
                 root.child(self.toolbar(side, cx).child(self.profile_button(cx)))
             })

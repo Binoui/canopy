@@ -1,3 +1,5 @@
+mod images;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -136,6 +138,8 @@ pub(super) enum Event {
 }
 
 struct PullerSession {
+    bound_to: String,
+    asset_keys: keys::AssetKeys,
     client: Client,
     account_id: AccountId,
     key_epoch: u32,
@@ -218,6 +222,11 @@ impl ActiveSession {
 
     fn to_puller(&self) -> Arc<PullerSession> {
         Arc::new(PullerSession {
+            bound_to: self.bound_to(),
+            asset_keys: self
+                .blob
+                .account_key
+                .asset_keys(self.blob.account_id, self.blob.key_epoch),
             client: self.client.clone(),
             account_id: self.blob.account_id,
             key_epoch: self.blob.key_epoch,
@@ -310,6 +319,7 @@ struct Pusher {
 }
 
 pub(super) struct Handles {
+    images: images::Images,
     pub pusher: std::thread::JoinHandle<()>,
     puller_shared: Arc<(Mutex<PullerShared>, Condvar)>,
 }
@@ -337,6 +347,7 @@ pub(super) fn spawn(
     let (to_store, from_worker) = mpsc::channel();
     let puller_shared = Arc::new((Mutex::new(PullerShared::new()), Condvar::new()));
 
+    let images = images::Images::spawn(Arc::clone(&wake));
     let puller_shared_bg = Arc::clone(&puller_shared);
     let puller_to_pusher = to_pusher.clone();
     let puller_to_store = to_store.clone();
@@ -393,6 +404,7 @@ pub(super) fn spawn(
         to_pusher,
         from_worker,
         Handles {
+            images,
             pusher,
             puller_shared,
         },

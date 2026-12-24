@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860 "$@")
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+position() { xdotool search --onlyvisible --name Canopy windowmove --sync 0 0; }
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+expect() {
+    for _ in {1..60}; do
+        if [[ $(sql "$1") == "$2" ]]; then return; fi
+        sleep .15
+    done
+    "$V" shot failure window
+    sql 'SELECT id,parent_id,title,url,current_id FROM visits,session'
+    echo "Expected $2 from $1" >&2
+    exit 1
+}
+current="SELECT title FROM visits JOIN session ON current_id=id"
+body="SELECT json_extract(value,'$.Note.text') FROM sync_ledger WHERE entity GLOB 'w:n:*'"
+position
+"$V" key ctrl+n
+"$V" click 98 139
+"$V" type 'Shelves'
+"$V" key Return
+"$V" type 'Workshop sketch'
+"$V" key Return
+link=$("$V" url Oak)
+"$V" type "$link"
+expect "$body" $'Shelves\nWorkshop sketch\n'"$link"
+note=$(sql 'SELECT current_id FROM session')
+"$V" shot note window
+"$V" click 540 197
+expect "$current" Oak
+expect "SELECT parent_id FROM visits JOIN session ON current_id=id" "$note"
+"$V" click 98 110
+expect "$current" Shelves
+echo 'PASS a note autosaves, opens a web child and stays in the sidebar'
+"$V" click 284 759
+"$V" type 'Measure'
+expect "$body" $'Shelves\nWorkshop sketch\n'"$link"$'\n- [ ] Measure'
+"$V" click 427 184
+expect "$body" $'Shelves\nWorkshop sketch\n'"$link"$'\n- [x] Measure'
+"$V" shot checklist window
+/usr/bin/python3 - "$RUN/ready" <<'PY' &
+import gi
+import pathlib
+import sys
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+clipboard.set_image(GdkPixbuf.Pixbuf.new_from_file("docs/assets/shots/session-map.png"))
+pathlib.Path(sys.argv[1]).touch()
+GLib.timeout_add_seconds(30, Gtk.main_quit)
+Gtk.main()
+PY
+owner=$!
+for _ in {1..30}; do [[ -f $RUN/ready ]] && break; sleep .1; done
+[[ -f $RUN/ready ]]
+"$V" key ctrl+v
+expect "$current" 'Pasted image'
+kill "$owner" || true
+wait "$owner" || true
+expect "SELECT parent_id FROM visits JOIN session ON current_id=id" "$note"
+"$V" click 440 758
+expect 'SELECT imported,keep FROM image_files' '1|1'
+"$V" key ctrl+w
+"$V" key ctrl+shift+t
+expect "$current" 'Pasted image'
+"$V" quit
+"$V" start
+"$V" doctor
+position
+expect "$current" 'Pasted image'
+expect 'SELECT imported,keep FROM image_files' '1|1'
+"$V" shot restart window
+"$V" key ctrl+e
+sleep 1
+"$V" shot content-map window
+echo 'PASS a pasted image stays under its note and retains its offline pin across close, reopen and restart'

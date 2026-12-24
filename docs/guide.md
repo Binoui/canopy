@@ -393,9 +393,35 @@ xdg-settings set default-web-browser canopy.desktop
 
 The running window holds a lock on `instance.lock` in its data folder and listens on `instance.sock` next to it. The system releases the lock when Canopy quits or crashes, so a crash never blocks the next start. If the window cannot open the addresses, the second launch prints the reason and exits with an error.
 
+## Notes and images
+
+A note or image can start a tree or sit under any other tab. Open, move, close and reopen it like a page. Closing a tab keeps its content in the tree. Deleting the branch removes it on paired devices too.
+
+On the Linux desktop, press **Ctrl+N** or **Ctrl+T** and choose **Note**, **Image…** or **Paste image**. On Android, tap **+**, choose a new tab or tree, then tap **New note** or **Add image**. Both work offline without an account. The optional GTK fallback can open web pages only.
+
+### Edit a note
+
+The first nonempty line becomes the title. Canopy saves plain text up to 128 KiB when you pause typing. Open the clock on desktop or **History** on Android to restore one of the ten previous autosaves on this device. Several short pauses can fill that history in one sitting. These local edits are separate from the short reminder you can leave on a tree.
+
+If two devices edit the same note offline, both versions stay available. Choose **Review versions** to read them before you decide which to keep. Android also lets you combine the text. A web link you follow from a note opens as its child.
+
+### Keep images available
+
+Import JPEG, PNG, GIF or WebP files up to 32 MiB each. Very large dimensions can exceed the decode limit. Canopy copies the original into the profile and creates a preview. Tabs that use the same bytes share one copy. You can move the source file after import.
+
+With sync on, previews upload automatically. **Upload original images** is on by default. Turning it off stops future original uploads on this device. It leaves existing uploads in place and still sends previews. Each preview and original travels encrypted, separately from your trees. Update the [sync server](../server/README.md) to enable these transfers.
+
+Choose **On demand**, **Wi-Fi only** or **Always** for automatic downloads. Opening an image requests its original. Use **Keep offline** for one image or **Keep session images offline** for a whole group, including new images that join it. These choices apply to this device. An original needs to finish uploading before another device can download it.
+
+**Clear cached images** removes downloaded originals you haven't pinned. It keeps imports and previews. An image upload can wait for storage space while tabs and notes continue to sync.
+
 ## Sync across devices
 
-Sync is off by default. Linux and Android can use the same [Canopy sync server](../server/README.md). If your build has no preset address, ask the person who runs your server for the URL. You can also run your own. Canopy encrypts your trees, bookmarks, Canopy vault logins, and reading memory captures on your device before upload, so the server stores only encrypted items and account metadata. Reading memory sync caps each capture at 32 KiB within a 2 MiB aggregate synced capture budget. Larger captures stay on the device where you read them. When the 2 MiB budget fills, older captures prune from sync while local copies remain searchable on the device that saved them.
+Sync is off by default. Linux and Android can use the same [Canopy sync server](../server/README.md). If your build has no preset address, ask the person who runs your server for the URL. You can also run your own. Canopy encrypts your named sessions, trees, note text, images, bookmarks, Canopy vault logins and reading memory captures on your device before upload, so the server stores only encrypted items and account metadata. Reading memory sync caps each capture at 32 KiB within a 2 MiB aggregate synced capture budget. Larger captures stay on the device where you read them. When the 2 MiB budget fills, older captures prune from sync while local copies remain searchable on the device that saved them.
+
+**Before you upgrade**, back up each profile, update the sync server, then update the paired apps before you open the new desktop version. Older builds cannot open a profile after the upgrade to schema 24.
+
+On first launch the desktop imports existing session folders. If sync is on, it can send those folders right away. An older app pauses all incoming changes from that device, including ordinary tabs, when it reaches a session, note or image that needs sync reader 4. Update the older app to resume.
 
 For both sync codes and email accounts, use the final HTTPS address. Canopy no longer follows redirects. If your old address redirects, ask the server operator for the direct address.
 

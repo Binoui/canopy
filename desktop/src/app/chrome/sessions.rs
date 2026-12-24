@@ -561,7 +561,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         next.closed.clone_from(&self.organization.closed);
-        if let Err(e) = next.save(&self.dir) {
+        if let Err(e) = next
+            .save(&self.dir)
+            .and_then(|()| self.update_sessions(&next.layout))
+        {
             self.notice(format!("Could not save sidebar changes. {e}"));
         } else {
             let old = std::mem::replace(&mut self.organization, next);
@@ -1293,7 +1296,7 @@ impl Shell {
                 .id(format!("rename-page-{id}"))
                 .child(
                     row.pl(px(8.))
-                        .child(self.site_icon(&visit.url, 16., cx))
+                        .child(self.visit_icon(visit, 16., cx))
                         .child(self.inline_name(input, cx)),
                 )
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
@@ -1355,7 +1358,7 @@ impl Shell {
                 let peek = self.peek(self.organization.visible_tabs(tree));
                 r.tooltip(move |_, cx| cx.new(|_| Tip(peek.clone())).into())
             })
-            .child(self.site_icon(&visit.url, 16., cx))
+            .child(self.visit_icon(visit, 16., cx))
             .when(self.forest.is_waiting(id), |r| {
                 r.child(div().rounded_full().bg(rgb(c.waiting)).size(px(5.)))
             })

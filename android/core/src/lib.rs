@@ -22,6 +22,7 @@ mod profiles;
 mod search;
 mod sync;
 mod vault;
+mod workspace;
 
 pub use blocking::*;
 pub use discovery::*;
@@ -31,6 +32,7 @@ pub use profiles::*;
 pub use search::*;
 pub use sync::*;
 pub use vault::*;
+pub use workspace::*;
 
 uniffi::setup_scaffolding!();
 
@@ -299,6 +301,9 @@ pub enum EngineFailure {
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum BrowserInput {
+    Workspace {
+        action: WorkspaceAction,
+    },
     Resume,
     DetachHost,
     LiveLimit {
@@ -668,6 +673,7 @@ pub enum Status {
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct PageBadge {
+    pub kind: TabKind,
     pub id: PageId,
     pub name: String,
     pub url: String,
@@ -802,6 +808,7 @@ impl BrowserInput {
     fn parse(self) -> Result<Option<views::Input>, BrowserError> {
         let web = |url: &str| Url::parse(url).ok();
         Ok(Some(match self {
+            Self::Workspace { action } => views::Input::Workspace(action.parse()?),
             Self::Resume => views::Input::Resume,
             Self::DetachHost => views::Input::DetachHost,
             Self::LiveLimit { limit } => views::Input::LiveLimit(limit as usize),
@@ -1449,10 +1456,16 @@ impl From<views::PageBadge> for PageBadge {
             site,
         }: views::PageBadge,
     ) -> Self {
+        let kind = TabKind::from(canopy::browser::tab_kind(&url));
         Self {
+            kind,
             id: id.into(),
             name,
-            url: url.into(),
+            url: if kind == TabKind::Web {
+                url.into()
+            } else {
+                String::new()
+            },
             site,
         }
     }

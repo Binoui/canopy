@@ -1975,3 +1975,216 @@ fn move_undone_names_nobody_when_senders_mix() {
     let (sender, _) = move_undone_sender(true);
     assert_eq!(sender, None);
 }
+
+#[test]
+fn workspace_sessions_survive_import_concurrent_edits_and_ungroup() {
+    use crate::browser::{NamedSession, SessionId};
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let one = TreeId(a.commit_root("https://a.test/", "A"));
+    let two = TreeId(a.commit_root("https://b.test/", "B"));
+    let mut group = NamedSession {
+        id: SessionId::fresh(),
+        title: "Trip".into(),
+        trees: vec![one, two],
+    };
+    a.b.import_sessions(&[group.clone()]).unwrap();
+    a.b.import_sessions(&[NamedSession {
+        id: SessionId::fresh(),
+        ..group.clone()
+    }])
+    .unwrap();
+    a.push();
+    assert!(b.pull().forest_changed);
+    let initial = b.b.named_sessions().unwrap();
+    assert_eq!(initial, vec![group.clone()]);
+    group.title = "Holiday".into();
+    a.b.update_sessions(&initial, &[group.clone()]).unwrap();
+    let mut moved = initial.clone();
+    moved[0].trees.remove(0);
+    b.b.update_sessions(&initial, &moved).unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    group.trees = vec![two];
+    for d in [&a, &b] {
+        assert_eq!(d.b.named_sessions().unwrap(), vec![group.clone()]);
+    }
+    b.b.update_sessions(&[group], &[]).unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.b.named_sessions().unwrap().is_empty());
+    assert!(a.has(one.root()) && a.has(two.root()));
+}
+
+#[test]
+fn workspace_notes_keep_both_offline_edits_and_resolve_explicitly() {
+    use crate::browser::{tab_kind, NavigationTarget, TabKind};
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let parent = a.commit_root("https://a.test/", "A");
+    let id =
+        a.b.create_note(NavigationTarget::ChildOf(parent), "List\n\n  red")
+            .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    let v = b.b.visit(id).unwrap();
+    assert_eq!(v.parent, Some(parent));
+    assert_eq!(tab_kind(&v.url), TabKind::Note);
+    let start = b.b.note_versions(id).unwrap().remove(0);
+    assert_eq!(start.text, "List\n\n  red");
+    let av = a.b.save_note(id, &start.revision, "List\nblue").unwrap();
+    b.b.save_note(id, &start.revision, "List\ngreen").unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    let versions = a.b.note_versions(id).unwrap();
+    assert_eq!(versions, b.b.note_versions(id).unwrap());
+    assert_eq!(versions.len(), 2);
+    assert!(versions.contains(&av));
+    let ids = versions
+        .iter()
+        .map(|n| n.revision.clone())
+        .collect::<Vec<_>>();
+    b.b.resolve_note(id, &ids, "List\nblue\ngreen").unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    let merged = a.b.note_versions(id).unwrap();
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].text, "List\nblue\ngreen");
+    assert_eq!(merged, b.b.note_versions(id).unwrap());
+}
+
+#[test]
+fn workspace_undo_restores_group_and_note_after_snapshot() {
+    use crate::browser::{NamedSession, NavigationTarget, SessionId};
+    let (sim, mut a, mut b) = pair((0, 0));
+    let note =
+        a.b.create_note(NavigationTarget::Root, "Title\nLossless 100%")
+            .unwrap();
+    let group = NamedSession {
+        id: SessionId::fresh(),
+        title: "One".into(),
+        trees: vec![TreeId(note)],
+    };
+    a.b.update_sessions(&[], &[group]).unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(b.b.matching_visits("100%", 1).unwrap()[0].id, note);
+    let v = b.b.note_versions(note).unwrap().remove(0);
+    b.b.save_note(note, &v.revision, "Adjusted").unwrap();
+    assert_eq!(b.b.note_history(note).unwrap(), [v.text]);
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.delete(note));
+    a.take_snapshot();
+    b.pull();
+    assert!(b.b.named_sessions().unwrap().is_empty());
+    assert!(b.b.note_versions(note).is_err());
+    let count: i64 =
+        b.b.connection
+            .query_row("SELECT count(*) FROM note_history", [], |row| row.get(0))
+            .unwrap();
+    assert_eq!(count, 0);
+    assert!(a.undo());
+    a.take_snapshot();
+    let mut c = sim.device("C", 0);
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    for d in [&a, &b, &c] {
+        let sessions = d.b.named_sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        let id = sessions[0].trees[0].root();
+        assert_ne!(id, note);
+        assert_eq!(d.b.note_versions(id).unwrap()[0].text, "Adjusted");
+    }
+}
+
+#[test]
+fn workspace_note_stale_editor_forks_once_and_rejects_oversize_atomically() {
+    use crate::browser::{Navigation, NavigationTarget, Visibility};
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let id = a.b.create_note(NavigationTarget::Root, "one").unwrap();
+    let mut nav = Navigation::default();
+    a.b.select_native(&mut nav, id, Visibility::Selected)
+        .unwrap();
+    assert_eq!(a.b.current_id().unwrap(), Some(id));
+    let base = a.b.note_versions(id).unwrap()[0].revision.clone();
+    a.b.save_note(id, &base, "two").unwrap();
+    let mut fork = a.b.save_note(id, &base, "three").unwrap();
+    for i in 0..15 {
+        fork =
+            a.b.save_note(id, &fork.revision, &format!("edit {i}"))
+                .unwrap();
+    }
+    assert!(a
+        .b
+        .save_note(id, &fork.revision, &"x".repeat(128 * 1024 + 1))
+        .is_err());
+    assert_eq!(a.b.note_history(id).unwrap().len(), 10);
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(b.b.note_versions(id).unwrap().len(), 2);
+    assert!(b.b.note_versions(id).unwrap().contains(&fork));
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn workspace_large_initial_library_uses_batches_and_does_not_replace_a_stream() {
+    use crate::browser::NavigationTarget;
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let mut ids = Vec::new();
+    for n in 0..31 {
+        ids.push(
+            a.b.create_note(
+                NavigationTarget::Root,
+                &format!("Note {n}\n{}", "x".repeat(128 * 1024 - 12)),
+            )
+            .unwrap(),
+        );
+    }
+    let pass = Pass::for_test();
+    assert!(a
+        .b
+        .ledger_plan_snapshot(&pass, false, true)
+        .unwrap()
+        .is_none());
+    assert!(a.push() >= 4);
+    b.pull();
+    assert!(a
+        .b
+        .ledger_plan_snapshot(&pass, false, false)
+        .unwrap()
+        .is_none());
+    assert_eq!(a.push(), 0);
+    for id in ids {
+        assert_eq!(
+            a.b.note_versions(id).unwrap(),
+            b.b.note_versions(id).unwrap()
+        );
+    }
+}
+
+#[test]
+fn workspace_links_and_native_destinations_survive_reopening() {
+    use crate::browser::{Navigation, NavigationTarget, Visibility};
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let note =
+        a.b.create_note(NavigationTarget::Root, "Kitchen\nTry this one")
+            .unwrap();
+    let mut nav = Navigation::default();
+    a.b.select_native(&mut nav, note, Visibility::Selected)
+        .unwrap();
+    assert_eq!(a.b.preview(note).unwrap().snippet, "Try this one");
+    let child =
+        a.b.plant(Some(note), &[Url::parse("https://wood.example/").unwrap()])
+            .unwrap()[0]
+            .id;
+    let addr = a.b.restore(&mut nav, note).unwrap();
+    assert!(a
+        .b
+        .navigate(&mut nav, addr, NavigationTarget::Root)
+        .is_err());
+    let ticket = nav.pending_ticket().unwrap();
+    nav.started(ticket);
+    assert!(a
+        .b
+        .commit_load(
+            &mut nav,
+            ticket,
+            Url::parse("https://wood.example/").unwrap(),
+            Visibility::Selected
+        )
+        .is_err());
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(b.b.visit(child).unwrap().parent, Some(note));
+    assert_eq!(b.b.preview(note).unwrap().title, "Kitchen");
+    assert_converged(&[&a, &b]);
+}

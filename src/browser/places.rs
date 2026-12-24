@@ -1249,6 +1249,7 @@ pub struct Deleted {
     heads: Vec<(VisitId, Option<VisitId>)>,
     visits: std::collections::HashSet<VisitId>,
     tables: Vec<Rows>,
+    content: Box<super::workspace::RemovedContent>,
     /// Surviving arrivals whose `from` the delete nulled, by uid, with the page they came from.
     nulled: Vec<(String, String)>,
     declined: Vec<String>,
@@ -1650,6 +1651,7 @@ impl Browser {
             "UPDATE session SET current_id=NULL WHERE current_id IN deleting",
             [],
         )?;
+        let content = super::workspace::remove_content(&tx)?;
         tx.execute("DELETE FROM tree_state WHERE root_id IN deleting", [])?;
         for key in &declined {
             tx.execute("DELETE FROM declined_suggestions WHERE key=?1", [key])?;
@@ -1665,6 +1667,7 @@ impl Browser {
                 heads,
                 visits,
                 tables,
+                content: Box::new(content),
                 nulled,
                 declined,
                 retargeted,
@@ -1724,6 +1727,7 @@ impl Browser {
         for table in &deleted.tables {
             table.restore_fresh(&tx, &id_map, me)?;
         }
+        deleted.content.restore(&tx, &copies)?;
         for (uid, from) in &deleted.nulled {
             let mapped = id_map.get(from).unwrap_or(from);
             tx.execute(
@@ -1987,7 +1991,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            23
+            24
         );
         assert_eq!(
             b.connection
@@ -2033,7 +2037,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            23
+            24
         );
         assert!(!b
             .connection
@@ -2862,7 +2866,7 @@ mod tests {
                 inst.connection
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                23
+                24
             );
             assert_eq!(
                 inst.connection
@@ -3349,7 +3353,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            23
+            24
         );
         let root = VisitId(ulid::Ulid::new());
         assert!(fresh
@@ -3390,8 +3394,8 @@ mod tests {
                 b.connection
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                23,
-                "{version_label} must upgrade to schema 23"
+                24,
+                "{version_label} must upgrade to schema 24"
             );
             assert_eq!(
                 b.visit(tab_root).unwrap().seat,
@@ -3488,7 +3492,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            23
+            24
         );
         assert_eq!(
             upgraded.visit(opaque_pinned_root).unwrap().seat,

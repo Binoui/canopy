@@ -98,7 +98,7 @@ internal fun ContinueSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SiteIcon(pictures, other.resume.site, 23.dp)
+                PageIcon(pictures, other.resume, 23.dp)
                 ShortLabel(other.tree.name, other.resume.displayName, Modifier.weight(1f))
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.widthIn(max = 105.dp)) {
                     Text(other.device ?: other.whenLabel, style = type.labelSmall, maxLines = 1,
@@ -124,7 +124,7 @@ private fun ContinuePage(page: PageBadge, pictures: MapPictures, status: String?
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            SiteIcon(pictures, page.site, 19.dp)
+            PageIcon(pictures, page, 19.dp)
             Text(page.displayName, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium, fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal)
             if (status != null) Text(status, style = MaterialTheme.typography.labelSmall,

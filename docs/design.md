@@ -1,10 +1,10 @@
 # A forest of visits
 
-Canopy keeps the context of a browsing session. A visit has a URL, a title and an optional parent. Each root starts a tree.
+Canopy keeps the context of a browsing session. A visit has a title, an optional parent and a destination. Its destination is a web page, a note or an image. Each root starts a tree.
 
 On the GPUI desktop, **New tree** (Ctrl+N) starts an independent tree. **New branch** (Ctrl+T) starts a separate navigation history in the current tree. Both open **New page**. Following a link replaces the current visit in that tab, even when a link after Back creates a fork. Opening a background link adds a tab to the same tree. A single tab takes one row. An arrow on the first row folds the linked tabs.
 
-A session is an optional named group of trees. The sidebar stores an ordered list of standalone trees and groups in the profile’s `sessions.json`. Each tree has one place in that list. Dragging a tree onto another creates a session. Grouping and ungrouping preserve visit IDs, parents, tabs, and panes. Dragging an indented branch to another tree moves its subtree under the destination root. The existing `sidebar.json` keeps linked tab order, tree folds, and navigation boundaries. Session membership and names stay on this device.
+A session is an optional named group of trees. The shared database owns session names and membership. The desktop sidebar caches its ordered list of standalone trees and groups in the profile’s `sessions.json`. Each tree has one place in that list. Dragging a tree onto another creates a session. Grouping and ungrouping preserve visit IDs, parents, tabs, and panes. Dragging an indented branch to another tree moves its subtree under the destination root. The existing `sidebar.json` keeps linked tab order, tree folds, and navigation boundaries. Folds and sidebar positions stay on this device.
 
 Map shows the current tree or all trees in its session. A closed tree stays on the session map while another member is open. Reopening a member from Map or History restores its place. Only navigation adds edges between visits.
 
@@ -13,6 +13,14 @@ On Android, Open tabs groups the tabs on this device by session. Map shows the c
 In the GTK Left layout each open tree is a browsing session. The compact outline keeps pinned, active, waiting and playing pages and the forks connecting them. Open trees sits above the outline in tab order. The list and outline scroll independently so switching trees keeps each row in place. Each row shows the resume page or site, its icon and up to two other sites, prioritizing pinned pages. Search and preview fetch the remaining page titles on demand. The Top layout keeps its two rows.
 
 Schema 22 adds a local `visits.branch_start` flag. A separate path in an existing tree stores its first page under the tree root for membership. The GTK outline and Back, Forward and sibling navigation use the logical parent, which is absent at that boundary. Following a link, starting from the current page or starting from a pin creates an ordinary child. A reparenting clears the flag. Tree membership and page pins continue to sync. Other devices see that starting page as a child of the root.
+
+Schema 24 adds a receipt for the one-time desktop session import and a local history of the ten previous note edits. A session has a stable ID. A separate record for each tree lifetime tracks membership. Moving a tree on one device and renaming its session on another are independent writes. An ungrouped tree keeps its pages and history.
+
+The browser stores local destinations as checked identifiers in the visit address column. New web navigations still accept only HTTP and HTTPS. A native pane publishes the selected visit in the same navigation history without loading its content into a web engine. An image address names the digest of the stored bytes. A note address names a document shared across moves and Undo.
+
+Sync reader 4 recognizes the new records. Each writer updates its own note version and records the versions it has seen. Concurrent versions remain available until a user chooses how to combine them. An oversized note collection travels in batches. The server keeps the previous complete snapshot until it can accept a new one.
+
+Each profile stores imported image bytes and previews next to its database in `forest.sqlite3.images`. A hash identifies identical imports. The transfer worker uses account-specific opaque IDs, authenticated encryption and a separate quota. A missing original does not block the rest of the tree. Session pins follow membership on this device. The client can request removal of a synced object after 30 days without a reference, once it has pulled all available changes and verified the known deletions were acknowledged. Imported originals that have never uploaded stay local.
 
 Schema 23 adds an optional `tree_state.note`. A tree's name and note sync independently. Clearing a note writes a null value so the removal reaches other devices.
 

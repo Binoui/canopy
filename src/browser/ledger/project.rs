@@ -63,7 +63,6 @@ pub(crate) fn load_snapshot(conn: &Connection) -> Result<LedgerSnapshot> {
     while let Some(row) = rows.next()? {
         let entity_raw: String = row.get(0)?;
         let field_raw: String = row.get(1)?;
-        let value_raw: String = row.get(2)?;
         let stamp = Stamp {
             ms: row.get(3)?,
             n: row.get(4)?,
@@ -74,6 +73,10 @@ pub(crate) fn load_snapshot(conn: &Connection) -> Result<LedgerSnapshot> {
         if snap.max_stamp.is_none_or(|cur| pair > cur) {
             snap.max_stamp = Some(pair);
         }
+        if field_raw == Field::Workspace.name() {
+            continue;
+        }
+        let value_raw: String = row.get(2)?;
         let entity = Entity::decode(&entity_raw)?;
         let (field, val) = Value::decode(&field_raw, &value_raw)?;
         let Some(field) = field else {

@@ -138,7 +138,7 @@ impl Shell {
                     .gap(px(7.))
                     .text_color(rgb(c.muted))
                     .child("From")
-                    .child(self.site_icon(&v.url, 12., cx))
+                    .child(self.visit_icon(v, 12., cx))
                     .child(label(v.label().to_owned())),
             );
         }
@@ -173,6 +173,9 @@ impl Shell {
                         )
                     }),
             );
+        }
+        if p.start() {
+            pane = pane.child(self.native_actions(p.scope, width, cx));
         }
         if let Some(layout) = &p.launcher {
             pane = pane.child(self.launcher_view(
@@ -495,7 +498,7 @@ impl Shell {
                     .gap(px(12.))
                     .px(px(12.))
                     .when(selected, |s| s.bg(rgb(c.active)))
-                    .when(!narrow, |s| s.child(self.site_icon(&v.url, 16., cx)))
+                    .when(!narrow, |s| s.child(self.visit_icon(v, 16., cx)))
                     .child(
                         stack()
                             .flex_1()
@@ -504,7 +507,14 @@ impl Shell {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM),
                             )
-                            .child(label(v.url.to_string()).text_color(rgb(c.muted))),
+                            .child(
+                                label(match tab_kind(&v.url) {
+                                    TabKind::Web => v.url.to_string(),
+                                    TabKind::Note => "Note".into(),
+                                    TabKind::Image => "Image".into(),
+                                })
+                                .text_color(rgb(c.muted)),
+                            ),
                     )
                     .when(selected && !narrow, |s| s.child(c.shortcut("Enter"))),
                 )
@@ -539,7 +549,7 @@ impl Shell {
                 let v = self.forest.visit(*id).unwrap();
                 let t = self.forest.tree(self.forest.tree_of(*id).unwrap()).unwrap();
                 (
-                    self.site_icon(&v.url, 16., cx),
+                    self.visit_icon(v, 16., cx),
                     self.page_label(*id),
                     t.title.clone(),
                 )

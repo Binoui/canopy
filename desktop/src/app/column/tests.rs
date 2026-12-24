@@ -492,3 +492,65 @@ fn undoing_a_move_keeps_a_newer_close_in_another_tree() -> Result<()> {
     assert!(!reopened.is_waiting(queued));
     Ok(())
 }
+
+#[test]
+fn legacy_sessions_keep_closed_trees_folds_and_ids_across_restart() -> Result<()> {
+    let (mut tree, first, url) = start()?;
+    let profile = tempfile::tempdir()?;
+    let dir = profile.path();
+    let next = tree.browser.add_roots(&[url.join("next")?])?[0];
+    let second = tree.forest()?.tree_of(next).unwrap();
+    assert!(tree.browser.close_tab(first)?.is_some());
+    let legacy = serde_json::json!([{"Group": {
+        "title": "Trip", "trees": [second, first], "folded": true
+    }}]);
+    fs::write(dir.join(SESSIONS), legacy.to_string())?;
+    let forest = tree.forest()?;
+    let sidebar = Organization::open(dir, &mut tree.browser, &forest)?;
+    let group = sidebar.layout.group(first).unwrap();
+    assert!(group.folded);
+    assert_eq!(group.trees, [second, first]);
+    let mut shared = tree.browser.named_sessions()?;
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0].title, "Trip");
+    assert_eq!(
+        shared[0].trees.iter().copied().collect::<HashSet<_>>(),
+        HashSet::from([first, second])
+    );
+    let before = shared.clone();
+    shared[0].title = "Renamed elsewhere".into();
+    tree.browser.update_sessions(&before, &shared)?;
+
+    let mut reopened = Organization::open(dir, &mut tree.browser, &forest)?;
+    reopened
+        .layout
+        .apply_sessions(tree.browser.named_sessions()?);
+    assert_eq!(tree.browser.named_sessions()?, shared);
+    let group = reopened.layout.group(second).unwrap();
+    assert_eq!(group.title, "Renamed elsewhere");
+    assert!(group.folded);
+    assert_eq!(group.trees, [second, first]);
+    Ok(())
+}
+
+#[test]
+fn malformed_layout_does_not_consume_the_legacy_import() -> Result<()> {
+    let (mut tree, id, _) = start()?;
+    let profile = tempfile::tempdir()?;
+    let dir = profile.path();
+    let forest = tree.forest()?;
+    let invalid =
+        serde_json::json!([{"Group": {"title": "Bad", "trees": [id, id], "folded": false}}]);
+    for data in ["[{".to_owned(), invalid.to_string()] {
+        fs::write(dir.join(SESSIONS), data)?;
+        let mut sidebar = Organization::open(dir, &mut tree.browser, &forest)?;
+        sidebar.reconcile(&forest);
+        sidebar.save(dir)?;
+        assert!(tree.browser.named_sessions()?.is_empty());
+    }
+    let legacy = serde_json::json!([{"Group": {"title": "Trip", "trees": [id], "folded": false}}]);
+    fs::write(dir.join(SESSIONS), legacy.to_string())?;
+    Organization::open(dir, &mut tree.browser, &forest)?;
+    assert_eq!(tree.browser.named_sessions()?[0].trees, [id]);
+    Ok(())
+}

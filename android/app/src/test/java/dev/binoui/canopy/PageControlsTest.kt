@@ -13,6 +13,7 @@ import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.FailureReason
 import uniffi.canopy_android.PageBadge
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.SavedCaptureSummary
 import uniffi.canopy_android.Showing
@@ -175,7 +176,7 @@ class PageControlsTest {
     fun savedTextPageRequiresBothPageAndHasSavedText() {
         val view = ViewKey(1uL)
         val pageId = PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV")
-        val badge = PageBadge(pageId, "Example", "https://example.org/", "example.org")
+        val badge = PageBadge(TabKind.WEB, pageId, "Example", "https://example.org/", "example.org")
         val base = Showing(
             view = view,
             document = DocumentKey(view, pageId, 1uL),

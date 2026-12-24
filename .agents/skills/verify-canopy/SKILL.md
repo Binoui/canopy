@@ -72,7 +72,7 @@ $V db "SELECT id,parent_id,title,url FROM visits JOIN session ON current_id=id" 
 $V db "SELECT root_id,last_visit_id,name,place,position,pinned FROM tree_state" 04-trees
 ```
 
-The seed expects schema 23. `tree_state.place='tab'` means an open **tree** on GPUI. `visits.opened_at IS NULL` marks an unopened page. `later_at` marks an opened page kept for later. Allow writes to commit. Never modify the database to set up a journey.
+The seed expects schema 24. `tree_state.place='tab'` means an open **tree** on GPUI. `visits.opened_at IS NULL` marks an unopened page. `later_at` marks an opened page kept for later. Allow writes to commit. Never modify the database to set up a journey.
 
 GPUI also keeps local files beside `forest.sqlite3`. Read the relevant one after the action that creates it. In Bash, use the run's own paths.
 
@@ -81,7 +81,7 @@ source <("$V" env)
 jq '{tabs,labels,hidden}' "$RUN/data/sidebar.json" > "$EVIDENCE/05-sidebar.json"
 ```
 
-`tabs` maps tree roots to ordered visit IDs. `sessions.json` holds the sidebar order and named sessions. Page nicknames are in `labels`. For pane slots and split positions, run `$V quit` before reading `page-splits.json`. GPUI saves the layout on shutdown. Look in `favorites.json` for sidebar favorites and `launcher.json` for shortcut pins and sort order. Copy relevant evidence before teardown.
+`tabs` maps tree roots to ordered visit IDs. `sessions.json` keeps the local order and folds of named sessions. The database holds their shared titles and membership. Page nicknames are in `labels`. For pane slots and split positions, run `$V quit` before reading `page-splits.json`. GPUI saves the layout on shutdown. Look in `favorites.json` for sidebar favorites and `launcher.json` for shortcut pins and sort order. Copy relevant evidence before teardown.
 
 On GPUI and GTK, `$V cli session --json` reads the shown page and trees. Add `--text` for visible text. See [Canopy session](../canopy-session/SKILL.md) for the other commands. Use `$V cli WORD ARGS...` for supported command lines on the run's binary. It supplies the private data and runtime directories.
 

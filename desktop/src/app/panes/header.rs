@@ -5,7 +5,7 @@ use gpui::Stateful;
 pub(crate) enum PaneAction {
     Address(u32),
     Reload(u32),
-    Add(u32),
+    Add(VisitId),
     Switch,
     Maximize(VisitId),
     Restore,
@@ -41,10 +41,16 @@ impl PaneAction {
                 }
             }
             Self::Reload(doc) => shell.history_for(doc, Act::Reload, cx),
-            Self::Add(doc) => {
-                if shell.focus_document(doc, cx) {
-                    shell.begin_add(cx);
+            Self::Add(visit) => {
+                if shell.is_native(visit) {
+                    shell.focus_native(visit, cx);
+                } else if !shell
+                    .doc_for(visit)
+                    .is_some_and(|doc| shell.focus_document(doc, cx))
+                {
+                    return;
                 }
+                shell.begin_add(cx);
             }
             Self::Switch => shell.switch_pane(cx),
             Self::Maximize(visit) => shell.toggle_maximize(visit, cx),
@@ -112,7 +118,13 @@ impl Shell {
         cx: &Context<Self>,
     ) -> [Stateful<Div>; 2] {
         let c = chrome::colors(cx);
-        let doc = pane.or_else(|| self.reference_input()).or(self.document);
+        let native = page
+            .filter(|p| tab_kind(&p.url) != TabKind::Web)
+            .map(|p| p.id);
+        let doc = pane
+            .or_else(|| self.reference_input())
+            .or(self.document)
+            .filter(|_| native.is_none());
         let (back, forward) = self.history_available(doc, page);
         let arrow = |name, tip, available, action: fn() -> Act| {
             let color = if available { c.text } else { c.faint };
@@ -120,7 +132,10 @@ impl Shell {
                 .child(chrome::icon(name, 16., color))
                 .when(available, |button| {
                     button.on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(doc) = pane {
+                        if let Some(id) = native {
+                            s.focus_native(id, cx);
+                            s.page_command(action(), cx);
+                        } else if let Some(doc) = pane {
                             s.history_for(doc, action(), cx);
                         } else {
                             s.page_command(action(), cx);
@@ -214,6 +229,7 @@ impl Shell {
 
     pub(super) fn pane_options(
         &self,
+        visit: VisitId,
         doc: u32,
         rect: Bounds<Pixels>,
         menu: Vec<PaneAction>,
@@ -222,7 +238,10 @@ impl Shell {
         control(doc, "more", "More actions", true, cx)
             .child(chrome::icon("more", 16., chrome::colors(cx).muted))
             .on_click(cx.listener(move |s, _, _, cx| {
-                if s.focus_document(doc, cx) {
+                if s.is_native(visit) {
+                    s.focus_native(visit, cx);
+                    s.pane_menu(rect, &menu, cx);
+                } else if s.focus_document(doc, cx) {
                     s.pane_menu(rect, &menu, cx);
                 }
             }))
@@ -231,16 +250,17 @@ impl Shell {
     pub(super) fn pane_header(
         &self,
         visit: VisitId,
-        doc: u32,
+        document: Option<u32>,
         rect: Bounds<Pixels>,
         first: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         use PaneAction::*;
         let c = chrome::colors(cx);
-        let reference = self.reference_doc() == Some(doc);
+        let doc = document.unwrap_or_default();
+        let reference = self.reference_visit() == Some(visit);
         let focused = self.mode.pane_launcher().is_none()
-            && self.reference_input().or(self.document) == Some(doc);
+            && self.focused_page().is_some_and(|v| v.id == visit);
         let pair = self.pair();
         let detached = if reference {
             self.has_window_reference()
@@ -278,23 +298,45 @@ impl Shell {
         } else if !detached {
             bar = bar.child(chrome::pane_number("3", focused, cx).mx(px(4.)));
         }
-        bar = bar.children(self.history_buttons(Some(doc), self.forest.visit(visit), cx));
-        bar = bar.child(
-            self.pane_identity(visit, doc, cx)
-                .h(px(34.))
-                .mx(px(2.))
-                .px(px(if width >= 320. { 6. } else { 2. }))
-                .on_click(cx.listener(move |s, _, _, cx| Address(doc).run(s, cx))),
-        );
-        if width >= 320. {
-            bar = bar.child(action_button(doc, Reload(doc), false, cx));
+        bar = bar.children(self.history_buttons(document, self.forest.visit(visit), cx));
+        if let Some(doc) = document {
+            bar = bar.child(
+                self.pane_identity(visit, doc, cx)
+                    .h(px(34.))
+                    .mx(px(2.))
+                    .px(px(if width >= 320. { 6. } else { 2. }))
+                    .on_click(cx.listener(move |s, _, _, cx| Address(doc).run(s, cx))),
+            );
+            if width >= 320. {
+                bar = bar.child(action_button(doc, Reload(doc), false, cx));
+            } else {
+                menu.push(Reload(doc));
+            }
+            if self.document == Some(doc) {
+                bar = self.page_indicators(bar, width, cx);
+            }
         } else {
-            menu.push(Reload(doc));
+            let title = self.page_label(visit);
+            bar = bar.child(
+                div()
+                    .id("native-title")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| s.focus_native(visit, cx)))
+                    .child(self.visit_icon(self.forest.visit(visit).unwrap(), 16., cx))
+                    .child(
+                        div()
+                            .truncate()
+                            .min_w_0()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    ),
+            );
         }
-        if self.document == Some(doc) {
-            bar = self.page_indicators(bar, width, cx);
-        }
-
         let mut tools = Vec::new();
         if detached {
             if !reference {
@@ -306,13 +348,13 @@ impl Shell {
             bar = bar.child(action_button(doc, Switch, false, cx));
             tools.push(Restore);
         } else if !reference && pair.is_none() {
-            tools.push(Add(doc));
+            tools.push(Add(visit));
         } else {
             if self.can_add_third() || (self.parked_third() && self.other_side().is_some()) {
                 if width >= 440. {
-                    bar = bar.child(action_button(doc, Add(doc), false, cx));
+                    bar = bar.child(action_button(doc, Add(visit), false, cx));
                 } else {
-                    menu.push(Add(doc));
+                    menu.push(Add(visit));
                 }
             }
             if pair.is_some_and(Pair::complete) {
@@ -330,12 +372,13 @@ impl Shell {
             menu.push(Switch);
         }
         menu.push(Map(detached));
-        bar = bar.child(self.pane_options(doc, rect, menu, cx));
+        bar = bar.child(self.pane_options(visit, doc, rect, menu, cx));
         bar.children(
             tools
                 .into_iter()
                 .map(|action| action_button(doc, action, width >= 440., cx)),
         )
         .when(first, |bar| bar.child(self.profile_button(cx)))
+        .id(visit.to_string())
     }
 }

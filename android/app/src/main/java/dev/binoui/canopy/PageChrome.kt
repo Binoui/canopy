@@ -101,6 +101,8 @@ internal fun PageMenuSheet(
     onHistory: () -> Unit,
     onElsewhere: () -> Unit,
     onNewBranch: () -> Unit,
+    onAddNote: () -> Unit,
+    onAddImage: () -> Unit,
     onCloseBranch: () -> Unit,
     onTree: () -> Unit,
     onMap: () -> Unit,
@@ -118,6 +120,7 @@ internal fun PageMenuSheet(
     onSettings: () -> Unit,
 ) {
     val activeUrl = activePageUrl(showing)
+    val native = showing.page?.isNative == true
     val forward = showing.forward
     val siteBlocking = siteBlockingControl(showing)
     val savedPage = savedTextPage(showing)
@@ -147,117 +150,128 @@ internal fun PageMenuSheet(
                         }
                     },
                 )
-                if (loading) {
+                if (native) {
+                    QuickActionButton("+", "Note", true, modifier = Modifier.weight(1f), onClick = onAddNote)
+                    QuickActionButton("+", "Image", true, modifier = Modifier.weight(1f), onClick = onAddImage)
+                } else {
+                    if (loading) {
+                        QuickActionButton(
+                            symbol = "✕",
+                            label = "Stop",
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                dismiss()
+                                onViewAct(ViewAct.Stop)
+                            },
+                        )
+                    } else {
+                        QuickActionButton(
+                            symbol = "↻",
+                            label = "Reload",
+                            enabled = showing.page != null || showing.status is Status.Failed,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                dismiss()
+                                onViewAct(ViewAct.Reload)
+                            },
+                        )
+                    }
                     QuickActionButton(
-                        symbol = "✕",
-                        label = "Stop",
-                        enabled = true,
+                        symbol = if (showing.bookmarked) "★" else "☆",
+                        label = if (showing.bookmarked) "Bookmarked" else "Bookmark",
+                        enabled = showing.page != null,
+                        selected = showing.bookmarked,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             dismiss()
-                            onViewAct(ViewAct.Stop)
+                            onViewAct(ViewAct.SetBookmark(!showing.bookmarked))
                         },
                     )
-                } else {
                     QuickActionButton(
-                        symbol = "↻",
-                        label = "Reload",
-                        enabled = showing.page != null || showing.status is Status.Failed,
+                        symbol = "↗",
+                        label = "Share",
+                        enabled = activeUrl.isNotBlank(),
                         modifier = Modifier.weight(1f),
                         onClick = {
                             dismiss()
-                            onViewAct(ViewAct.Reload)
+                            onShare(activeUrl)
                         },
                     )
                 }
-                QuickActionButton(
-                    symbol = if (showing.bookmarked) "★" else "☆",
-                    label = if (showing.bookmarked) "Bookmarked" else "Bookmark",
-                    enabled = showing.page != null,
-                    selected = showing.bookmarked,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        dismiss()
-                        onViewAct(ViewAct.SetBookmark(!showing.bookmarked))
-                    },
-                )
-                QuickActionButton(
-                    symbol = "↗",
-                    label = "Share",
-                    enabled = activeUrl.isNotBlank(),
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        dismiss()
-                        onShare(activeUrl)
-                    },
-                )
             }
 
             showing.page?.let { page ->
                 PageMenuRow(if (showing.pinned) "Unpin page" else "Pin page", true) { onPin(page.id) }
                 PageMenuRow("Close tab", true) { onCloseTab(page.id) }
             }
-            if (showing.tree != null) PageMenuRow("Session map", true, onMap)
-            PageMenuRow("New session", true, onNewSession)
+            if (showing.tree != null) PageMenuRow("Tree map", true, onMap)
+            PageMenuRow("New tree", true, onNewSession)
             PageMenuRow("Elsewhere", true, onElsewhere)
             PageMenuRow("History", true, onHistory)
             showing.tree?.let { tree ->
                 PageMenuRow("Pages in ${tree.name}", true, onTree)
                 PageMenuRow("New branch", true, onNewBranch)
+                if (!native && showing.page != null) {
+                    PageMenuRow("Add child note", true, onAddNote)
+                    PageMenuRow("Add child image", true, onAddImage)
+                }
                 if (showing.canCloseBranch) PageMenuRow("Close branch", true, onCloseBranch)
                 if (showing.next != null) PageMenuRow("Waiting pages", true, onQueue)
-                PageMenuRow("Put away session", true, onPutAway)
+                PageMenuRow("Put away tree", true, onPutAway)
             }
             PageMenuRow("Islands and shelf", true, onLibrary)
             PageMenuRow("Bookmarks", true, onBookmarks)
-            PageMenuRow(
-                title = "Find in page",
-                enabled = showing.document != null,
-                onClick = {
-                    dismiss()
-                    onFind()
-                },
-            )
-            PageMenuRow(
-                title = "Remember selection",
-                enabled = showing.document != null,
-                onClick = {
-                    dismiss()
-                    onRememberSelection()
-                },
-            )
-            savedPage?.let { pageId ->
+            if (!native) {
                 PageMenuRow(
-                    title = "Read saved text",
-                    enabled = true,
-                    onClick = { onReadSavedText(pageId) },
-                )
-            }
-            PageMenuRow(
-                title = "Copy link",
-                enabled = activeUrl.isNotBlank(),
-                onClick = {
-                    dismiss()
-                    onCopy(activeUrl)
-                },
-            )
-            PageMenuToggleRow(
-                title = "Desktop site",
-                checked = showing.desktop,
-                onToggle = {
-                    dismiss()
-                    onViewAct(ViewAct.DesktopSite(!showing.desktop))
-                },
-            )
-            siteBlocking?.let { (document, blockedHere) ->
-                PageMenuToggleRow(
-                    title = "Block on this site",
-                    checked = blockedHere,
-                    onToggle = {
+                    title = "Find in page",
+                    enabled = showing.document != null,
+                    onClick = {
                         dismiss()
-                        onSiteBlocking(document, !blockedHere)
+                        onFind()
                     },
                 )
+                PageMenuRow(
+                    title = "Remember selection",
+                    enabled = showing.document != null,
+                    onClick = {
+                        dismiss()
+                        onRememberSelection()
+                    },
+                )
+                savedPage?.let { pageId ->
+                    PageMenuRow(
+                        title = "Read saved text",
+                        enabled = true,
+                        onClick = { onReadSavedText(pageId) },
+                    )
+                }
+                PageMenuRow(
+                    title = "Copy link",
+                    enabled = activeUrl.isNotBlank(),
+                    onClick = {
+                        dismiss()
+                        onCopy(activeUrl)
+                    },
+                )
+                PageMenuToggleRow(
+                    title = "Desktop site",
+                    checked = showing.desktop,
+                    onToggle = {
+                        dismiss()
+                        onViewAct(ViewAct.DesktopSite(!showing.desktop))
+                    },
+                )
+                siteBlocking?.let { (document, blockedHere) ->
+                    PageMenuToggleRow(
+                        title = "Block on this site",
+                        checked = blockedHere,
+                        onToggle = {
+                            dismiss()
+                            onSiteBlocking(document, !blockedHere)
+                        },
+                    )
+                }
             }
             PageMenuRow(
                 title = "Downloads",
@@ -434,6 +448,8 @@ internal fun SettingsSheet(
     onDownloads: () -> Unit,
     onPasswords: () -> Unit,
     onClearBrowsingData: () -> Unit,
+    browser: BrowserController,
+    revision: ULong,
 ) {
     val colors = MaterialTheme.colorScheme
     val choices = listOf(
@@ -471,6 +487,7 @@ internal fun SettingsSheet(
                     )
                 }
             }
+            ImagePreferences(browser, revision)
             SearchEngineSettingsSection(
                 selected = searchEngine,
                 onSelect = onSearchEngine,

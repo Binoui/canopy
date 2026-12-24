@@ -52,6 +52,20 @@ impl Shell {
         self.panes.reference.as_ref()?.page.view.visit()
     }
 
+    pub(crate) fn focused_reference(&self) -> Option<VisitId> {
+        let r = self.panes.reference.as_ref()?;
+        r.page
+            .view
+            .current()
+            .filter(|_| r.focus == Focus::Active && self.reference_visible())
+            .map(|doc| doc.visit)
+    }
+
+    pub(crate) fn reference_is_main(&self) -> bool {
+        self.reference_visit()
+            .is_some_and(|id| Some(id) == self.forest.current())
+    }
+
     pub(crate) fn reference_input(&self) -> Option<u32> {
         let r = self.panes.reference.as_ref()?;
         r.page
@@ -140,7 +154,7 @@ impl Shell {
     pub(crate) fn focus_float(&mut self, cx: &mut Context<Self>) {
         if self.reference_visible()
             && let Some(r) = &mut self.panes.reference
-            && let Some(doc) = r.page.doc
+            && r.page.view.current().is_some()
             && r.focus != Focus::Active
         {
             r.focus = Focus::Active;
@@ -148,7 +162,9 @@ impl Shell {
             self.panes.menu = None;
             self.menu = None;
             self.login_panel = None;
-            self.page.send(format!("refocus {doc}"));
+            if let Some(doc) = r.page.doc {
+                self.page.send(format!("refocus {doc}"));
+            }
             cx.notify();
         }
     }
@@ -204,7 +220,7 @@ impl Shell {
         if !pair.complete() || pair.valid(tree, &self.forest) {
             return;
         }
-        let Some(visit) = self.reference_doc().and(self.reference_visit()) else {
+        let Some(visit) = self.reference_visit() else {
             return;
         };
         for side in 0..2 {
@@ -234,7 +250,16 @@ impl Shell {
                 .iter()
                 .any(|p| p.document == doc && p.is_open(&self.forest))
         });
-        if lost_pair || closed {
+        let closed_native = r.page.view.native().is_some_and(|id| {
+            self.forest.is_settled(id)
+                || self.organization.closed.contains(&id)
+                || self
+                    .forest
+                    .tree_of(id)
+                    .and_then(|tree| self.forest.tree(tree))
+                    .is_none_or(|t| !t.place.is_tab())
+        });
+        if lost_pair || closed || closed_native {
             self.clear_reference(cx);
         } else if !self.reference_visible() {
             self.blur_reference();
@@ -279,7 +304,7 @@ impl Shell {
             if let Some(visit) = self.reference_visit() {
                 self.float_page(Act::Select(visit), cx);
             }
-        } else if self.reference_doc().is_some() {
+        } else if self.reference_visit().is_some() {
             self.dock_float(cx);
         } else if let Some(visit) = self.forest.current() {
             self.float_page(Act::Select(visit), cx);
@@ -304,11 +329,13 @@ impl Shell {
         if !self.third_visible() {
             return false;
         }
-        let (Some(third), Some(doc), Some(home)) =
-            (self.reference_visit(), self.reference_doc(), self.active())
-        else {
+        let (Some(third), Some(home)) = (self.reference_visit(), self.active()) else {
             return false;
         };
+        if self.reference_doc().is_none() && !self.is_native(third) {
+            return false;
+        }
+        let doc = self.reference_doc().unwrap_or_default();
         let tree = home.id;
         let Some(side) = self.pair().and_then(|pair| pair.side(visit)) else {
             return false;
@@ -319,9 +346,16 @@ impl Shell {
         if self.other_visit() != Some(visit) {
             return false;
         }
-        let Some(lifted) = self.panes.other.doc else {
-            return false;
-        };
+        if self.panes.other.doc.is_none() {
+            if !self.is_native(visit) {
+                return false;
+            }
+            let Ok(page) = self.reference_page(visit) else {
+                return false;
+            };
+            self.panes.other = page;
+        }
+        let lifted = self.panes.other.doc.unwrap_or_default();
         self.blur_reference();
         let pair = self.panes.pairs.get_mut(&tree).unwrap();
         pair.slots[side] = Some(third);
@@ -334,6 +368,32 @@ impl Shell {
         self.page.send(format!("companion {doc}"));
         self.rebuild();
         true
+    }
+
+    fn reference_page(&mut self, visit: VisitId) -> Result<Secondary> {
+        if self.is_native(visit) {
+            let mut page = Secondary::default();
+            self.tree.restore_peer(&mut page.view, visit)?;
+            page.view
+                .select_native(&mut self.tree.browser, visit, Visibility::Unfocused)?;
+            return Ok(page);
+        }
+        let doc = self.doc_for(visit).context("The page has closed.")?;
+        self.page.send(format!("reference {doc}"));
+        if self.panes.other.doc == Some(doc) {
+            self.page.send("companion 0".into());
+            return Ok(std::mem::take(&mut self.panes.other));
+        }
+        let live = self
+            .live_pages
+            .iter()
+            .find(|p| p.document == doc)
+            .context("The page has closed.")?;
+        Ok(Secondary {
+            doc: Some(doc),
+            view: tree::View::from_document(live.committed.clone()),
+            ..Default::default()
+        })
     }
 
     fn open_reference(&mut self, act: Act, position: Position, cx: &mut Context<Self>) {
@@ -369,28 +429,17 @@ impl Shell {
         self.panes.float_box.collapsed = false;
         let mut original = None;
         let page = if let Act::Select(visit) = act
-            && let Some(doc) = self.doc_for(visit)
+            && (self.doc_for(visit).is_some() || self.is_native(visit))
         {
-            if self.document == Some(doc) && self.panes.other.doc.is_some() {
+            if self.forest.current() == Some(visit) && self.other_visit().is_some() {
                 self.focus_peer(cx);
-                if self.document == Some(doc) {
+                if self.forest.current() == Some(visit) {
                     return;
                 }
             }
-            self.page.send(format!("reference {doc}"));
-            let page = if self.panes.other.doc == Some(doc) {
-                let page = std::mem::take(&mut self.panes.other);
-                self.page.send("companion 0".into());
-                page
-            } else {
-                let Some(live) = self.live_pages.iter().find(|p| p.document == doc) else {
-                    return;
-                };
-                Secondary {
-                    doc: Some(doc),
-                    view: tree::View::from_document(live.committed.clone()),
-                    ..Default::default()
-                }
+            let page = match self.reference_page(visit) {
+                Ok(page) => page,
+                Err(e) => return self.notice(e.to_string()),
             };
             if let Some(tree) = self.forest.tree_of(visit)
                 && let Some(pair) = self.panes.pairs.get(&tree)
@@ -409,6 +458,14 @@ impl Shell {
                 act,
                 &[],
             ) {
+                Ok(Some((_, Target::Native(id)))) => {
+                    if let Err(e) =
+                        page.view
+                            .select_native(&mut self.tree.browser, id, Visibility::Unfocused)
+                    {
+                        return self.notice(e.to_string());
+                    }
+                }
                 Ok(Some((url, target))) => page.loading = Some(self.start_load(url, target)),
                 Ok(None) => return,
                 Err(error) => return self.notice(error.to_string()),
@@ -479,7 +536,7 @@ impl Shell {
 
     pub(crate) fn reference_navigation(&mut self, act: Act, cx: &mut Context<Self>) {
         self.exit_fullscreen(true, cx);
-        if self.reference_input() == self.document {
+        if self.reference_is_main() {
             return self.navigate(act, cx);
         }
         let Some(r) = &mut self.panes.reference else {
@@ -489,7 +546,11 @@ impl Shell {
             self.page.send(format!("stop {}", load.id));
             r.page.view.failed();
         }
-        let replace_tab = act.replaces_tab().then(|| r.page.view.visit()).flatten();
+        let replace_tab = r
+            .page
+            .view
+            .visit()
+            .filter(|_| act.replaces_tab() && r.page.view.native().is_none());
         let request = r.page.view.request(
             &mut self.tree.browser,
             &self.tree.audible,
@@ -503,6 +564,30 @@ impl Shell {
             Err(error) => return self.notice(error.to_string()),
         };
         let target = match target {
+            Target::Native(id) => {
+                if Some(id) == self.forest.current() || Some(id) == self.other_visit() {
+                    self.panes.reference.as_mut().unwrap().page.view.failed();
+                    self.blur_reference();
+                    if Some(id) == self.other_visit() {
+                        self.focus_peer(cx);
+                    }
+                    return;
+                }
+                let page = &mut self.panes.reference.as_mut().unwrap().page;
+                if let Err(e) =
+                    page.view
+                        .select_native(&mut self.tree.browser, id, Visibility::Unfocused)
+                {
+                    return self.notice(e.to_string());
+                }
+                page.doc = None;
+                self.page.send("reference 0".into());
+                if let Err(e) = self.refresh_tab(replace_tab, id) {
+                    self.notice(e.to_string());
+                }
+                cx.notify();
+                return;
+            }
             Target::Select { document, .. }
                 if Some(document) == self.document || Some(document) == self.panes.other.doc =>
             {
@@ -636,21 +721,10 @@ impl Shell {
         if let Some(tree) = previous.and_then(|id| self.forest.tree_of(id))
             && self.active().is_some_and(|t| t.id != tree)
             && self.panes.reference.is_none()
-            && let Some(pair) = self.panes.pairs.get(&tree).filter(|p| p.detached)
+            && let Some(pair) = self.panes.pairs.get(&tree).copied().filter(|p| p.detached)
             && let Some(visit) = pair.slots[1]
-            && let Some(doc) = self.doc_for(visit)
-            && let Some(page) = self.live_pages.iter().find(|p| p.document == doc)
+            && let Ok(page) = self.reference_page(visit)
         {
-            self.page.send(format!("reference {doc}"));
-            let page = if self.panes.other.doc == Some(doc) {
-                std::mem::take(&mut self.panes.other)
-            } else {
-                Secondary {
-                    doc: Some(doc),
-                    view: tree::View::from_document(page.committed.clone()),
-                    ..Default::default()
-                }
-            };
             self.panes.reference = Some(Reference {
                 page,
                 position: Position::Window,
@@ -678,6 +752,12 @@ impl Shell {
             .flex()
             .flex_col()
             .overflow_hidden();
+        if let Some(visit) = self.reference_visit().filter(|v| self.is_native(*v)) {
+            let first = !self.has_window_reference() && self.panes.maximized.is_some();
+            return pane
+                .child(self.pane_header(visit, None, rect, first, cx))
+                .child(self.native_pane(visit, cx));
+        }
         let Some(doc) = self.reference_doc() else {
             return pane
                 .items_center()
@@ -701,7 +781,7 @@ impl Shell {
             return pane;
         };
         let first = !self.has_window_reference() && self.panes.maximized.is_some();
-        pane.child(self.pane_header(visit, doc, rect, first, cx))
+        pane.child(self.pane_header(visit, Some(doc), rect, first, cx))
             .child(self.web_view(doc, content_bounds(rect), window, cx))
     }
 }

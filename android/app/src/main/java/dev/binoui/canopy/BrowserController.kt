@@ -33,6 +33,7 @@ import uniffi.canopy_android.CaptureId
 import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.DownloadEntry
 import uniffi.canopy_android.ElsewhereGroup
+import uniffi.canopy_android.EngineHistory
 import uniffi.canopy_android.FlowMap
 import uniffi.canopy_android.Frame
 import uniffi.canopy_android.Islands
@@ -40,6 +41,7 @@ import uniffi.canopy_android.LibraryQuery
 import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.MobileBrowser
 import uniffi.canopy_android.MobileVault
+import uniffi.canopy_android.NamedSession
 import uniffi.canopy_android.Omnibox
 import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.OmniboxQuery
@@ -54,10 +56,11 @@ import uniffi.canopy_android.SyncState
 import uniffi.canopy_android.SyncStatus
 import uniffi.canopy_android.SyncWaker
 import uniffi.canopy_android.TabGroup
+import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
-import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.Update
+import uniffi.canopy_android.WorkspaceAction
 
 internal class OrderedMailbox<T> {
     private val pending = Channel<T>(Channel.UNLIMITED)
@@ -78,6 +81,7 @@ internal data class BrowserMaps(
     val flow: FlowMap?,
     val islands: Islands,
     val elsewhere: List<ElsewhereGroup> = emptyList(),
+    val sessions: List<NamedSession> = emptyList(),
 )
 
 internal data class PublishedOmnibox(val generation: Long, val query: OmniboxQuery, val result: Omnibox)
@@ -146,6 +150,7 @@ internal class BrowserController(
             val input: BrowserInput,
             val reply: CompletableDeferred<Result<Unit>>? = null,
         ) : Message
+        data class SaveNote(val draft: NoteDraft) : Message
         data class SendGlobal(val input: BrowserInput) : Message
         data class Sync(val request: SyncRequest) : Message
         data object SyncPump : Message
@@ -163,6 +168,11 @@ internal class BrowserController(
     private var messages: Job? = null
     private var memoryRecovery: Job? = null
     private var closing = false
+    private val drafts = mutableMapOf<PageId, NoteDraft>()
+    private var activeNote: NoteDraft? = null
+    private val imageNetwork = ImageNetwork(application) { wifi ->
+        scope.launch { sendGlobal(BrowserInput.Workspace(WorkspaceAction.SetImageWifi(wifi))) }
+    }
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Canopy store")
     }.asCoroutineDispatcher()
@@ -175,6 +185,8 @@ internal class BrowserController(
     private val currentError = MutableStateFlow<String?>(null)
     private val currentEngine = MutableStateFlow(EngineChrome())
     private val currentSyncStatus = MutableStateFlow(SyncStatus(SyncState.Off, null, null))
+    private val transfers = MutableStateFlow(0L)
+    val imageTransfers = transfers.asStateFlow()
     private val syncPumpScheduled = AtomicBoolean(false)
     @Volatile
     private var browserStore: MobileBrowser? = null
@@ -229,6 +241,7 @@ internal class BrowserController(
         browserStore = store
         currentSyncStatus.value = withContext(worker) { store.syncStatus() }
         downloads.attach()
+        imageNetwork.start()
         scheduleSyncPump()
         messages = scope.launch {
             mailbox.receiveAll { message ->
@@ -255,6 +268,17 @@ internal class BrowserController(
                             }
                             message.reply?.complete(Result.success(Unit))
                         }
+                        is Message.SaveNote -> {
+                            val draft = message.draft
+                            do {
+                                val text = draft.text
+                                val revisions = draft.revisions
+                                val saved = withContext(worker) { store.saveNote(draft.page, revisions, text) }
+                                draft.saved(saved.version)
+                                if (host != null) publish(saved.update)
+                            } while (draft.dirty && closing)
+                            if (activeNote !== draft) leaveNote(draft)
+                        }
                         is Message.SendGlobal -> {
                             val update = withContext(worker) {
                                 val input = message.input
@@ -271,6 +295,7 @@ internal class BrowserController(
                         Message.SyncPump -> {
                             syncPumpScheduled.set(false)
                             val pumped = withContext(worker) { store.syncPump() }
+                            transfers.value++
                             if (host != null) publish(pumped.update)
                             pumped.status?.let { currentSyncStatus.value = it }
                             if (pumped.loginsChanged) {
@@ -287,6 +312,7 @@ internal class BrowserController(
                                         flow = store.flow(room, message.tree),
                                         islands = store.islands(room),
                                         elsewhere = store.elsewhere(),
+                                        sessions = store.namedSessions(),
                                     )
                                 }
                                 if (owner == attachment) currentMaps.value = maps
@@ -361,7 +387,11 @@ internal class BrowserController(
                         message.reply.complete(Result.failure(error))
                         return@receiveAll
                     }
+                    if (message is Message.SaveNote) {
+                        message.draft.failed(error.message ?: "Could not save your note.")
+                    }
                     val shouldSurface = when (message) {
+                        is Message.SaveNote -> message.draft !== activeNote
                         is Message.Send -> message.attachment == attachment
                         is Message.ReadMaps -> message.attachment == attachment
                         is Message.ReadPanel -> message.attachment == attachment && message.generation == panelGeneration
@@ -380,6 +410,7 @@ internal class BrowserController(
     suspend fun close() {
         if (closing) return
         closing = true
+        imageNetwork.close()
         setForeground(attachment, false)
         detach(attachment)
         passwords.stop()
@@ -459,6 +490,7 @@ internal class BrowserController(
 
     fun setForeground(owner: Long, foreground: Boolean) {
         if (owner == attachment) {
+            if (!foreground) activeNote?.let(::saveNote)
             host?.setForeground(foreground)
             passwords.setForeground(foreground)
             sync(SyncRequest.Foreground(foreground))
@@ -475,6 +507,7 @@ internal class BrowserController(
     fun detach(owner: Long) {
         if (owner != attachment) return
         val detached = host ?: return
+        activeNote?.let(::leaveNote)
         detached.saveScroll()
         attachment++
         panelGeneration++
@@ -486,6 +519,37 @@ internal class BrowserController(
         currentMaps.value = null
         currentEngine.value = EngineChrome()
         send(BrowserInput.DetachHost)
+    }
+
+    fun workspace(action: WorkspaceAction) {
+        send(BrowserInput.Workspace(action))
+    }
+
+    suspend fun <T> readWorkspace(read: MobileBrowser.() -> T): Result<T> = withContext(worker) {
+        try {
+            val store = browserStore ?: throw BrowserException.Store("Profile closed.")
+            Result.success(store.read())
+        } catch (error: BrowserException) {
+            Result.failure(error)
+        }
+    }
+
+    fun noteDraft(page: PageId): NoteDraft {
+        val draft = drafts.getOrPut(page) { NoteDraft(page) }
+        activeNote = draft
+        return draft
+    }
+
+    fun saveNote(draft: NoteDraft) {
+        if (draft.dirty && !draft.pending) {
+            draft.pending = mailbox.send(Message.SaveNote(draft))
+        }
+    }
+
+    fun leaveNote(draft: NoteDraft) {
+        if (activeNote === draft) activeNote = null
+        if (draft.dirty) saveNote(draft)
+        else if (!draft.pending) drafts.remove(draft.page, draft)
     }
 
     fun send(input: BrowserInput) {
@@ -580,7 +644,10 @@ internal class BrowserController(
     }
 
     fun back() {
-        host?.back()
+        val showing = currentFrame.value?.showing
+        if (showing != null && showing.page?.isNative == true) {
+            send(BrowserInput.Back(showing.view, EngineHistory(emptyList(), -1)))
+        } else host?.back()
     }
 
     fun popupBack(): Boolean = host?.popupBack() == true
@@ -616,7 +683,7 @@ internal class BrowserController(
     }
 
     fun whenPageDrawn(ready: () -> Unit) {
-        host?.whenPageDrawn(ready)
+        if (currentFrame.value?.showing?.page?.isNative == true) ready() else host?.whenPageDrawn(ready)
     }
 
     fun pageAtMinimumScale(): Boolean = host?.pageAtMinimumScale() == true
@@ -682,6 +749,7 @@ internal class BrowserController(
 }
 
 internal fun BrowserInput.replayLine(): String = when (this) {
+    is BrowserInput.Workspace -> "Workspace(${action.javaClass.simpleName})"
     is BrowserInput.TreeAct -> if (act is TreeAct.Note) "TreeNote(tree=$tree)" else singleLine()
     is BrowserInput.Captured ->
         "Captured(document=${ticket.document}, serial=${ticket.serial}, bytes=${rawJson.length})"
@@ -692,6 +760,10 @@ internal fun BrowserInput.replayLine(): String = when (this) {
 
 // Tree action sheets carry the editable note. Keep the text out of the driver log.
 private fun Update.replayLine(): String =
-    if (chrome.any { it is ChromeEffect.Actions }) "Actions" else singleLine()
+    when {
+        chrome.any { it is ChromeEffect.Actions } -> "Actions"
+        frame?.showing?.page?.isNative == true -> "Native tab"
+        else -> singleLine()
+    }
 
 private fun Any.singleLine(): String = toString().replace("\r", "\\r").replace("\n", "\\n")

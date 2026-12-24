@@ -274,7 +274,11 @@ impl Shell {
     }
 
     pub(crate) fn reading_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.mode.overlay() {
+        if self.mode.overlay()
+            && !(matches!(self.mode, Mode::Find(_))
+                && self.tools.find.is_none()
+                && matches!(self.tools.notice, Some(Notice::Message(_))))
+        {
             return None;
         }
         let c = colors(cx);
@@ -321,7 +325,8 @@ impl Shell {
                 Notice::PanesFull => Some(panel.bottom(px(12.)).child("All three panes are open.")),
                 Notice::Message(message) => Some(
                     panel
-                        .top(px(BAR + 6.))
+                        .when(self.mode.overlay(), |s| s.bottom(px(12.)))
+                        .when(!self.mode.overlay(), |s| s.top(px(BAR + 6.)))
                         .max_w(px(450.))
                         .child(label(message.clone()))
                         .child(close),

@@ -231,6 +231,10 @@ impl Shell {
     }
 
     fn recovery_error(&mut self, message: &str) {
+        if self.tree.view.native().is_some() {
+            self.error = None;
+            return;
+        }
         self.error = Some(Failure {
             message: if self.forest.current().is_some() {
                 message.into()
@@ -318,6 +322,10 @@ impl Shell {
                             app.watch_helper(streams, window, cx);
                             app.apply_theme(cx);
                             app.configure_logins();
+                            if app.tree.view.native().is_some() && app.loading.is_none() {
+                                app.page.send("native 0".into());
+                                app.restore_other_page();
+                            }
                         }
                         Err(error) => {
                             app.tree.failed();

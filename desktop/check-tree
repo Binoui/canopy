@@ -55,7 +55,7 @@ for _ in {1..80}; do
     sleep .1
 done
 (( colors > 1 )) || { echo "Start page did not paint" >&2; exit 1; }
-"$V" click 1145 148
+"$V" click 1145 193
 "$V" type "http://127.0.0.1:$PORT/p/Acorn"
 "$V" shot 00-add window
 "$V" click 331 217
@@ -192,7 +192,7 @@ meadow=$(sql 'SELECT current_id FROM session')
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 2 ]]
 "$V" click 96 65
 "$V" shot 26-tab-choices window
-"$V" click 532 197
+"$V" click 532 242
 expect_page Acorn 26-bookmark-tab 20
 [[ $(sql "SELECT parent_id IS NULL AND branch_start=0 FROM visits WHERE title='Acorn'") == 1 ]]
 "$V" key ctrl+w

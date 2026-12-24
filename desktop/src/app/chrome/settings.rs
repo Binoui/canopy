@@ -3,7 +3,7 @@ mod themes;
 use super::*;
 use canopy::{
     address::{CustomSearchTemplate, SearchEngine, SearchPreset, WebOrigin},
-    browser::ThemeMode,
+    browser::{ImageDownload, ThemeMode},
     import::{self, BrowserKind, DiscoveredProfile},
     login_helper::LoginHelper,
     logins::provider::{self, ConfiguredProvider},
@@ -34,6 +34,9 @@ enum Field {
     Manage,
     PageWindows,
     AgentWrites,
+    ImageSync,
+    Downloads,
+    ClearImages,
     Import(usize),
     Permission(usize),
 }
@@ -56,6 +59,9 @@ enum Choice {
     Manage,
     PageWindows,
     AgentWrites,
+    ImageSync,
+    Download(ImageDownload),
+    ClearImages,
     Import(usize),
     Revoke(usize),
 }
@@ -147,6 +153,23 @@ impl Shell {
             Choice::PageWindows => {
                 form.focus = Field::PageWindows;
                 self.set_page_windows(!self.panes.enabled, cx)?;
+            }
+            Choice::ImageSync | Choice::Download(_) => {
+                let mut settings = self.tree.browser.image_settings()?;
+                if let Choice::Download(mode) = choice {
+                    form.focus = Field::Downloads;
+                    settings.download = mode;
+                } else {
+                    form.focus = Field::ImageSync;
+                    settings.upload_originals = !settings.upload_originals;
+                }
+                self.tree.browser.set_image_settings(settings)?;
+                self.replication.engine.poke();
+            }
+            Choice::ClearImages => {
+                form.focus = Field::ClearImages;
+                self.tree.browser.clear_image_cache()?;
+                self.notice("Cleared cached images.".into());
             }
             Choice::AgentWrites => {
                 form.focus = Field::AgentWrites;
@@ -259,6 +282,9 @@ impl Shell {
                 Manage,
                 PageWindows,
                 AgentWrites,
+                ImageSync,
+                Downloads,
+                ClearImages,
             ];
             fields.extend((0..form.profiles.len()).map(Import));
             fields.extend((0..form.permissions.len()).map(Permission));
@@ -322,6 +348,24 @@ impl Shell {
             PageWindows => Choice::PageWindows,
             AgentWrites if matches!(name, "enter" | "space") => Choice::AgentWrites,
             AgentWrites => return,
+            ImageSync if matches!(name, "enter" | "space") => Choice::ImageSync,
+            Downloads => {
+                let Ok(settings) = self.tree.browser.image_settings() else {
+                    return;
+                };
+                Choice::Download(match (settings.download, name) {
+                    (ImageDownload::OnDemand, "left") => ImageDownload::Always,
+                    (ImageDownload::Always, "left") | (ImageDownload::OnDemand, _) => {
+                        ImageDownload::Wifi
+                    }
+                    (ImageDownload::Wifi, "left") | (ImageDownload::Always, _) => {
+                        ImageDownload::OnDemand
+                    }
+                    (ImageDownload::Wifi, _) => ImageDownload::Always,
+                })
+            }
+            ClearImages if name == "enter" => Choice::ClearImages,
+            ImageSync | ClearImages => return,
             Import(index) if matches!(name, "enter" | "space") => Choice::Import(index),
             Permission(index) if matches!(name, "enter" | "space") => Choice::Revoke(index),
             Import(_) | Permission(_) => return,
@@ -511,6 +555,55 @@ impl Shell {
                     "Allow local programs to open pages, rename trees, and save or close background trees. They can read page text even when this is off.",
                 )),
         );
+        if let Ok(images) = self.tree.browser.image_settings() {
+            panel = panel
+                .child(
+                    form.section(ImageSync, "Upload original images", cx)
+                        .child(toggle(images.upload_originals, Choice::ImageSync, cx))
+                        .child(
+                            c.muted()
+                                .child("When off, only previews upload with your trees."),
+                        ),
+                )
+                .child(
+                    form.section(Downloads, "Download original images", cx)
+                        .child(
+                            row()
+                                .gap_1()
+                                .child(choice(
+                                    "On demand",
+                                    images.download == ImageDownload::OnDemand,
+                                    Choice::Download(ImageDownload::OnDemand),
+                                    cx,
+                                ))
+                                .child(choice(
+                                    "Wi-Fi only",
+                                    images.download == ImageDownload::Wifi,
+                                    Choice::Download(ImageDownload::Wifi),
+                                    cx,
+                                ))
+                                .child(choice(
+                                    "Always",
+                                    images.download == ImageDownload::Always,
+                                    Choice::Download(ImageDownload::Always),
+                                    cx,
+                                )),
+                        ),
+                )
+                .child(
+                    form.section(ClearImages, "Image storage", cx)
+                        .child(choice(
+                            "Clear cached images",
+                            false,
+                            Choice::ClearImages,
+                            cx,
+                        ))
+                        .child(
+                            c.muted()
+                                .child("Keeps images you added here or marked to keep offline."),
+                        ),
+                );
+        }
         if form.profiles.is_empty() {
             panel = panel.child(
                 frame()
@@ -692,6 +785,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
             Choice::Site => "site",
             Choice::PageWindows => "page-windows",
             Choice::AgentWrites => "agent-writes",
+            Choice::ImageSync => "image-sync",
             _ => "blocking",
         },
         cx,

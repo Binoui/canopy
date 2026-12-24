@@ -424,7 +424,10 @@ impl Palette {
             self.scope.target()
         };
         let open = |id| {
-            if alt || self.launching() {
+            if (alt || self.launching())
+                && canopy::browser::tab_kind(&forest.visit(id)?.url)
+                    == canopy::browser::TabKind::Web
+            {
                 Some(Act::Go(forest.visit(id)?.url.clone(), target))
             } else {
                 Some(Act::Select(id))

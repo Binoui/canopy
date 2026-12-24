@@ -287,13 +287,13 @@ impl Shell {
             && self.mode.pane_launcher().is_none()
             && self.panes.inactive_launcher.is_none()
             && self.loading.is_none()
-            && self.document.is_some()
-            && self.document != self.reference_doc()
+            && self.has_page()
+            && !self.reference_is_main()
             && self.map.is_none()
             && self.popup.is_none()
         {
             self.panes.inactive_launcher = Some(Box::new(Palette::new(scope, String::new())));
-            if matches!(self.mode, Mode::Read) && self.reference_input().is_none() {
+            if matches!(self.mode, Mode::Read) && self.focused_reference().is_none() {
                 self.focus_pane_launcher(cx);
             }
             if let Err(e) = self.update_results() {
@@ -357,8 +357,9 @@ impl Shell {
 
     pub(super) fn sync_peer(&mut self) {
         let peer = self
-            .document
-            .and(self.other_visit())
+            .has_page()
+            .then(|| self.other_visit())
+            .flatten()
             .and_then(|v| self.doc_for(v));
         if peer != self.panes.other.doc {
             self.page
@@ -431,7 +432,7 @@ impl Shell {
         self.panes.maximized = None;
         let side = usize::from(target != Placement::Left);
         if let Act::Go(_, canopy::browser::NavigationTarget::ChildOf(parent)) = &act
-            && self.reference_input().is_some()
+            && self.focused_reference().is_some()
             && (self.reference_doc() == self.document
                 || self.forest.tree_of(*parent) != self.active().map(|t| t.id))
         {
@@ -439,11 +440,7 @@ impl Shell {
         } else if target != Placement::Window && self.other_side() == Some(side) {
             self.focus_peer(cx);
         }
-        self.navigate(act, cx);
-        if let Some(load) = &mut self.loading {
-            load.placement = Some(PaneTarget::Place(target));
-            load.replace_tab = None;
-        }
+        self.navigate_to(act, Some(PaneTarget::Place(target)), None, cx);
     }
 
     pub(crate) fn place_link(
@@ -507,7 +504,7 @@ impl Shell {
         let Some(visit) = self.forest.current() else {
             return;
         };
-        if self.document.is_none() || self.document == self.reference_doc() {
+        if !self.has_page() || self.reference_is_main() {
             return;
         }
         if self.vacant_pane().is_some() {
@@ -541,7 +538,7 @@ impl Shell {
         self.panes.maximized = None;
         self.panes.menu = None;
         let focus = if self.third_visible() {
-            let visit = self.reference_input().and(self.reference_visit());
+            let visit = self.focused_reference();
             self.clear_reference(cx);
             visit
         } else {
@@ -598,7 +595,7 @@ impl Shell {
     fn show_only(&mut self, visit: VisitId, cx: &mut Context<Self>) {
         self.blur_reference();
         if self.other_visit() == Some(visit) {
-            if self.panes.other.doc.is_none() {
+            if self.panes.other.doc.is_none() && !self.is_native(visit) {
                 self.notice("The other page isn't ready yet.".into());
                 cx.notify();
                 return;
@@ -634,8 +631,8 @@ impl Shell {
         let Some(other) = self.other_side() else {
             return;
         };
-        if self.third_visible() && self.reference_doc().is_some() {
-            if self.reference_input().is_some() {
+        if self.third_visible() && self.reference_visit().is_some() {
+            if self.focused_reference().is_some() {
                 return self.focus_side(0, cx);
             }
             if other == 0 {
@@ -901,6 +898,9 @@ impl Shell {
         if self.panes.menu.is_some() || self.mode.overlay() || self.mode.pane_launcher().is_some() {
             return None;
         }
+        if self.focused_reference().is_some() && self.reference_doc().is_none() {
+            return None;
+        }
         self.reference_input()
             .or_else(|| {
                 self.document.filter(|doc| {
@@ -914,11 +914,24 @@ impl Shell {
     }
 
     pub(super) fn page_command(&mut self, act: Act, cx: &mut Context<Self>) {
-        if self.reference_input().is_some() {
+        if self.focused_reference().is_some() {
             self.reference_navigation(act, cx);
         } else if self.document.is_none() || self.document != self.reference_doc() {
             self.navigate(act, cx);
         }
+    }
+
+    pub(in crate::app) fn focus_native(&mut self, visit: VisitId, cx: &mut Context<Self>) {
+        self.blur_pane_launcher();
+        if self.reference_visit() == Some(visit) {
+            self.focus_float(cx);
+        } else {
+            self.blur_reference();
+            if self.forest.current() != Some(visit) {
+                self.navigate(Act::Select(visit), cx);
+            }
+        }
+        cx.notify();
     }
 
     fn focus_document(&mut self, doc: u32, cx: &mut Context<Self>) -> bool {
@@ -1175,8 +1188,12 @@ impl Shell {
             }))
     }
 
+    pub(super) fn has_page(&self) -> bool {
+        self.document.is_some() || self.tree.view.native().is_some()
+    }
+
     pub(super) fn pages_visible(&self) -> bool {
-        self.document.is_some()
+        self.has_page()
             && (self
                 .loading
                 .as_ref()
@@ -1198,12 +1215,13 @@ impl Shell {
         };
         let local = self.panes.enabled
             && self.pages_visible()
-            && self.document != self.reference_doc()
+            && !self.reference_is_main()
             && !self.map_in(false)
             && !self.mode.overlay()
-            && !self
-                .pair()
-                .is_some_and(|p| p.detached && p.slots[0].and_then(|v| self.doc_for(v)).is_none());
+            && !self.pair().is_some_and(|p| {
+                p.detached
+                    && p.slots[0].is_none_or(|v| !self.is_native(v) && self.doc_for(v).is_none())
+            });
         let top = if local { px(0.) } else { px(BAR) };
         Bounds::new(
             gpui::point(px(side), top),
@@ -1228,7 +1246,7 @@ impl Shell {
             .panes
             .maximized
             .and_then(|_| pair?.side(self.forest.current()?));
-        if maximized.is_some() && self.third_visible() && self.reference_input().is_some() {
+        if maximized.is_some() && self.third_visible() && self.focused_reference().is_some() {
             return area.child(self.reference_pane(bounds, bounds.origin, window, cx));
         }
         let mut third = None;
@@ -1266,9 +1284,15 @@ impl Shell {
                 .h(rect.size.height)
                 .overflow_hidden()
                 .bg(rgb(c.bg));
-            if let (Some(v), Some(doc)) = (visit, doc) {
+            if let Some(v) = visit.filter(|id| self.is_native(*id)) {
+                if bounds.top() == Pixels::ZERO {
+                    pane = pane.child(self.pane_header(v, None, rect, first_header, cx));
+                    first_header = false;
+                }
+                pane = pane.child(self.native_pane(v, cx));
+            } else if let (Some(v), Some(doc)) = (visit, doc) {
                 let view = if bounds.top() == Pixels::ZERO {
-                    pane = pane.child(self.pane_header(v, doc, rect, first_header, cx));
+                    pane = pane.child(self.pane_header(v, Some(doc), rect, first_header, cx));
                     first_header = false;
                     content_bounds(rect)
                 } else {
@@ -1524,7 +1548,7 @@ impl Shell {
     }
 
     fn restore_target(&self) -> Option<VisitId> {
-        self.document?;
+        self.has_page().then_some(())?;
         let tree = self.active()?.id;
         let pair = self.panes.pairs.get(&tree)?;
         if !pair.valid(tree, &self.forest) {
@@ -1542,6 +1566,15 @@ impl Shell {
         };
         self.panes.other.failure = None;
         match self.tree.restore_peer(&mut self.panes.other.view, visit) {
+            Ok((_, Target::Native(id))) => {
+                if let Err(e) = self.panes.other.view.select_native(
+                    &mut self.tree.browser,
+                    id,
+                    Visibility::Unfocused,
+                ) {
+                    self.peer_failure(e.to_string());
+                }
+            }
             Ok((url, target)) => self.panes.other.loading = Some(self.start_load(url, target)),
             Err(error) => self.peer_failure(error.to_string()),
         }
@@ -1578,9 +1611,13 @@ impl Shell {
     }
 
     pub(super) fn focus_peer(&mut self, cx: &mut Context<Self>) {
-        let (Some(next), Some(old)) = (self.panes.other.doc, self.document) else {
+        let Some(next) = self.panes.other.doc else {
+            if let Some(visit) = self.other_visit().filter(|v| self.is_native(*v)) {
+                self.navigate(Act::Select(visit), cx);
+            }
             return;
         };
+        let old = self.document.unwrap_or_default();
         self.blur_reference();
         if let Err(error) = self.panes.other.view.focus(&mut self.tree.browser) {
             self.notice(error.to_string());
@@ -1763,6 +1800,7 @@ impl Shell {
         if self.shutting_down {
             return;
         }
+        self.flush_notes();
         self.shutting_down = true;
         self.text_reads.cancel(None);
         self.cancel_resize();
@@ -1851,6 +1889,54 @@ mod viewport_tests {
 mod undo_tests {
     use super::*;
     use canopy::browser::NavigationTarget;
+
+    #[test]
+    fn closing_and_reopening_a_native_branch_restores_its_split() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let root = tree.browser.create_note(NavigationTarget::Root, "")?;
+        let tab = tree.forest()?.tree_of(root).unwrap();
+        let branch = tree
+            .browser
+            .create_note(NavigationTarget::Branch(tab), "")?;
+        tree.act(Act::Select(branch))?;
+        tree.view
+            .select_native(&mut tree.browser, branch, Visibility::Selected)?;
+        let mut panes = Panes {
+            enabled: true,
+            ..Default::default()
+        };
+        panes
+            .pairs
+            .insert(tab, Pair::new(root).place(branch, Placement::Right));
+        let mut org = Organization::default();
+        org.arrive(tab, None, root);
+        org.arrive(tab, None, branch);
+        assert_eq!(
+            tree.change_with_panes(
+                &tree.forest()?,
+                Change::ClosePage(branch),
+                &mut panes,
+                &mut org
+            )?,
+            Landing::Restore(root)
+        );
+        assert_eq!(org.tabs(tab), &[root]);
+        assert_eq!(panes.peer(tab, root), None);
+        tree.act(Act::Select(root))?;
+        tree.view
+            .select_native(&mut tree.browser, root, Visibility::Selected)?;
+        assert_eq!(
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut org)?,
+            Landing::Restore(branch)
+        );
+        assert_eq!(org.tabs(tab), &[root, branch]);
+        assert_eq!(panes.peer(tab, root), Some(branch));
+        assert_eq!(
+            tree.request(Act::Select(branch), &[])?.unwrap().1,
+            Target::Native(branch)
+        );
+        Ok(())
+    }
 
     #[test]
     fn closing_a_seatless_peer_and_undoing_it_preserves_focus() -> Result<()> {

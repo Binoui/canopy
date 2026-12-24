@@ -9,6 +9,7 @@ pub(crate) mod account;
 mod fields;
 mod launcher_view;
 pub(crate) mod menu;
+pub(super) mod native;
 pub(crate) mod passwords;
 pub(crate) mod permissions;
 pub(crate) mod popup;
@@ -132,6 +133,18 @@ pub(crate) fn pane_number(number: &'static str, focused: bool, cx: &gpui::App) -
 
 pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
     let path = match name {
+        "paste" => {
+            r#"<g stroke-width="1.7"><rect x="8" y="2" width="8" height="5" rx="1"/><path d="M8 4H5a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-3M8 12h8M8 16h6"/></g>"#
+        }
+        "task" => {
+            r#"<g stroke-width="1.7"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m7 12 3.5 3.5 6.5-7"/></g>"#
+        }
+        "note" => {
+            r#"<g stroke-width="1.7"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h4"/></g>"#
+        }
+        "image" => {
+            r#"<g stroke-width="1.7"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><circle cx="8" cy="9" r="1.6"/><path d="m3 17 5-4 3 2 5-5 5 5"/></g>"#
+        }
         "speaker" => {
             r#"<path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14" stroke-width="1.8"/>"#
         }
@@ -269,6 +282,12 @@ impl Shell {
     }
 
     pub(super) fn site_icon(&self, url: &Url, size: f32, cx: &App) -> gpui::AnyElement {
+        if tab_kind(url) == TabKind::Note {
+            return icon("note", size, colors(cx).ink).into_any_element();
+        }
+        if tab_kind(url) == TabKind::Image {
+            return icon("image", size, colors(cx).ink).into_any_element();
+        }
         if let Some(image) = self.site_image(url, size) {
             image.into_any_element()
         } else {
@@ -473,8 +492,12 @@ impl Shell {
         {
             self.location().to_owned()
         } else {
-            page.map(|v| format!("{} · {}", site_key(&v.url), v.label()))
-                .unwrap_or_else(|| "Search or enter an address".into())
+            page.map(|v| match tab_kind(&v.url) {
+                TabKind::Web => format!("{} · {}", site_key(&v.url), v.label()),
+                TabKind::Note => format!("Note · {}", v.label()),
+                TabKind::Image => format!("Image · {}", v.label()),
+            })
+            .unwrap_or_else(|| "Search or enter an address".into())
         };
         let mut bar = bar
             .children(
@@ -509,17 +532,14 @@ impl Shell {
                     .when(!narrow, |s| s.child(c.shortcut("Ctrl K"))),
             )
             .child(div().w(px(6.)).flex_shrink_0())
-            .when(
-                self.document.is_some() && self.document == self.reference_doc(),
-                |bar| {
-                    bar.child(
-                        button("dock", cx, Self::dock_float)
-                            .h(px(28.))
-                            .px_2()
-                            .child("Dock"),
-                    )
-                },
-            )
+            .when(self.reference_is_main(), |bar| {
+                bar.child(
+                    button("dock", cx, Self::dock_float)
+                        .h(px(28.))
+                        .px_2()
+                        .child("Dock"),
+                )
+            })
             .children(self.playing_button(cx))
             .children(self.sound_button(cx))
             .children(self.scale_button(cx));
@@ -534,7 +554,7 @@ impl Shell {
                     .child("•••"),
             );
         }
-        if let Some(page) = page {
+        if let Some(page) = page.filter(|p| tab_kind(&p.url) == TabKind::Web) {
             let id = page.id;
             let pinned = self.forest.standing(id) == Some(Standing::Pinned);
             let saved = self.bookmarks.iter().any(|b| b.url == page.url);

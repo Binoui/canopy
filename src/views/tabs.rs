@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{badge, tree_badge, ChromeEffect, Error, PageBadge, TreeBadge, Update, Views};
 use crate::{
-    browser::{PageInTree, Standing, TreeId, VisitId},
+    browser::{tab_kind, PageInTree, Standing, TabKind, TreeId, VisitId},
     forest::{resting_visit, ForestProjection},
 };
 
@@ -66,20 +66,38 @@ impl Views {
         self
     }
 
-    /// Open sessions in tree order. A matching session name includes every row.
+    /// Open tabs in tree order. A matching tree or session name includes every row.
     pub fn open_tabs(&mut self, query: &str) -> Result<Vec<TabGroup>, Error> {
         let forest = self.forest()?;
         let reading = self.shown_page().map(|(_, page)| page);
         let query = query.trim().to_lowercase();
         let mut groups = Vec::new();
+        let mut matching = HashSet::new();
+        if !query.is_empty() {
+            for group in self.named_sessions()? {
+                if group.title.to_lowercase().contains(&query) {
+                    matching.extend(group.trees);
+                }
+            }
+        }
         for tree in forest.tabs() {
-            let all = query.is_empty() || tree.title.to_lowercase().contains(&query);
+            let all = query.is_empty()
+                || matching.contains(&tree.id)
+                || tree.title.to_lowercase().contains(&query);
             let mut rows = Vec::new();
             for &id in self.tabs.rows(tree.id) {
                 let page = badge(forest.visit(id).expect("a tab belongs to its open tree"));
                 if all
                     || page.name.to_lowercase().contains(&query)
-                    || page.url.as_str().to_lowercase().contains(&query)
+                    || match tab_kind(&page.url) {
+                        TabKind::Web => page.url.as_str().to_lowercase().contains(&query),
+                        TabKind::Note => self.note_versions(id).is_ok_and(|versions| {
+                            versions
+                                .iter()
+                                .any(|v| v.text.to_lowercase().contains(&query))
+                        }),
+                        TabKind::Image => false,
+                    }
                 {
                     rows.push(TabRow {
                         page,
