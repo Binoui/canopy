@@ -666,6 +666,179 @@ fn signup_modes_and_collisions_enforced() {
     assert_eq!(closed_resp.status().as_u16(), 403);
 }
 
+fn asset_url(server: &TestServer, digit: &str) -> String {
+    server.url(&format!("/v1/assets/{}", digit.repeat(64)))
+}
+
+fn asset(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    token: &str,
+    epoch: &str,
+    body: &[u8],
+) -> ureq::http::Response<ureq::Body> {
+    let mut request = ureq::http::Request::builder().method(method).uri(url);
+    if !token.is_empty() {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    if !epoch.is_empty() {
+        request = request.header(HEADER_EPOCH, epoch);
+    }
+    if method == "PUT" {
+        agent.run(request.body(body).unwrap()).unwrap()
+    } else {
+        agent.run(request.body(()).unwrap()).unwrap()
+    }
+}
+
+#[test]
+fn assets_keep_first_ciphertext_across_devices_and_isolate_accounts() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+    let peer = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &new_ulid(),
+    );
+    let bob = sign_up_user(&server, &agent, "bob@example.com", "pw", None);
+    let url = asset_url(&server, "a");
+    let put = |token: &str, body: &[u8]| asset(&agent, "PUT", &url, token, "1", body).status();
+    let get = |token: &str| asset(&agent, "GET", &url, token, "1", &[]);
+    let first = b"\xff\0sealed";
+    assert_eq!(put(&alice.token, first), 201);
+    assert_eq!(put(&peer.token, b"fresh nonce"), 200);
+    assert_eq!(get(&bob.token).status(), 404);
+    assert_eq!(put(&bob.token, b"bob"), 201);
+    let mut response = get(&peer.token);
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/octet-stream"
+    );
+    assert_eq!(response.body_mut().read_to_vec().unwrap(), first);
+    let page = get_streams(&server, &agent, &peer.token, "?wait=0");
+    assert!(page.items.is_empty());
+    assert_eq!(page.own.head, 0);
+
+    for _ in 0..2 {
+        assert_eq!(
+            asset(&agent, "DELETE", &url, &peer.token, "1", &[]).status(),
+            204
+        );
+    }
+    assert_eq!(get(&alice.token).status(), 404);
+    assert_eq!(get(&bob.token).body_mut().read_to_vec().unwrap(), b"bob");
+    server.store.delete_account("bob@example.com").unwrap();
+    let conn = Connection::open(server.db_path()).unwrap();
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn assets_require_valid_id_active_session_and_current_epoch() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+    let url = asset_url(&server, "0");
+    for method in ["PUT", "GET", "DELETE"] {
+        let status = |url: &str, token: &str, epoch: &str| {
+            asset(&agent, method, url, token, epoch, b"x").status()
+        };
+        assert_eq!(status(&url, "", "1"), 401);
+        assert_eq!(status(&url, &alice.token, ""), 400);
+        assert_eq!(status(&url, &alice.token, "invalid"), 400);
+        assert_eq!(status(&url, &alice.token, "2"), 410);
+        for id in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "A".repeat(64),
+            "g".repeat(64),
+        ] {
+            let bad_url = server.url(&format!("/v1/assets/{id}"));
+            assert_eq!(status(&bad_url, &alice.token, "1"), 400);
+        }
+    }
+    let signed_out = agent
+        .delete(&server.url("/v1/sessions/current"))
+        .header("authorization", format!("Bearer {}", alice.token))
+        .call()
+        .unwrap();
+    assert_eq!(signed_out.status(), 204);
+    for method in ["PUT", "GET", "DELETE"] {
+        assert_eq!(
+            asset(&agent, method, &url, &alice.token, "1", b"x").status(),
+            401
+        );
+    }
+}
+
+#[test]
+fn asset_quota_is_independent_of_streams_and_refunded_once() {
+    let server = TestServer::start(|cfg, _| cfg.quota_bytes = 1024);
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+    let a = asset_url(&server, "a");
+    let b = asset_url(&server, "b");
+    let put =
+        |url: &str, size| asset(&agent, "PUT", url, &alice.token, "1", &vec![7; size]).status();
+    assert_eq!(put(&a, 1024), 201);
+    assert_eq!(put(&a, 100), 200);
+    assert_eq!(put(&b, 1), 507);
+
+    let stream = |seq| {
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, seq, 1),
+            &BASE64URL_NOPAD.encode(&[1; 32]),
+            &[9; 600],
+        )
+    };
+    assert_eq!(stream(1), 201);
+    assert_eq!(stream(2), 507);
+    for _ in 0..2 {
+        assert_eq!(
+            asset(&agent, "DELETE", &a, &alice.token, "1", &[]).status(),
+            204
+        );
+    }
+    assert_eq!(put(&b, 1025), 507);
+    assert_eq!(put(&b, 1024), 201);
+    server.store.set_quota("alice@example.com", 512).unwrap();
+    assert_eq!(put(&b, 512), 200);
+    assert_eq!(put(&a, 1), 507);
+}
+
+#[test]
+fn asset_body_limit_is_independent_of_stream_upload_limit() {
+    let server = TestServer::start(|cfg, _| cfg.max_body_bytes = 1024);
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+    let url = asset_url(&server, "f");
+    let put = |body: &[u8]| asset(&agent, "PUT", &url, &alice.token, "1", body).status();
+    let max = 32 * 1024 * 1024 + 256;
+    let bytes = vec![0x42; max + 1];
+    assert_eq!(put(&[]), 400);
+    assert_eq!(put(&bytes), 413);
+    assert_eq!(put(&bytes[..max]), 201);
+    let mut response = asset(&agent, "GET", &url, &alice.token, "1", &[]);
+    assert_eq!(response.status(), 200);
+    let downloaded = response
+        .body_mut()
+        .with_config()
+        .limit(max as u64)
+        .read_to_vec()
+        .unwrap();
+    assert!(downloaded == bytes[..max]);
+}
+
 #[test]
 fn upload_idempotence_conflict_gap_epoch_and_body_limit() {
     let server = TestServer::start(|cfg, _| {
@@ -1164,7 +1337,7 @@ fn quota_enforced_with_compaction_allowed() {
 }
 
 #[test]
-fn reset_wipes_items_and_bumps_epoch() {
+fn reset_wipes_items_and_assets_and_bumps_epoch() {
     let server = TestServer::start_open();
     let agent = http_agent();
     let alice = sign_up_user(&server, &agent, "alice@example.com", "pw1", None);
@@ -1178,6 +1351,12 @@ fn reset_wipes_items_and_bumps_epoch() {
             &BASE64URL_NOPAD.encode(&[1u8; 32]),
             b"old-epoch-item"
         ),
+        201
+    );
+
+    let url = asset_url(&server, "b");
+    assert_eq!(
+        asset(&agent, "PUT", &url, &alice.token, "1", b"old image").status(),
         201
     );
 
@@ -1243,6 +1422,24 @@ fn reset_wipes_items_and_bumps_epoch() {
     let sess_b: Session = finish_resp.body_mut().read_json().unwrap();
     assert_eq!(sess_b.key_epoch, 2);
     assert!(!sess_b.has_recovery);
+
+    assert_eq!(
+        asset(&agent, "GET", &url, &alice.token, "1", &[]).status(),
+        410
+    );
+    assert_eq!(
+        asset(&agent, "GET", &url, &sess_b.token, "1", &[]).status(),
+        410
+    );
+    assert_eq!(
+        asset(&agent, "GET", &url, &sess_b.token, "2", &[]).status(),
+        404
+    );
+    server.store.set_quota("alice@example.com", 1024).unwrap();
+    assert_eq!(
+        asset(&agent, "PUT", &url, &sess_b.token, "2", &[8; 1024]).status(),
+        201
+    );
 
     let reuse_token = agent
         .post(&server.url("/v1/reset"))
@@ -4796,6 +4993,11 @@ fn recovery_preserves_retired_device_metadata_and_stream() {
     let agent = http_agent();
     let alice = sign_up_user(&server, &agent, "keep-meta@example.com", "pw1", None);
 
+    let url = asset_url(&server, "c");
+    assert_eq!(
+        asset(&agent, "PUT", &url, &alice.token, "1", b"image").status(),
+        201
+    );
     let metadata = BASE64URL_NOPAD.encode(&[42u8; 32]);
     assert_eq!(
         agent
@@ -4896,6 +5098,8 @@ fn recovery_preserves_retired_device_metadata_and_stream() {
         "recovery must retain retired device metadata sealed under the preserved key"
     );
 
+    let mut image = asset(&agent, "GET", &url, &recovered.token, "1", &[]);
+    assert_eq!(image.body_mut().read_to_vec().unwrap(), b"image");
     let streams = get_streams(&server, &agent, &recovered.token, "?wait=0");
     assert_eq!(streams.items.len(), 1);
     assert_eq!(
@@ -5615,7 +5819,7 @@ fn absorbing_snapshot_succeeds_at_tight_quota_atomically() {
 }
 
 #[test]
-fn schema_v1_to_v2_migration_preserves_wiped_sessions() {
+fn schema_migration_preserves_wiped_sessions_and_initializes_asset_quota() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("v1.sqlite3");
     let token_hash = [0x42u8; 32];
@@ -5706,7 +5910,7 @@ fn schema_v1_to_v2_migration_preserves_wiped_sessions() {
         .unwrap();
     }
 
-    let store = Store::open(&db_path).expect("v1 -> v2 migration must succeed");
+    let store = Store::open(&db_path).expect("v1 migration must succeed");
     let err = store.authenticate(&token_hash).unwrap_err();
     assert_eq!(
         err.status.as_u16(),
@@ -5727,6 +5931,12 @@ fn schema_v1_to_v2_migration_preserves_wiped_sessions() {
         )
         .unwrap();
     assert_eq!(old_table, 0);
+    let usage: (i64, i64) = conn.query_row(
+        "SELECT asset_used_bytes, (SELECT count(*) FROM assets) FROM accounts WHERE id = 'acct1'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!(usage, (0, 0));
 }
 
 #[test]

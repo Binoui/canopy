@@ -2,6 +2,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CredentialChange {
     Password,

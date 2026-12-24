@@ -1,6 +1,6 @@
 # Canopy sync server
 
-`canopy-sync-server` is a multi-user, self-hostable sync server for Canopy. It stores one append-only stream of opaque encrypted envelopes per device in a single SQLite database. The server never receives passwords, wrapping keys, or account keys, and it cannot read anyone's browsing.
+`canopy-sync-server` is a multi-user, self-hostable sync server for Canopy. It stores one append-only stream of opaque encrypted envelopes per device and separate encrypted images per account in a single SQLite database. The server never receives passwords, wrapping keys, or account keys, and it cannot read anyone's browsing.
 
 ## Provide a default server
 
@@ -18,6 +18,22 @@ A ticket expires after 60 seconds. A new ticket from the same session supersedes
 
 Rotation changes the sign-in secret, rewraps the same account key and revokes other sessions. In the same transaction it removes any recovery key and outstanding recovery tokens for that account. The email password route preserves recovery keys. Clients never fall back to that route for rotation. Rotation does not re-encrypt old items or erase downloaded copies.
 
+## Encrypted image storage
+
+The server upgrades existing databases to schema v3 on startup. Allow `PUT`, `GET`, and `DELETE` on `/v1/assets/{id}` through the reverse proxy. Set its upload limit for this route to at least 33,554,688 bytes (32 MiB plus 256 bytes). The stream setting `max_body_bytes` applies only to stream uploads.
+
+Each request requires a bearer token and the current `X-Canopy-Epoch`. Asset IDs consist of 64 lowercase hexadecimal characters. Different accounts can use the same ID for different images. Invalid IDs and missing or malformed epochs return `400`. A stale epoch returns `410`.
+
+| Method | Result |
+| --- | --- |
+| `PUT` | Accepts a nonempty raw ciphertext body. Returns `201` on creation or `200` for an existing ID. Retries keep the first ciphertext even if the client used a new nonce. Oversized bodies return `413`. |
+| `GET` | Returns `200` with the ciphertext as `application/octet-stream` or `404` if absent. |
+| `DELETE` | Frees the stored bytes and returns `204`, including when the ID is already absent. |
+
+Each account gets a separate `quota_bytes` allowance for image ciphertext. Streams and devices keep their existing allowance. With the default quota, each account can use 256 MiB in each category, plus SQLite overhead. The `set-quota` command changes both limits. A new image that exceeds its limit returns `507`. Stream pages and the account's `used_bytes` exclude images.
+
+A wipe reset or account deletion removes the account's images. Recovery with the same account key preserves them.
+
 ## Operator visibility and threat model
 
 An operator who reads the database or watches traffic can see:
@@ -25,6 +41,7 @@ An operator who reads the database or watches traffic can see:
 - Email addresses or random login identifiers and account creation times.
 - Device counts, device ULIDs (which encode creation time), and retirement times.
 - Encrypted item sizes, upload times, and whether two uploads to the same sequence number had equal plaintext digests.
+- Opaque asset IDs, ciphertext sizes, and requests for the same asset.
 - Per-account KDF parameters, salts, Argon2id hashes of `auth_key`, wrapped account keys, and client IP addresses.
 
 An operator cannot see:

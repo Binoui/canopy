@@ -261,6 +261,12 @@ pub struct AuthContext {
     pub token_hash: [u8; 32],
 }
 
+pub(crate) struct AssetRequest {
+    pub auth: AuthContext,
+    pub id: String,
+    pub epoch: u32,
+}
+
 pub fn parse_since(raw: Option<&str>) -> Result<BTreeMap<String, u64>, ApiError> {
     let mut cursors = BTreeMap::new();
     let Some(raw) = raw else {

@@ -25,8 +25,8 @@ use tower_http::trace::TraceLayer;
 use crate::config::Config;
 use crate::crypto::{hash_auth_secret, make_dummy_hash, sha256, verify_auth_secret, ServerSecret};
 use crate::domain::{
-    parse_bool_flag, parse_covers, parse_since, AccountId, AuthContext, AuthSecret, DeviceId,
-    DeviceMetaBytes, DigestBytes, Email, ItemKind, ResetTokenPurpose, ValidatedKdf,
+    parse_bool_flag, parse_covers, parse_since, AccountId, AssetRequest, AuthContext, AuthSecret,
+    DeviceId, DeviceMetaBytes, DigestBytes, Email, ItemKind, ResetTokenPurpose, ValidatedKdf,
     WrappedKeyBytes,
 };
 use crate::error::ApiError;
@@ -37,6 +37,7 @@ use crate::store::{
 };
 
 const JSON_BODY_LIMIT_BYTES: usize = 64 * 1024;
+const ASSET_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024 + 256;
 const MAX_WAIT_SECS: u64 = 30;
 
 pub struct WatchHub {
@@ -338,6 +339,32 @@ impl FromRequestParts<AppState> for BearerAuth {
     }
 }
 
+fn parse_epoch(headers: &HeaderMap) -> Result<u32, ApiError> {
+    headers
+        .get(HEADER_EPOCH)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::bad_request("missing X-Canopy-Epoch header"))?
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::bad_request("invalid X-Canopy-Epoch header"))
+}
+
+impl FromRequestParts<AppState> for AssetRequest {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let BearerAuth(auth) = BearerAuth::from_request_parts(parts, state).await?;
+        let epoch = parse_epoch(&parts.headers)?;
+        let Path(id) = Path::<String>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiError::bad_request("invalid asset ID"))?;
+        if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(ApiError::bad_request("invalid asset ID"));
+        }
+        Ok(Self { auth, id, epoch })
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     let upload_limit = usize::try_from(state.config.max_body_bytes).unwrap_or(4 * 1024 * 1024);
 
@@ -378,6 +405,13 @@ pub fn router(state: AppState) -> Router {
 
     json_routes
         .merge(upload_routes)
+        .route(
+            "/v1/assets/{id}",
+            get(get_asset)
+                .put(put_asset)
+                .delete(delete_asset)
+                .layer(DefaultBodyLimit::max(ASSET_BODY_LIMIT_BYTES)),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -970,6 +1004,36 @@ async fn get_streams(
     }
 }
 
+async fn put_asset(
+    State(state): State<AppState>,
+    req: AssetRequest,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    if body.is_empty() {
+        return Err(ApiError::bad_request("upload body cannot be empty"));
+    }
+    match run_blocking(move || state.store.put_asset(&req, &body)).await? {
+        PutOutcome::Created => Ok(StatusCode::CREATED),
+        PutOutcome::Duplicate => Ok(StatusCode::OK),
+    }
+}
+
+async fn get_asset(
+    State(state): State<AppState>,
+    req: AssetRequest,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let body = run_blocking(move || state.store.get_asset(&req)).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], body))
+}
+
+async fn delete_asset(
+    State(state): State<AppState>,
+    req: AssetRequest,
+) -> Result<StatusCode, ApiError> {
+    run_blocking(move || state.store.delete_asset(&req)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn put_batch(
     State(state): State<AppState>,
     BearerAuth(auth): BearerAuth,
@@ -1012,13 +1076,7 @@ async fn put_stream_item(
         return Err(ApiError::payload_too_large("upload exceeds max_body_bytes"));
     }
 
-    let epoch: u32 = headers
-        .get(HEADER_EPOCH)
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| ApiError::bad_request("missing X-Canopy-Epoch header"))?
-        .trim()
-        .parse()
-        .map_err(|_| ApiError::bad_request("invalid X-Canopy-Epoch header"))?;
+    let epoch = parse_epoch(&headers)?;
 
     let digest_raw = headers
         .get(HEADER_DIGEST)
