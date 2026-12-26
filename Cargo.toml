@@ -140,6 +140,10 @@ debug = 1
 [profile.dev.package."*"]
 debug = 0
 
+# The ledger and convergence tests run thousands of operations on bundled SQLite.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1
+
 [[test]]
 name = "profile_smoke"
 path = "tests/profile_smoke.rs"
