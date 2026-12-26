@@ -171,6 +171,12 @@ internal suspend fun copiedImage(context: Context, destination: AddressScope): R
     }
 }
 
+/** The text on the clipboard, on one line. */
+internal fun copiedText(context: Context): String {
+    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return ""
+    return clip.getItemAt(0).text?.lines().orEmpty().joinToString(" ", transform = String::trim).trim()
+}
+
 /** The image file at [path], drawn no larger than [longest] pixels. */
 internal fun decodeImage(path: String, longest: Int): Bitmap? {
     if (Build.VERSION.SDK_INT >= 28) {

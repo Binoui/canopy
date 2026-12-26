@@ -210,7 +210,7 @@ private fun NewPageForm(chrome: Chrome, request: StartRequest, data: StartScreen
                 }
                 MakeButton(Glyph.Paste, "Paste") {
                     keyboard?.hide()
-                    chrome.pasteImage(request.scope)
+                    chrome.paste(request.scope) { address = TextFieldValue(it, TextRange(it.length)) }
                 }
             }
         }

@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -144,7 +145,8 @@ internal class Chrome(
 
     fun copy(label: String, text: String, said: String) {
         activity.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, text))
-        say(said)
+        // From Android 13 the system shows what was copied, over the same corner.
+        if (Build.VERSION.SDK_INT < 33) say(said)
     }
 
     fun share(text: String) {
@@ -297,10 +299,12 @@ internal class Chrome(
 
     fun addNote(tree: TreeId, parent: PageId?) = browser.workspace(WorkspaceAction.CreateNote(AddressScope.Branch(tree, parent)))
 
-    fun pasteImage(destination: AddressScope) {
+    /** Makes a tab of the copied image, or hands copied text to [write]. */
+    fun paste(destination: AddressScope, write: (String) -> Unit) {
         scope.launch {
             copiedImage(activity, destination).onSuccess { image ->
-                if (image == null) say("Copy an image first.") else browser.workspace(image)
+                val text = copiedText(activity)
+                if (image != null) browser.workspace(image) else if (text.isBlank()) say("Nothing to paste.") else write(text)
             }.onFailure { say(it.message ?: "Could not read the copied image.") }
         }
     }
