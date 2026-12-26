@@ -126,3 +126,9 @@ Only `src/pages/engine/webkit/`, `src/chrome/` (the chrome's own WebKit view) an
 | `src/instance.rs` | One Canopy per data folder, and the hand-off of links from a second launch. |
 | `tests/` | The GUI suites, which drive the real window. |
 | `docs/` | Design notes, the guide and the README's pictures. |
+
+## Reusing Rust dependencies in local worktrees
+
+In trusted Linux worktrees of one clone, use `scripts/cargo-cached build --locked -p canopy-desktop` or `scripts/cargo-cached test --locked -p canopy --lib` from the workspace. The opt-in wrapper uses sccache with Unix sockets and base-directory normalization (tested with 0.19). It caches eligible registry compilations. Workspace and Git sources go straight to rustc. Each checkout owns its target directory, incremental state, build scripts and final binaries.
+
+`scripts/cargo-cached --stats` reports cumulative hits and misses. Compare the counters across two builds. The separate server reads the registered worktrees at startup, so a newly added checkout may miss until the server restarts after idling. It uses up to 4 GiB by default under the common Git directory. Set `SCCACHE_CACHE_SIZE` before startup to change the limit. Use ordinary Cargo for a different compiler wrapper, a long socket path or an independent rebuild.

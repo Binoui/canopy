@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Opt-in compiler cache for Linux worktrees of one trusted clone.
+set -euo pipefail
+
+wrapper="$(dirname "$(realpath "$0")")/cache-registry-rustc"
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+source "$root/scripts/cargo-env.sh"
+canopy_cargo_env "$root"
+# Absolute CARGO_* paths enter the Rust cache key. Run from the root with relative paths.
+export CARGO_TARGET_DIR=target CARGO_BUILD_BUILD_DIR=target
+unset CARGO_BUILD_TARGET_DIR
+if [[ ${1:-} == --help || $# == 0 ]]; then
+    echo "Usage: scripts/cargo-cached build|test|check [CARGO OPTIONS...] or --stats"
+    exit 0
+fi
+case $1 in
+    build|test|check|--stats) ;;
+    *) echo "Expected build, test, check or --stats" >&2; exit 2 ;;
+esac
+for arg in "$@"; do
+    case $arg in
+        --target-dir|--target-dir=*|--config|--config=*)
+            echo "Use checkout-local Cargo output and configuration" >&2
+            exit 2 ;;
+    esac
+done
+if ! command -v sccache >/dev/null; then
+    echo "Install sccache with Unix socket support or use cargo directly" >&2
+    exit 2
+fi
+if [[ -n ${RUSTC_WRAPPER:-} && ${RUSTC_WRAPPER##*/} != sccache ]]; then
+    echo "Another RUSTC_WRAPPER is set. Use cargo directly." >&2
+    exit 2
+fi
+
+# A separate local server keeps unrelated builds from evicting these dependencies.
+cache="$common/canopy-sccache"
+mkdir -p -m 700 "$cache"
+export SCCACHE_DIR="$cache/objects" SCCACHE_SERVER_UDS="$cache/server.sock"
+export SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-4G}
+# Normalize only registered checkout prefixes. sccache reads these at server startup.
+bases=()
+while IFS= read -r -d '' entry; do
+    [[ $entry == "worktree "* ]] || continue
+    path=${entry#worktree }
+    [[ $path != *:* && $path != / ]] || continue
+    bases+=("$path")
+done < <(git worktree list --porcelain -z)
+export SCCACHE_BASEDIRS
+SCCACHE_BASEDIRS=$(IFS=:; echo "${bases[*]}")
+export RUSTC_WRAPPER="$wrapper"
+if (( ${#SCCACHE_SERVER_UDS} >= 108 )); then
+    echo "Git directory too long for the sccache socket" >&2
+    exit 2
+fi
+if [[ $1 == --stats ]]; then
+    exec sccache --show-stats
+fi
+exec cargo "$@"
