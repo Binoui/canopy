@@ -16,6 +16,12 @@ Canopy is a tree-based web browser: a GPUI/CEF desktop (`desktop/`), an optional
 - Single GUI smoke suite: `.agents/skills/verify-canopy/scripts/check.sh "$PWD" <suite_name>`
 - Engine boundary: only `src/pages/engine/webkit/`, `src/chrome/`, and `src/lib.rs` may reference `webkit2gtk`, `javascriptcore`, or `soup` (`tests/engine_boundary.rs` enforces this).
 
+## Waiting for checks
+
+Use the running command's completion event when available. In T3 Code, use `watch_pull_request` for pending PR checks and reviews. Avoid loops that sleep, fetch status or tail logs.
+
+For a local command shared across shells, run `scripts/check-job run cargo test --locked --quiet`. It streams output and prints a wait command for the other shell. That command blocks on a file lock until the check exits and returns the same status, even for late readers. Add `--notify` after `run` for a desktop notification. Completed records under `.cache/check-jobs/` hold only the exit status and elapsed time and can be deleted after handoff.
+
 ## Repo skills
 
 Skills live in `.agents/skills/` (`.claude/skills` is a symlink to it):
