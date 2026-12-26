@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Leave workspace, path and Git crates to Cargo, including their incremental builds.
+set -eu
+case ${CARGO_MANIFEST_DIR:-} in
+    "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*) exec sccache "$@" ;;
+    *) exec "$@" ;;
+esac
