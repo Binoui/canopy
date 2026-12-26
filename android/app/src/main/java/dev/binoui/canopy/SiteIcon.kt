@@ -1,7 +1,6 @@
 package dev.binoui.canopy
 
 import android.graphics.Bitmap
-import android.graphics.Color as AndroidColor
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,11 +16,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.ColorUtils
 import uniffi.canopy_android.PageBadge
 import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TreeBadge
@@ -56,9 +55,11 @@ internal fun SiteIcon(pictures: MapPictures, site: String, size: Dp, modifier: M
         SiteLetter(site, size, frame)
         return
     }
-    val darkIcon = remember(icon) { icon.hasDarkForeground() }
-    val backed = Appearance.siteIconNeedsLightBacking(palette.dark, darkIcon)
-    Image(icon.asImageBitmap(), null, if (backed) frame.background(Color.White).padding(2.dp) else frame)
+    val colors = palette
+    val ink = remember(icon) { iconInk(icon.samples()) }
+    val backing = if (colors.dark) Color.White else colors.text
+    val backed = Appearance.siteIconNeedsBacking(colors.dark, ink)
+    Image(icon.asImageBitmap(), null, if (backed) frame.background(backing).padding(2.dp) else frame)
 }
 
 @Composable
@@ -71,18 +72,24 @@ private fun SiteLetter(site: String, size: Dp, modifier: Modifier) {
     }
 }
 
-private fun Bitmap.hasDarkForeground(): Boolean {
-    val bitmap = if (config == Bitmap.Config.HARDWARE) copy(Bitmap.Config.ARGB_8888, false) ?: return false else this
+/** What an icon is drawn in: [DARK] is lost on the dark theme and [WHITE] on the light one. */
+internal enum class IconInk { DARK, WHITE, OTHER }
+
+internal fun iconInk(pixels: List<Color>): IconInk {
+    val drawn = pixels.filter { it.alpha >= .5f }
+    return when {
+        drawn.count { it.luminance() < .35f } * 2 > drawn.size -> IconInk.DARK
+        drawn.isNotEmpty() && drawn.all { minOf(it.red, it.green, it.blue) > .8f } -> IconInk.WHITE
+        else -> IconInk.OTHER
+    }
+}
+
+/** About 16 by 16 of the icon's pixels. */
+private fun Bitmap.samples(): List<Color> {
+    val bitmap = if (config == Bitmap.Config.HARDWARE) copy(Bitmap.Config.ARGB_8888, false) ?: return emptyList() else this
     val stepX = maxOf(1, bitmap.width / 16)
     val stepY = maxOf(1, bitmap.height / 16)
-    var dark = 0
-    var light = 0
-    for (y in 0 until bitmap.height step stepY) {
-        for (x in 0 until bitmap.width step stepX) {
-            val pixel = bitmap.getPixel(x, y)
-            if (AndroidColor.alpha(pixel) < 128) continue
-            if (ColorUtils.calculateLuminance(pixel) < 0.35) dark++ else light++
-        }
+    return (0 until bitmap.height step stepY).flatMap { y ->
+        (0 until bitmap.width step stepX).map { x -> Color(bitmap.getPixel(x, y)) }
     }
-    return dark > light
 }

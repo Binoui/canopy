@@ -1,6 +1,7 @@
 package dev.binoui.canopy
 
 import android.app.UiModeManager
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,30 +38,24 @@ class PageControlsTest {
     }
 
     @Test
-    fun siteIconBackingFollowsResolvedAppTheme() {
-        val cases = listOf(
-            Triple(ThemeMode.SYSTEM, false, false) to false,
-            Triple(ThemeMode.SYSTEM, false, true) to false,
-            Triple(ThemeMode.SYSTEM, true, false) to false,
-            Triple(ThemeMode.SYSTEM, true, true) to true,
-            Triple(ThemeMode.LIGHT, false, false) to false,
-            Triple(ThemeMode.LIGHT, false, true) to false,
-            Triple(ThemeMode.LIGHT, true, false) to false,
-            Triple(ThemeMode.LIGHT, true, true) to false,
-            Triple(ThemeMode.DARK, false, false) to false,
-            Triple(ThemeMode.DARK, false, true) to true,
-            Triple(ThemeMode.DARK, true, false) to false,
-            Triple(ThemeMode.DARK, true, true) to true,
-        )
-        for ((input, expected) in cases) {
-            val (mode, systemDark, darkForeground) = input
-            val appDark = Appearance.dark(mode, systemNight = systemDark)
-            assertEquals(
-                "mode=$mode systemDark=$systemDark darkForeground=$darkForeground",
-                expected,
-                Appearance.siteIconNeedsLightBacking(appDarkTheme = appDark, darkForeground = darkForeground),
-            )
+    fun siteIconGetsABackingInTheThemeItWouldVanishIn() {
+        for (mode in ThemeMode.entries) for (systemDark in listOf(false, true)) {
+            val dark = Appearance.dark(mode, systemNight = systemDark)
+            val about = "mode=$mode systemDark=$systemDark"
+            assertEquals(about, dark, Appearance.siteIconNeedsBacking(dark, IconInk.DARK))
+            assertEquals(about, !dark, Appearance.siteIconNeedsBacking(dark, IconInk.WHITE))
+            assertFalse(about, Appearance.siteIconNeedsBacking(dark, IconInk.OTHER))
         }
+    }
+
+    @Test
+    fun iconInkTellsDarkAndWhiteDrawingsFromTheRest() {
+        val clear = List(8) { Color.Transparent }
+        assertEquals(IconInk.DARK, iconInk(clear + List(5) { Color.Black } + List(3) { Color.White }))
+        assertEquals(IconInk.WHITE, iconInk(clear + List(8) { Color.White }))
+        assertEquals("a logo on a white square", IconInk.OTHER, iconInk(List(8) { Color.White } + Color.Red))
+        assertEquals("yellow shows on white", IconInk.OTHER, iconInk(List(8) { Color.Yellow }))
+        assertEquals("nothing drawn", IconInk.OTHER, iconInk(clear))
     }
 
     @Test

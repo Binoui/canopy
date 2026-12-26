@@ -19,8 +19,8 @@ internal object Appearance {
         ThemeMode.DARK -> true
     }
 
-    fun siteIconNeedsLightBacking(appDarkTheme: Boolean, darkForeground: Boolean): Boolean =
-        appDarkTheme && darkForeground
+    fun siteIconNeedsBacking(appDarkTheme: Boolean, ink: IconInk): Boolean =
+        ink == if (appDarkTheme) IconInk.DARK else IconInk.WHITE
 
     fun nightMode(mode: ThemeMode): Int = when (mode) {
         ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
