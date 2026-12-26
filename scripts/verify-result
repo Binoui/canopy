@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Share successful local gate results across clean worktrees of the same commit for one hour."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shlex
+import subprocess
+import sys
+import time
+
+GATES = {
+    "fmt": ["cargo", "fmt", "--check"],
+    "test": ["cargo", "test", "--locked", "--quiet"],
+    "clippy": ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"],
+    "core": ["cargo", "test", "--locked", "--quiet", "-p", "canopy", "--lib"],
+}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def fingerprint(command):
+    if git("status", "--porcelain", "--untracked-files=all"):
+        return None
+    home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    configs = [home / "config", home / "config.toml"]
+    for parent in (Path.cwd(), *Path.cwd().parents):
+        configs.extend([parent / ".cargo/config", parent / ".cargo/config.toml"])
+    # Persist only a digest. Build flags, wrappers and test controls are all inputs.
+    volatile = {"PWD", "OLDPWD", "SHLVL", "_", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+                "CODEX_TOOL_CALL_ID", "T3CODE_THREAD_ID", "STARSHIP_SESSION_KEY"}
+    env = {k: v for k, v in os.environ.items() if k not in volatile}
+    inputs = [git("rev-parse", "HEAD"), command, platform.uname(), env,
+              [p.read_text() for p in configs if p.is_file()],
+              subprocess.check_output(["rustc", "-vV"], text=True),
+              subprocess.check_output(["cargo", "-Vv"], text=True)]
+    if command[1] in {"fmt", "clippy"}:
+        inputs.append(subprocess.check_output(["cargo", command[1], "--version"], text=True))
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
+def execute(command):
+    print("+", shlex.join(command), flush=True)
+    start = time.monotonic()
+    status = subprocess.run(command).returncode
+    elapsed = time.monotonic() - start
+    print(f"exit {status} in {elapsed:.2f}s", flush=True)
+    if status:
+        sys.exit(status if status > 0 else 128 - status)
+    return elapsed
+
+
+def verify(gate, fresh):
+    command = GATES[gate]
+    key = fingerprint(command)
+    if not key or "CI" in os.environ:
+        print("Dirty checkout or CI. Running directly.", flush=True)
+        execute(command)
+        return
+    root = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "canopy-checks"
+    root.mkdir(mode=0o700, exist_ok=True)
+    record = root / (key + ".json")
+    with (root / (key + ".lock")).open("a") as lock:
+        started = time.monotonic()
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        print(f"{gate} lock wait {time.monotonic() - started:.2f}s", flush=True)
+        if key != fingerprint(command):
+            sys.exit("Checkout changed while waiting. Rerun verification.")
+        if not fresh and record.exists():
+            try:
+                result = json.loads(record.read_text())
+                age = time.time() - result["finished"]
+                if result["key"] == key and result["status"] == 0 and 0 <= age < 3600:
+                    print(f"Reused {gate} for {result['commit']} from {age:.0f}s ago "
+                          f"({result['elapsed']:.2f}s). {record}")
+                    return
+            except (ValueError, KeyError, TypeError):
+                pass
+        record.unlink(missing_ok=True)
+        elapsed = execute(command)
+        if key != fingerprint(command):
+            sys.exit("Checkout changed during verification. Result discarded.")
+        result = dict(key=key, commit=git("rev-parse", "HEAD"), command=command,
+                      elapsed=elapsed, finished=time.time(), status=0)
+        temp = record.with_suffix(".tmp")
+        temp.write_text(json.dumps(result) + "\n")
+        temp.replace(record)
+        print(f"Recorded {record}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("gates", nargs="+", choices=GATES)
+    parser.add_argument("--fresh", action="store_true", help="invalidate any prior success and rerun")
+    args = parser.parse_args()
+    os.chdir(Path(__file__).resolve().parents[1])
+    for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"):
+        os.environ.pop(key, None)
+    for gate in args.gates:
+        verify(gate, args.fresh)

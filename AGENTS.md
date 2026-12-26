@@ -31,3 +31,7 @@ Skills live in `.agents/skills/` (`.claude/skills` is a symlink to it):
 - On a physical phone, install and read only `dev.binoui.canopy.debug`. Never clear, uninstall, or overwrite `dev.binoui.canopy`.
 - Keep `XDG_RUNTIME_DIR` and test data paths short (Unix domain sockets truncate at 108 characters).
 - `canopy-verify run [options] -- COMMAND` and failed launches clean up automatically. Only run `canopy-verify cleanup` for your own successful manual launch. After Android device checks, run `canopy-android-verify cleanup` and shut down any emulator you booted. Build and test commands use single-use Gradle processes.
+
+## Sharing local checks
+
+Run `scripts/verify-result fmt test clippy core` to share local Rust checks between agents. Omit `core` for desktop-only changes. Each gate waits for a matching in-progress run and reuses a clean success for up to one hour. Share the printed record path and commit. Dirty worktrees and CI always run directly. Use `--fresh` for independent verification, after changing system libraries or ignored inputs, or when investigating flaky tests. Records live under the common Git directory and contain no environment values.
