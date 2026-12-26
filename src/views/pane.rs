@@ -201,36 +201,9 @@ impl Pane {
         self.saved.layout.group(tree)
     }
 
-    /// The person's name for a page.
-    pub fn name(&self, page: VisitId) -> Option<&str> {
-        self.saved.names.get(&page).map(String::as_str)
-    }
-
-    pub fn named(&self, mut page: PageBadge) -> PageBadge {
-        if let Some(name) = self.name(page.id) {
-            page.name = name.to_owned();
-        }
-        page
-    }
-
-    /// What the pane calls a tab. As on the desktop, the first tab also stands for its tree
-    /// and a linked tab leaves out what it shares with the page it came from.
-    pub fn tab(
-        &self,
-        forest: &ForestProjection,
-        tree: &TreeSummary,
-        first: bool,
-        page: PageBadge,
-    ) -> PageBadge {
-        let name = match self.name(page.id) {
-            Some(name) => name.to_owned(),
-            None if first && tree.custom_name => tree.title.clone(),
-            None if !first && tab_kind(&page.url) == TabKind::Web => {
-                naming::short_name(forest, page.id)
-            }
-            None => return page,
-        };
-        PageBadge { name, ..page }
+    /// The person's names for single pages.
+    pub fn names(&self) -> &HashMap<VisitId, String> {
+        &self.saved.names
     }
 
     pub fn save(&mut self, update: &mut Update) {
@@ -546,13 +519,48 @@ impl Views {
         Ok(())
     }
 
+    /// The page that stands for its tree: the first tab, or where a closed tree started.
+    pub(super) fn first_tab(&self, tree: TreeId) -> VisitId {
+        let rows = self.tabs.rows(tree);
+        rows.first().copied().unwrap_or(tree.root())
+    }
+
+    /// The name the person gave to a page, or to the tree it stands for.
+    pub(super) fn given_name<'a>(
+        &'a self,
+        tree: &'a TreeSummary,
+        page: VisitId,
+    ) -> Option<&'a str> {
+        let name = self.pane.names().get(&page).map(String::as_str);
+        let whole = tree.custom_name && self.first_tab(tree.id) == page;
+        name.or(whole.then_some(tree.title.as_str()))
+    }
+
+    /// What the pane calls a tab. As on the desktop, a linked one leaves out what it shares
+    /// with the page it came from.
+    pub(super) fn tab(
+        &self,
+        forest: &ForestProjection,
+        tree: &TreeSummary,
+        page: PageBadge,
+    ) -> PageBadge {
+        let linked = self.first_tab(tree.id) != page.id;
+        let name = match self.given_name(tree, page.id) {
+            Some(name) => name.to_owned(),
+            None if linked && tab_kind(&page.url) == TabKind::Web => {
+                naming::short_name(forest, page.id)
+            }
+            None => return page,
+        };
+        PageBadge { name, ..page }
+    }
+
     /// What the pane calls an open tab.
     pub(super) fn tab_name(&self, forest: &ForestProjection, page: VisitId) -> String {
         let tree = forest.tree_of(page).and_then(|tree| forest.tree(tree));
         let tree = tree.expect("a tab belongs to an open tree");
-        let first = self.tabs.rows(tree.id).first() == Some(&page);
         let page = badge(forest.visit(page).expect("a tab is a page"));
-        self.pane.tab(forest, tree, first, page).name
+        self.tab(forest, tree, page).name
     }
 
     /// Puts a tree that just got its first page in the session it was started for.

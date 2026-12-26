@@ -2463,7 +2463,13 @@ impl Views {
             showing: Some(Showing {
                 view: key,
                 document,
-                page: page.map(|page| self.pane.named(badge(page))),
+                page: page.map(|page| {
+                    let mut badge = badge(page);
+                    if let Some(name) = tree.and_then(|tree| self.given_name(tree, page.id)) {
+                        badge.name = name.to_owned();
+                    }
+                    badge
+                }),
                 opening,
                 address,
                 tree: tree.map(|tree| tree_badge(&display_forest, tree, page.map(|page| page.id))),

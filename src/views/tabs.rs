@@ -92,9 +92,9 @@ impl Views {
                     .session(tree.id)
                     .is_some_and(|session| session.title.to_lowercase().contains(&query));
             let mut rows = Vec::new();
-            for (index, &id) in self.tabs.rows(tree.id).iter().enumerate() {
+            for &id in self.tabs.rows(tree.id) {
                 let page = badge(forest.visit(id).expect("a tab belongs to its open tree"));
-                let page = self.pane.tab(&forest, tree, index == 0, page);
+                let page = self.tab(&forest, tree, page);
                 let kind = tab_kind(&page.url);
                 if all
                     || page.name.to_lowercase().contains(&query)

@@ -151,6 +151,33 @@ fn order_folds_and_names_stay_on_this_device_across_a_restart() {
 }
 
 #[test]
+fn a_page_goes_by_its_given_name_on_top_and_on_the_map_too() {
+    let (mut phone, [a, ..]) = garden();
+    let one = open(&mut phone, A1, branch(a), "One");
+    for (page, name) in [(a.root(), "Work"), (one, "First pick")] {
+        let name = name.into();
+        act(&mut phone, PaneAction::RenameTab { page, name });
+    }
+    let names = |phone: &mut Phone| {
+        let room = crate::map::Room {
+            width: 400.0,
+            height: 600.0,
+        };
+        let map = phone.views.flow(room).unwrap()().unwrap().map;
+        let top = phone.showing().page.as_ref().unwrap().name.clone();
+        let cards = map.cards.into_iter().map(|card| card.label);
+        (top, cards.collect::<Vec<_>>())
+    };
+    let cards = vec!["Work".to_owned(), "First pick".to_owned()];
+    assert_eq!(names(&mut phone), ("First pick".into(), cards.clone()));
+    phone.send(Input::SelectTab(a.root()));
+    for (view, _) in phone.ack() {
+        phone.load(view, A);
+    }
+    assert_eq!(names(&mut phone), ("Work".into(), cards));
+}
+
+#[test]
 fn a_session_is_shared_and_its_closed_trees_come_back_to_it() {
     let (mut phone, [a, b, c]) = garden();
     let made = act(

@@ -29,12 +29,22 @@ impl Views {
         let here = self.shown_place();
         let tree = here.and_then(|page| forest.tree_of(page));
         let session = tree.and_then(|tree| self.pane.session(tree));
-        let session = session.map(|session| (session.title.clone(), session.trees.clone()));
+        let trees = session.map_or(tree.into_iter().collect(), |session| session.trees.clone());
+        let session = session.map(|session| session.title.clone());
+        let mut names = self.pane.names().clone();
+        for tree in trees.iter().filter_map(|&tree| forest.tree(tree)) {
+            if tree.custom_name {
+                let first = names.entry(self.first_tab(tree.id));
+                first.or_insert_with(|| tree.title.clone());
+            }
+        }
         Ok(move || {
-            let tree = tree?;
-            let (session, trees) = session.unzip();
-            let trees = trees.unwrap_or_else(|| vec![tree]);
-            let map = map::flow_trees(&forest, tree, &trees, here, room);
+            let mut map = map::flow_trees(&forest, tree?, &trees, here, room);
+            for card in &mut map.cards {
+                if let Some(name) = names.remove(&card.visit) {
+                    card.label = name;
+                }
+            }
             Some(SessionMap { session, map, tabs })
         })
     }
