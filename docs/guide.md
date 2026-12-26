@@ -397,11 +397,11 @@ The running window holds a lock on `instance.lock` in its data folder and listen
 
 A note or image can start a tree or sit under any other tab. Open, move, close and reopen it like a page. Closing a tab keeps its content in the tree. Deleting the branch removes it on paired devices too.
 
-On the Linux desktop, press **Ctrl+N** or **Ctrl+T** and choose **Note**, **Image…** or **Paste image**. On Android, tap **+**, choose a new tab or tree, then tap **New note** or **Add image**. Both work offline without an account. The optional GTK fallback can open web pages only.
+On the Linux desktop, press **Ctrl+N** or **Ctrl+T** and choose **Note**, **Image…** or **Paste image**. On Android, tap **+**, choose a new tree or branch, then tap **Note**, **Image** or **Paste**. Both work offline without an account. The optional GTK fallback can open web pages only.
 
 ### Edit a note
 
-The first nonempty line becomes the title. Canopy saves plain text up to 128 KiB when you pause typing. Open the clock on desktop or **History** on Android to restore one of the ten previous autosaves on this device. Several short pauses can fill that history in one sitting. These local edits are separate from the short reminder you can leave on a tree.
+The first nonempty line becomes the title. Canopy saves plain text up to 128 KiB when you pause typing. Open the clock beside the note to restore one of the ten previous autosaves on this device. Several short pauses can fill that history in one sitting. These local edits are separate from the short reminder you can leave on a tree.
 
 If two devices edit the same note offline, both versions stay available. Choose **Review versions** to read them before you decide which to keep. Android also lets you combine the text. A web link you follow from a note opens as its child.
 
@@ -454,7 +454,7 @@ Removing a device stops its current server access. If someone else has the code,
 
 Choose email sign-in and enter the original server, email and password. Android and the optional GTK desktop also support email registration, password changes and recovery keys. A recovery key restores an email account and preserves its data. An administrator reset code erases the server copy. Neither is a sync code.
 
-Trees open on your other devices appear in Canopy under their device name. Click **Continue here** to move a tree to this device, or open a waiting page from that tree directly.
+Trees open on your other devices appear in Canopy under their device name. Choose **Continue here** to move a tree to this device. On Android they are on the New page.
 
 ## Let agents see what is open
 

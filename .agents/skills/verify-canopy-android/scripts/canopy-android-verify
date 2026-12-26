@@ -169,11 +169,15 @@ cmd_db() {
   rm -rf "$tmp"
 }
 
-cmd_tabs() {
+saved_json() {
   load
-  dev exec-out run-as "$PKG" cat files/tabs-v1.json | jq -e . |
-    if [ -n "${1:-}" ]; then tee "$EVIDENCE/$1.json"; else cat; fi
+  dev exec-out run-as "$PKG" cat "files/$1" | jq -e . |
+    if [ -n "$2" ]; then tee "$EVIDENCE/$2.json"; else cat; fi
 }
+
+cmd_tabs() { saved_json tabs-v1.json "${1:-}"; }
+
+cmd_pane() { saved_json pane-v1.json "${1:-}"; }
 
 cmd_log() {
   load
@@ -256,6 +260,6 @@ cmd_cleanup() {
 cmd=${1:-}
 shift || true
 case $cmd in
-  boot | target | wait | test | build | install | db | tabs | log | fixture | url | doctor | cleanup) "cmd_$cmd" "$@" ;;
-  *) die "usage: canopy-android-verify boot|target|wait|test|build|install|db|tabs|log|fixture|url|doctor|cleanup" ;;
+  boot | target | wait | test | build | install | db | tabs | pane | log | fixture | url | doctor | cleanup) "cmd_$cmd" "$@" ;;
+  *) die "usage: canopy-android-verify boot|target|wait|test|build|install|db|tabs|pane|log|fixture|url|doctor|cleanup" ;;
 esac

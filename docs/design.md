@@ -8,7 +8,7 @@ A session is an optional named group of trees. The shared database owns session 
 
 Map shows the current tree or all trees in its session. A closed tree stays on the session map while another member is open. Reopening a member from Map or History restores its place. Only navigation adds edges between visits.
 
-On Android, Open tabs groups the tabs on this device by session. Map shows the current session’s visit tree. A tab can outlive its WebView, so the Rust core keeps the ordered visit IDs for each session and saves them locally. Closing a tab leaves the visit on the map. Closing the last tab moves the session to History.
+On Android, the side pane lists the open trees and sessions of this device. The Rust core keeps its order, folds and tab names in the profile’s `pane-v1.json` and each tree’s ordered visit IDs in `tabs-v1.json`, because a tab can outlive its WebView. Closing a tab leaves the visit on the map. Closing the last tab moves the tree to History. The core arranges the map of a tree or session in rows and levels. The phone sizes and places the cards.
 
 In the GTK Left layout each open tree is a browsing session. The compact outline keeps pinned, active, waiting and playing pages and the forks connecting them. Open trees sits above the outline in tab order. The list and outline scroll independently so switching trees keeps each row in place. Each row shows the resume page or site, its icon and up to two other sites, prioritizing pinned pages. Search and preview fetch the remaining page titles on demand. The Top layout keeps its two rows.
 
@@ -24,7 +24,7 @@ Each profile stores imported image bytes and previews next to its database in `f
 
 Schema 23 adds an optional `tree_state.note`. A tree's name and note sync independently. Clearing a note writes a null value so the removal reaches other devices.
 
-The desktop and Android start pages share the **Continue** list. The most recently read eligible tree leads. Notes, pins and waiting pages give a tree priority for the other two spots. Selecting a preview leaves the cursor and device ownership alone. For a tree on another device the preview uses the newest arrival, the same page that **Continue here** opens.
+The GTK start page has a **Continue** list. The most recently read eligible tree leads. Notes, pins and waiting pages give a tree priority for the other two spots. Selecting a preview leaves the cursor and device ownership alone. For a tree on another device the preview uses the newest arrival, the same page that **Continue here** opens.
 
 After A then B, going back to A and following C gives A two children. Visit B stays reachable. Following a URL again can create another visit, because the context has changed.
 

@@ -24,11 +24,11 @@ Drag one tree onto another to group them in a session. You can also right-click 
 
 To keep a reference in view, right-click the link and choose **Open beside** or **Float in Canopy**. See [more ways to arrange pages](desktop/README.md#arrange-pages).
 
-On Android, tap the tab count to see open tabs grouped by session. Tap **+** to choose between a new tab and a new session. Long-press a link and choose **Later** to put it in **Waiting** on the map.
+On Android, swipe right on the bottom bar or tap the tab count to open the side pane with your trees and sessions. On a tablet it stays beside the page. Drag a tree onto another to group them. Hold a link and choose **Later** to keep it as a waiting tab.
 
 ## Pick up on another device
 
-[Sync](docs/guide.md#sync-across-devices) is optional. Once you've paired your devices, your session names and the trees in each session sync across devices. Open **Elsewhere** on your phone and tap **Continue here** to pick up a tree from your computer. Tab order, folds and pane layouts stay on each device.
+[Sync](docs/guide.md#sync-across-devices) is optional. Once you've paired your devices, your session names and the trees in each session sync across devices. Tap **+** on your phone to pick up a tree that is open on your computer. Tab order, folds and pane layouts stay on each device.
 
 You can [pair by QR code](docs/guide.md#pair-an-android-device-by-qr) or use a sync code without an email address. Only scan a code from your own device. Pairing gives the new device access to your sessions, bookmarks, and Canopy vault logins. Short passages of saved text sync too.
 
