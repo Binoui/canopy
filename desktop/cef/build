@@ -23,15 +23,35 @@ if [[ -f $runtime/.version-$stamp && -x $runtime/cef-page && -f $runtime/libcef.
       -z $(find cef ../src/login_fields.js -type f -newer "$runtime/.version-$stamp" -print -quit) ]]; then
     exit 0
 fi
+# Cache only the upstream tar stream. Check both pins when updating CEF:
+# sha256sum SDK.tar.bz2 and bzip2 -dc SDK.tar.bz2 | sha256sum.
+tar_sha=4793f89274bd2fb3e472861b8809b2dd480e4d510e7efcdcff2f6c3fa99edd0a
+cache_archive() {
+    local temp
+    mkdir -p "${archive%/*}" || return 1
+    temp=$(mktemp "$archive.XXXXXX") || return 1
+    if bzip2 -dc "$sdk.tar.bz2" >"$temp" &&
+       echo "$tar_sha  $temp" | sha256sum --check --status &&
+       mv -T "$temp" "$archive"; then
+        return 0
+    fi
+    rm -f "$temp"
+    return 1
+}
+
 if [[ ! -f $sdk/.verified-$sha ]]; then
-    if ! echo "$sha  $sdk.tar.bz2" | sha256sum --check --status 2>/dev/null; then
-        echo "Downloading CEF for Linux (340 MB)"
-        curl -fLsS --retry 3 "https://cef-builds.spotifycdn.com/${name//+/%2B}.tar.bz2" -o "$sdk.part"
-        echo "$sha  $sdk.part" | sha256sum --check
-        mv "$sdk.part" "$sdk.tar.bz2"
+    archive="${XDG_CACHE_HOME:-$HOME/.cache}/canopy/cef/$tar_sha.tar"
+    if [[ ! -f $archive ]] || ! echo "$tar_sha  $archive" | sha256sum --check --status; then
+        if ! echo "$sha  $sdk.tar.bz2" | sha256sum --check --status 2>/dev/null; then
+            echo "Downloading CEF for Linux (340 MB)"
+            curl -fLsS --retry 3 "https://cef-builds.spotifycdn.com/${name//+/%2B}.tar.bz2" -o "$sdk.part"
+            echo "$sha  $sdk.part" | sha256sum --check
+            mv "$sdk.part" "$sdk.tar.bz2"
+        fi
+        cache_archive || archive="$sdk.tar.bz2"
     fi
     echo "Extracting CEF SDK"
-    tar -xjf "$sdk.tar.bz2" -C "$out"
+    tar -xf "$archive" -C "$out"
     touch "$sdk/.verified-$sha"
 fi
 
