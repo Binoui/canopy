@@ -31,7 +31,7 @@ Both commands build `target/debug/canopy` and prepare CEF with `desktop/cef/buil
 
 `--bin PATH` skips both build steps. Use a copy of an executable that this checkout's verifier has built. An unknown binary fails `doctor`. To establish its origin, run without `--bin` for the matching profile first.
 
-Launch creates a private `rt/` and `data/` in `~/.cache/canopy-test-rt/v-<id>`, starts Xvfb on a free display from :200 up, and serves the fixtures on a free port. For the default stress seed it opens Canopy, quits, runs `fixtures/seed.py` and reopens the profile. A visible window plus two seconds does not guarantee that the page has painted.
+Launch creates a private `rt/` and `data/` in `~/.cache/canopy-test-rt/v-<id>`, starts Xvfb on a free display from :200 up, and serves the fixtures on a free port. For the default stress seed it opens Canopy, quits, runs `fixtures/seed.py` and reopens the profile. The first fresh GPUI launch waits for a session reply. For visual checks, wait for the expected page content to paint.
 
 The seed has 135 visits, 20 open trees and three History trees. Ask HN and Pull requests are pinned first. Ctrl+3 selects Tokio (the initial tree), Ctrl+4 the keyboard research with nine waiting pages and Ctrl+5 Bonsai with 46 visits. A sidebar count can be smaller than the tree. Open Map to see past visits.
 
