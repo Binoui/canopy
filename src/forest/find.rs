@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::OnceLock};
 
 use crate::{
-    browser::{TreeId, VisitId},
+    browser::{tab_kind, TabKind, TreeId, VisitId},
     forest::{ForestProjection, TreeSummary},
 };
 
@@ -23,13 +23,11 @@ impl TreeText {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut stack = vec![tree.id.root()];
         while let Some(id) = stack.pop() {
-            let visit = forest.visit(id).unwrap();
-            let host = visit
-                .url
-                .host_str()
-                .unwrap_or(visit.url.scheme())
-                .to_lowercase();
-            *counts.entry(host).or_default() += 1;
+            let url = &forest.visit(id).unwrap().url;
+            if tab_kind(url) == TabKind::Web {
+                let host = url.host_str().unwrap_or(url.scheme()).to_lowercase();
+                *counts.entry(host).or_default() += 1;
+            }
             stack.extend(forest.children(id).iter().rev());
         }
         let mut pairs: Vec<(String, usize)> = counts.into_iter().collect();
@@ -133,9 +131,10 @@ mod tests {
         let deep_id = deep.id;
         let b = visit(Some(root_id), 4, "https://c.net/page", "Lifetimes Summary");
         let c = visit(Some(root_id), 5, "https://a.com/index", "Index");
+        let note = visit(Some(root_id), 6, "canopy:note/one", "Reading list");
         let forest = ForestProjection::from_snapshot(
             Snapshot {
-                visits: vec![root, a, deep, b, c],
+                visits: vec![root, a, deep, b, c, note],
                 current: Some(root_id),
             },
             vec![TreeState {
