@@ -176,7 +176,7 @@ internal fun ActionSheetView(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SiteIcon(pictures, sheet.tree.site, 36.dp)
+                        TreeIcon(pictures, sheet.tree, 36.dp)
                         Column {
                             Text(
                                 sheet.tree.name,

@@ -5,11 +5,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import uniffi.canopy_android.AddressScope
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.TreeId
 
 class StartRequestTest {
-    private val tree = TreeBadge(TreeId("t"), "Trip", "example.org")
+    private val tree = TreeBadge(TreeId("t"), "Trip", "example.org", TabKind.WEB)
 
     @Test
     fun eachWayToStartHasItsPlace() {

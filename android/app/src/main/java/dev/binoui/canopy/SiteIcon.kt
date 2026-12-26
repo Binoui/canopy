@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import uniffi.canopy_android.PageBadge
 import uniffi.canopy_android.TabKind
+import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.siteInitial
 
 internal val PageBadge.isNative get() = kind != TabKind.WEB
@@ -36,6 +37,9 @@ internal fun shownHost(url: String): String = Uri.parse(url).host?.removePrefix(
 
 @Composable
 internal fun PageIcon(pictures: MapPictures, page: PageBadge, size: Dp) = PageIcon(pictures, page.kind, page.site, size)
+
+@Composable
+internal fun TreeIcon(pictures: MapPictures, tree: TreeBadge, size: Dp) = PageIcon(pictures, tree.kind, tree.site, size)
 
 @Composable
 internal fun PageIcon(pictures: MapPictures, kind: TabKind, site: String, size: Dp, modifier: Modifier = Modifier) = when (kind) {

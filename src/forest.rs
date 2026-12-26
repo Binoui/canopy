@@ -6,7 +6,9 @@ pub mod waiting;
 use anyhow::{bail, Context, Result};
 
 use crate::{
-    browser::{Place, Snapshot, Standing, TreeId, TreeState, Visit, VisitId, VisitState},
+    browser::{
+        tab_kind, Place, Snapshot, Standing, TabKind, TreeId, TreeState, Visit, VisitId, VisitState,
+    },
     naming::{disambiguate_open_tree_titles, name_tree, site_key, TreeNamingContext},
 };
 
@@ -615,7 +617,8 @@ pub(crate) fn distinct_page(visit: &Visit, tree: &TreeSummary) -> Option<String>
 }
 
 /// The page whose icon stands for a tree: the site holding most of the tree's read pages
-/// (searches left out), its newest page, or `rest` itself when `rest` is on that site.
+/// (searches, notes and images left out), its newest page, or `rest` itself when `rest` is
+/// on that site. A tree without such a site has its first page.
 pub fn site_icon<'a>(forest: &'a ForestProjection, root: &'a Visit, rest: &'a Visit) -> &'a Visit {
     tree_icons(forest, root, rest).primary
 }
@@ -639,7 +642,10 @@ pub(crate) fn tree_icons<'a>(
     while let Some(id) = stack.pop() {
         stack.extend(forest.children(id).iter().copied());
         let page = forest.visit(id).unwrap();
-        if page.state != VisitState::Opened || crate::naming::search_query(&page.url).is_some() {
+        if page.state != VisitState::Opened
+            || tab_kind(&page.url) != TabKind::Web
+            || crate::naming::search_query(&page.url).is_some()
+        {
             continue;
         }
         let (count, newest, pinned) = sites
@@ -748,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn companion_sites_favor_pins_and_skip_searches_and_queued_pages() {
+    fn companion_sites_favor_pins_and_skip_searches_notes_and_queued_pages() {
         let root = visit(None, 1, VisitState::Opened);
         let id = root.id;
         let mut visits = vec![root];
@@ -758,6 +764,8 @@ mod tests {
             "https://recent.example/",
             "https://www.google.com/search?q=canopy",
             "https://queued.example/",
+            "canopy:note/one",
+            "canopy:note/two",
         ]
         .iter()
         .enumerate()
@@ -776,6 +784,7 @@ mod tests {
             since: 2,
         });
         let expected = [Some(visits[1].id), Some(visits[3].id)];
+        let note = visits.last().unwrap().id;
         let forest = ForestProjection::from_snapshot(
             Snapshot {
                 visits,
@@ -797,6 +806,8 @@ mod tests {
         let root = forest.visit(id).unwrap();
         let icons = tree_icons(&forest, root, root);
         assert_eq!(icons.companions.map(|page| page.map(|p| p.id)), expected);
+        let note = forest.visit(note).unwrap();
+        assert_ne!(tab_kind(&site_icon(&forest, root, note).url), TabKind::Note);
     }
 
     #[test]

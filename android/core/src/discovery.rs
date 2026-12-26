@@ -49,6 +49,8 @@ pub enum OmniboxPick {
 pub enum OmniboxIcon {
     Site { site: String, waiting: bool },
     Path { first: String, second: String },
+    Note,
+    Image,
     Web,
     Search,
     Saved,
@@ -309,6 +311,8 @@ impl From<views::OmniboxIcon> for OmniboxIcon {
         match icon {
             views::OmniboxIcon::Site { site, waiting } => Self::Site { site, waiting },
             views::OmniboxIcon::Path { first, second } => Self::Path { first, second },
+            views::OmniboxIcon::Note => Self::Note,
+            views::OmniboxIcon::Image => Self::Image,
             views::OmniboxIcon::Web => Self::Web,
             views::OmniboxIcon::Search => Self::Search,
             views::OmniboxIcon::Saved => Self::Saved,

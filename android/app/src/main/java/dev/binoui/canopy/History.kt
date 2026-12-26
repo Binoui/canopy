@@ -118,7 +118,7 @@ private fun HistoryRow(row: LibraryRow, pictures: MapPictures, saved: Boolean, a
         horizontalArrangement = Arrangement.spacedBy(13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SiteIcon(pictures, row.tree.site, 24.dp)
+        TreeIcon(pictures, row.tree, 24.dp)
         Column(Modifier.weight(1f)) {
             Text(row.tree.name, color = colors.text, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val waiting = if (saved && row.waiting > 0u) "${row.waiting} waiting" else ""

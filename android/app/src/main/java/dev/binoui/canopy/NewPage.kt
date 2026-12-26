@@ -72,6 +72,7 @@ import uniffi.canopy_android.Showing
 import uniffi.canopy_android.StartScreenData
 import uniffi.canopy_android.Subject
 import uniffi.canopy_android.SuggestionCard
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.WorkspaceAction
@@ -104,14 +105,14 @@ internal data class StartRequest(
                 if (request == null) emptyList() else listOf(
                     request.mode.name, request.title,
                     request.tree?.id?.rootUlid, request.tree?.name, request.tree?.site,
-                    request.session?.id, request.session?.title,
+                    request.session?.id, request.session?.title, request.tree?.kind?.name,
                 )
             },
             restore = { saved ->
                 val (mode, title, tree, name, site) = saved
                 StartRequest(
                     StartMode.valueOf(checkNotNull(mode)),
-                    tree?.let { TreeBadge(TreeId(it), name.orEmpty(), site.orEmpty()) },
+                    tree?.let { TreeBadge(TreeId(it), name.orEmpty(), site.orEmpty(), TabKind.valueOf(checkNotNull(saved[7]))) },
                     saved[5]?.let { SessionName(it, saved[6].orEmpty()) },
                     title.orEmpty(),
                 )
@@ -404,7 +405,7 @@ private fun DeviceTree(tree: ElsewhereTree, pictures: MapPictures, actions: () -
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SiteIcon(pictures, tree.tree.site, 24.dp)
+        TreeIcon(pictures, tree.tree, 24.dp)
         Column(Modifier.weight(1f)) {
             Text(tree.tree.name, color = colors.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val waiting = if (tree.waiting > 0u) " · ${tree.waiting} waiting" else ""

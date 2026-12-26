@@ -23,7 +23,7 @@ class PaneModelTest {
     private fun tree(id: String) = TreeId(id)
 
     private fun group(tree: String, vararg pages: String, folded: Boolean = false, rest: String = pages.last()) = TabGroup(
-        TreeBadge(tree(tree), "Tree $tree", "example.org"), folded, page(rest),
+        TreeBadge(tree(tree), "Tree $tree", "example.org", TabKind.WEB), folded, page(rest),
         pages.map { TabRow(PageBadge(TabKind.WEB, page(it), it, "https://example.org/$it", "example.org"), false, false, null) },
     )
 
@@ -102,7 +102,7 @@ class PaneModelTest {
         assertEquals("draft", alone.last())
         val joining = at(StartRequest(StartMode.Tree, session = SessionName("trip", "Trip")))
         assertEquals(listOf("p:c1", "draft", "b:trip", "e:trip"), joining.subList(6, 10))
-        val branch = at(StartRequest(StartMode.Branch, TreeBadge(tree("a"), "Tree a", "")))
+        val branch = at(StartRequest(StartMode.Branch, TreeBadge(tree("a"), "Tree a", "", TabKind.WEB)))
         assertEquals(listOf("p:a3", "draft", "s:trip"), branch.subList(2, 5))
         val session = paneItems(pane, null, null, draft = StartRequest(StartMode.Session, title = " "))
         assertEquals(listOf("s:new", "draft"), keys(session).takeLast(2))

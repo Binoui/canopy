@@ -68,7 +68,8 @@ internal fun OmniboxRowItem(row: OmniboxRow, pictures: MapPictures, onClick: () 
 @Composable
 internal fun OmniboxIconView(icon: OmniboxIcon, pictures: MapPictures, size: Dp) {
     @Composable
-    fun Sign(glyph: Glyph) = Box(Modifier.size(size), contentAlignment = Alignment.Center) { Mark(glyph, size * .76f, palette.muted) }
+    fun Sign(glyph: Glyph, tint: Color = palette.muted) =
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) { Mark(glyph, size * .76f, tint) }
     when (icon) {
         is OmniboxIcon.Site -> Box(Modifier.size(size)) {
             SiteIcon(pictures, icon.site, size)
@@ -82,6 +83,8 @@ internal fun OmniboxIconView(icon: OmniboxIcon, pictures: MapPictures, size: Dp)
             SiteIcon(pictures, icon.first, paired, Modifier.align(Alignment.TopStart))
             SiteIcon(pictures, icon.second, paired, Modifier.align(Alignment.BottomEnd))
         }
+        OmniboxIcon.Note -> Sign(Glyph.Note, palette.ink)
+        OmniboxIcon.Image -> Sign(Glyph.Image, palette.ink)
         OmniboxIcon.Web -> Sign(Glyph.Outward)
         OmniboxIcon.Search -> Sign(Glyph.Search)
         OmniboxIcon.Saved -> Sign(Glyph.File)

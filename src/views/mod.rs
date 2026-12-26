@@ -600,6 +600,8 @@ pub struct TreeBadge {
     pub name: String,
     /// The key of the icon that stands for the tree.
     pub site: String,
+    /// What stands for a tree that has no site: its first note or image.
+    pub kind: TabKind,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2510,10 +2512,12 @@ fn tree_badge(
 ) -> TreeBadge {
     let root = forest.visit(tree.id.root()).expect("a tree has its root");
     let rest = forest::resting_visit(forest, tree, reading);
+    let icon = &forest::site_icon(forest, root, rest).url;
     TreeBadge {
         id: tree.id,
         name: tree.title.clone(),
-        site: naming::site_key(&forest::site_icon(forest, root, rest).url).to_owned(),
+        site: naming::site_key(icon).to_owned(),
+        kind: tab_kind(icon),
     }
 }
 

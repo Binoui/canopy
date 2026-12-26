@@ -649,6 +649,7 @@ pub struct TreeBadge {
     pub id: TreeId,
     pub name: String,
     pub site: String,
+    pub kind: TabKind,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -1413,11 +1414,19 @@ impl From<views::PageBadge> for PageBadge {
 }
 
 impl From<views::TreeBadge> for TreeBadge {
-    fn from(views::TreeBadge { id, name, site }: views::TreeBadge) -> Self {
+    fn from(
+        views::TreeBadge {
+            id,
+            name,
+            site,
+            kind,
+        }: views::TreeBadge,
+    ) -> Self {
         Self {
             id: id.into(),
             name,
             site,
+            kind: kind.into(),
         }
     }
 }

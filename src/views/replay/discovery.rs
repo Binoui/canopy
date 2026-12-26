@@ -232,6 +232,42 @@ fn a_site_name_navigates_home_in_the_requested_scope() {
 }
 
 #[test]
+fn a_note_closed_on_its_own_looks_like_a_note_in_history_and_in_search() {
+    let mut phone = Phone::new();
+    let note = WorkspaceAction::CreateNote(AddressScope::NewTree);
+    phone.send(Input::Workspace(note));
+    let page = phone.showing().page.as_ref().unwrap().id;
+    let base = phone.views.note_versions(page).unwrap().remove(0);
+    phone
+        .views
+        .save_note(page, &[base.revision], "Packing list")
+        .unwrap();
+    phone.send(Input::CloseTab(page));
+    let history = phone
+        .views
+        .library(LibraryQuery {
+            place: LibraryPlace::History,
+            text: String::new(),
+            limit: 10,
+        })
+        .unwrap()();
+    assert_eq!(history.sections[0].rows[0].tree.kind, TabKind::Note);
+    let found = phone
+        .views
+        .omnibox(OmniboxQuery {
+            text: "packing".into(),
+            scope: AddressScope::NewTree,
+        })
+        .unwrap();
+    let rows = found.sections.iter().flat_map(|section| &section.rows);
+    let icons: Vec<_> = rows
+        .filter(|row| row.title == "Packing list")
+        .map(|row| &row.icon)
+        .collect();
+    assert_eq!(icons, [&OmniboxIcon::Note]);
+}
+
+#[test]
 fn typed_omnibox_respects_scope_url_named_bookmark_and_invalid_input() {
     let mut phone = Phone::new();
     let view = phone.type_address(EXAMPLE, AddressScope::NewTree);

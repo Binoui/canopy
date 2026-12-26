@@ -5,9 +5,9 @@ use url::Url;
 use crate::{
     address::{self, web_url},
     browser::{
-        match_bookmarks, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError,
-        BookmarkId, BookmarkToggle, BookmarkUrl, Move, NavigationTarget, Place, PlaceResult,
-        Placed, TreeId, UpdateBookmarkResult, Visit, VisitId,
+        match_bookmarks, tab_kind, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft,
+        BookmarkError, BookmarkId, BookmarkToggle, BookmarkUrl, Move, NavigationTarget, Place,
+        PlaceResult, Placed, TabKind, TreeId, UpdateBookmarkResult, Visit, VisitId,
     },
     days::{self, Civil},
     forest::{waiting::Waiting, Dot, ForestProjection},
@@ -17,6 +17,7 @@ use crate::{
 };
 
 use super::{
+    badge,
     lifecycle::{self, TreeAct},
     memory::{capture_when, CaptureId},
     sync::{device_map, elsewhere_groups, ElsewhereGroup},
@@ -42,9 +43,21 @@ pub enum OmniboxPick {
 pub enum OmniboxIcon {
     Site { site: String, waiting: bool },
     Path { first: String, second: String },
+    Note,
+    Image,
     Web,
     Search,
     Saved,
+}
+
+impl OmniboxIcon {
+    fn of(kind: TabKind, site: String, waiting: bool) -> Self {
+        match kind {
+            TabKind::Web => Self::Site { site, waiting },
+            TabKind::Note => Self::Note,
+            TabKind::Image => Self::Image,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -196,16 +209,16 @@ impl Views {
                 .iter()
                 .filter(|t| t.matches_note(&needle))
                 .take(GROUP_LIMIT)
-                .map(|t| OmniboxRow {
-                    key: format!("note:{}", t.id.root()),
-                    title: t.title.clone(),
-                    subtitle: t.note.clone(),
-                    icon: OmniboxIcon::Site {
-                        site: t.root_host.clone(),
-                        waiting: false,
-                    },
-                    pick: OmniboxPick::Tree(t.id),
-                    is_default: false,
+                .map(|t| {
+                    let badge = tree_badge(&all, t, None);
+                    OmniboxRow {
+                        key: format!("note:{}", t.id.root()),
+                        title: badge.name,
+                        subtitle: t.note.clone(),
+                        icon: OmniboxIcon::of(badge.kind, badge.site, false),
+                        pick: OmniboxPick::Tree(t.id),
+                        is_default: false,
+                    }
                 }),
         );
         let matched = match_bookmarks(&bookmarks, trimmed, GROUP_LIMIT);
@@ -852,14 +865,12 @@ fn forest_hit_row(forest: &ForestProjection, visit: &Visit) -> Option<OmniboxRow
             }
         }
     }
+    let page = badge(visit);
     Some(OmniboxRow {
         key: format!("visit:{}", visit.id),
-        title: naming::page_name(&visit.title, &visit.url),
+        title: page.name,
         subtitle: Some(parts.join(" · ")),
-        icon: OmniboxIcon::Site {
-            site: naming::site_key(&visit.url).to_owned(),
-            waiting: dot.is_some(),
-        },
+        icon: OmniboxIcon::of(tab_kind(&page.url), page.site, dot.is_some()),
         pick: OmniboxPick::Visit(visit.id),
         is_default: false,
     })
@@ -928,10 +939,7 @@ fn suggestion_omnibox_row(forest: &ForestProjection, s: &Suggestion) -> Option<O
             let badge = tree_badge(forest, summary, None);
             (
                 badge.name,
-                OmniboxIcon::Site {
-                    site: badge.site,
-                    waiting: summary.dot_count > 0,
-                },
+                OmniboxIcon::of(badge.kind, badge.site, summary.dot_count > 0),
                 OmniboxPick::Tree(*tree),
             )
         }
@@ -997,10 +1005,7 @@ fn suggestion_card(forest: &ForestProjection, s: &Suggestion) -> Option<Suggesti
             (
                 SuggestionKind::Tree,
                 badge.name,
-                OmniboxIcon::Site {
-                    site: badge.site,
-                    waiting: summary.dot_count > 0,
-                },
+                OmniboxIcon::of(badge.kind, badge.site, summary.dot_count > 0),
                 OmniboxPick::Tree(*tree),
                 SuggestionKeep::ShelveTree { tree: *tree },
                 "Save for later".into(),
