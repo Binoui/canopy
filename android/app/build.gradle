@@ -20,11 +20,11 @@ abstract class BuildCanopyCore extends DefaultTask {
     @InputFile
     abstract RegularFileProperty getBuildScript()
 
-    @OutputDirectory
-    abstract DirectoryProperty getKotlinDirectory()
+    @Input
+    abstract Property<String> getComponentName()
 
     @OutputDirectory
-    abstract DirectoryProperty getJniDirectory()
+    abstract DirectoryProperty getOutputDirectory()
 
     @Inject
     abstract ExecOperations getExecOperations()
@@ -32,7 +32,7 @@ abstract class BuildCanopyCore extends DefaultTask {
     @TaskAction
     void build() {
         execOperations.exec {
-            commandLine 'bash', buildScript.get().asFile, kotlinDirectory.get().asFile.parentFile
+            commandLine 'bash', buildScript.get().asFile, outputDirectory.get().asFile.parentFile, componentName.get()
         }
     }
 }
@@ -44,18 +44,29 @@ if (canopyBuild != null && !(canopyBuild in 4..2100000000)) {
 }
 def releaseStoreFile = providers.gradleProperty('canopyReleaseStoreFile').orNull
 def nativeOutput = layout.buildDirectory.dir('generated/uniffi')
-def buildCore = tasks.register('buildCanopyCore', BuildCanopyCore) {
-    buildScript.set(rootProject.layout.projectDirectory.file('build-core.sh'))
-    inputs.files new File(canopyRoot, 'Cargo.toml'), new File(canopyRoot, 'Cargo.lock')
-    inputs.file new File(canopyRoot, 'scripts/cargo-env.sh')
-    inputs.dir new File(canopyRoot, 'crates')
-    inputs.dir new File(canopyRoot, 'src')
-    inputs.dir rootProject.file('core')
-    inputs.property 'ndkPath', providers.environmentVariable('ANDROID_NDK_HOME').orElse('')
-    inputs.property 'sdkPath', providers.environmentVariable('ANDROID_HOME').orElse('')
-    inputs.property 'syncServer', providers.environmentVariable('CANOPY_SYNC_SERVER').orElse('')
-    kotlinDirectory.set(nativeOutput.map { it.dir('kotlin') })
-    jniDirectory.set(nativeOutput.map { it.dir('jniLibs') })
+def coreTask = { String taskName, String component ->
+    tasks.register(taskName, BuildCanopyCore) {
+        buildScript.set(rootProject.layout.projectDirectory.file('build-core.sh'))
+        inputs.files new File(canopyRoot, 'Cargo.toml'), new File(canopyRoot, 'Cargo.lock')
+        inputs.file new File(canopyRoot, 'scripts/cargo-env.sh')
+        inputs.dir new File(canopyRoot, 'crates')
+        inputs.dir new File(canopyRoot, 'src')
+        inputs.dir rootProject.file('core')
+        inputs.property 'syncServer', providers.environmentVariable('CANOPY_SYNC_SERVER').orElse('')
+        if (component == 'jniLibs') {
+            inputs.property 'ndkPath', providers.environmentVariable('ANDROID_NDK_HOME').orElse('')
+            inputs.property 'sdkPath', providers.environmentVariable('ANDROID_HOME').orElse('')
+        }
+        componentName.set(component)
+        outputDirectory.set(nativeOutput.map { it.dir(component) })
+    }
+}
+
+// JVM unit tests need the host-generated bindings. Only packaging needs the two Android ABIs.
+def bindings = coreTask('generateCanopyBindings', 'kotlin')
+def libraries = coreTask('buildCanopyLibraries', 'jniLibs')
+tasks.register('buildCanopyCore') {
+    dependsOn bindings, libraries
 }
 
 android {
@@ -108,8 +119,8 @@ android {
 
 androidComponents {
     onVariants(selector().all()) { variant ->
-        variant.sources.kotlin.addGeneratedSourceDirectory(buildCore) { it.kotlinDirectory }
-        variant.sources.jniLibs.addGeneratedSourceDirectory(buildCore) { it.jniDirectory }
+        variant.sources.kotlin.addGeneratedSourceDirectory(bindings) { it.outputDirectory }
+        variant.sources.jniLibs.addGeneratedSourceDirectory(libraries) { it.outputDirectory }
     }
 }
 
