@@ -221,7 +221,9 @@ ferry=$(sql 'SELECT current_id FROM session')
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$ferry' AND branch_start=1") == "$hotel" ]]
 "$V" key ctrl+n
 "$V" type "$("$V" url Rail)"
-"$V" dispatch key ctrl+t Return
+# The pixel comparison below needs the hover animation to finish after navigation.
+xdotool mousemove 500 400
+"$V" key ctrl+t Return
 expect Rail
 rail=$(sql 'SELECT current_id FROM session')
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$rail' AND branch_start=1") == "$hotel" ]]
