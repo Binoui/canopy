@@ -2,8 +2,8 @@ use super::*;
 use crate::app::{
     chrome::RailRow,
     column::{DropAt, Hide},
-    groups::Anchor,
 };
+use canopy::layout::Anchor;
 use gpui::{Entity, Stateful, WindowId, anchored, point, size};
 
 #[derive(Clone, Copy, PartialEq)]

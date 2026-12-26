@@ -5,270 +5,59 @@ import org.junit.Test
 
 class BackDispatchTest {
     @Test
-    fun backDismissesOpenSheetBeforeAnyNavigation() {
-        assertEquals(
-            BackAction.DismissSheet,
-            decideBack(
-                sheetOpen = true,
-                moving = false,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-            ),
-        )
-        assertEquals(
-            BackAction.DismissSheet,
-            decideBack(
-                sheetOpen = true,
-                moving = true,
-                level = ZoomLevel.Islands,
-                forestTab = ForestTab.History,
-                hasShowing = false,
-                libraryFromStart = true,
-            ),
-        )
+    fun aSheetGoesBeforeAnythingUnderIt() {
+        for (place in Place.entries) {
+            assertEquals(
+                BackAction.DismissSheet,
+                decideBack(
+                    place, sheetOpen = true, popup = PopupBack.History, moving = true, paneTyping = true, paneOpen = true,
+                    starting = true, findOpen = true,
+                ),
+            )
+        }
     }
 
     @Test
-    fun backFromLibraryReturnsToStartWhenEnteredFromStartWithoutOpenTrees() {
-        assertEquals(
-            BackAction.ReturnToStart,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Islands,
-                forestTab = ForestTab.History,
-                hasShowing = false,
-                libraryFromStart = true,
-            ),
-        )
-        assertEquals(
-            BackAction.ReturnToStart,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Islands,
-                forestTab = ForestTab.Shelf,
-                hasShowing = false,
-                libraryFromStart = true,
-            ),
-        )
+    fun aPopupTakesBackBeforeThePageThatOpenedIt() {
+        assertEquals(BackAction.PopupBack, decideBack(Place.Page, popup = PopupBack.History, findOpen = true))
+        assertEquals(BackAction.ClosePopup, decideBack(Place.Page, popup = PopupBack.Close, findOpen = true))
+        assertEquals(BackAction.ClosePopup, decideBack(Place.Page, popup = PopupBack.Close, paneOpen = true))
     }
 
     @Test
-    fun backFromLibraryReturnsToOpenTabWhenOpenTreesExistOrNotFromStart() {
-        assertEquals(
-            BackAction.ReturnToOpen,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Islands,
-                forestTab = ForestTab.History,
-                hasShowing = true,
-                libraryFromStart = false,
-            ),
-        )
-        assertEquals(
-            BackAction.ReturnToOpen,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Islands,
-                forestTab = ForestTab.Shelf,
-                hasShowing = false,
-                libraryFromStart = false,
-            ),
-        )
+    fun backWaitsWhileThePageTurnsIntoTheMap() {
+        assertEquals(BackAction.Wait, decideBack(Place.Page, moving = true, findOpen = true))
+        assertEquals(BackAction.Wait, decideBack(Place.Map, moving = true))
     }
 
     @Test
-    fun backFromEmptyOpenIslandsReturnsToStartScreen() {
-        assertEquals(
-            BackAction.ReturnToStart,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Islands,
-                forestTab = ForestTab.Open,
-                hasShowing = false,
-                libraryFromStart = false,
-            ),
-        )
-        assertEquals(
-            BackAction.None,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Islands,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-            ),
-        )
+    fun thePaneFirstStopsFindingThenCloses() {
+        for (place in Place.entries) {
+            assertEquals(BackAction.StopTyping, decideBack(place, paneTyping = true, paneOpen = true))
+            assertEquals(BackAction.ClosePane, decideBack(place, paneOpen = true, starting = true, findOpen = true))
+        }
+        // Docked, it has no way to be open, and typing in it still ends first.
+        assertEquals(BackAction.StopTyping, decideBack(Place.Page, paneTyping = true))
     }
 
     @Test
-    fun backExitsFlowToPageAndNavigatesWebViewHistoryOnPage() {
-        assertEquals(
-            BackAction.ZoomToPage,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Flow,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-            ),
-        )
-        assertEquals(
-            BackAction.PageBack,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-            ),
-        )
-        assertEquals(
-            BackAction.None,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = false,
-                libraryFromStart = false,
-            ),
-        )
+    fun aPaneThatOpenedAtATreesStartLeavesTheApp() {
+        assertEquals(BackAction.Leave, decideBack(Place.Page, paneOpen = true, paneLeaves = true))
+        assertEquals(BackAction.StopTyping, decideBack(Place.Page, paneTyping = true, paneOpen = true, paneLeaves = true))
+        assertEquals(BackAction.PageBack, decideBack(Place.Page, paneLeaves = true))
     }
 
     @Test
-    fun backIsIgnoredWhileZoomAnimationIsRunning() {
-        assertEquals(
-            BackAction.None,
-            decideBack(
-                sheetOpen = false,
-                moving = true,
-                level = ZoomLevel.Flow,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-            ),
-        )
+    fun everyPlaceGoesBackToThePage() {
+        assertEquals(BackAction.CancelStart, decideBack(Place.NewPage, starting = true))
+        assertEquals(BackAction.CloseHistory, decideBack(Place.History))
+        assertEquals(BackAction.ZoomToPage, decideBack(Place.Map, findOpen = true))
+        assertEquals(BackAction.CloseFind, decideBack(Place.Page, findOpen = true))
+        assertEquals(BackAction.PageBack, decideBack(Place.Page))
     }
 
     @Test
-    fun backClosesFindAfterSheetAndBeforePageBack() {
-        assertEquals(
-            BackAction.DismissSheet,
-            decideBack(
-                sheetOpen = true,
-                moving = false,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-                findOpen = true,
-            ),
-        )
-        assertEquals(
-            BackAction.CloseFind,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-                findOpen = true,
-            ),
-        )
-        assertEquals(
-            BackAction.None,
-            decideBack(
-                sheetOpen = false,
-                moving = true,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-                findOpen = true,
-            ),
-        )
-        assertEquals(
-            BackAction.ZoomToPage,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Flow,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-                findOpen = true,
-            ),
-        )
-    }
-
-    @Test
-    fun backNavigatesOrClosesPopupAfterSheetAndBeforeFindOrPage() {
-        assertEquals(
-            BackAction.DismissSheet,
-            decideBack(
-                sheetOpen = true,
-                moving = false,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-                findOpen = true,
-                popup = PopupBack.History,
-            ),
-        )
-        assertEquals(
-            BackAction.PopupBack,
-            decideBack(
-                sheetOpen = false,
-                moving = true,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-                findOpen = true,
-                popup = PopupBack.History,
-            ),
-        )
-        assertEquals(
-            BackAction.ClosePopup,
-            decideBack(
-                sheetOpen = false,
-                moving = false,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-                findOpen = true,
-                popup = PopupBack.Close,
-            ),
-        )
-    }
-
-    @Test
-    fun backDismissesSavedTextSheetBeforePopupFindOrPage() {
-        assertEquals(
-            BackAction.DismissSheet,
-            decideBack(
-                sheetOpen = true,
-                moving = false,
-                level = ZoomLevel.Page,
-                forestTab = ForestTab.Open,
-                hasShowing = true,
-                libraryFromStart = false,
-                findOpen = true,
-                popup = PopupBack.Close,
-            ),
-        )
+    fun withNothingOpenBackLeavesTheApp() {
+        assertEquals(BackAction.Leave, decideBack(Place.NewPage))
     }
 }

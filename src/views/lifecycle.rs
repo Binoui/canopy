@@ -12,6 +12,7 @@ use crate::{
 
 use super::{
     badge,
+    pane::Arranged,
     sync::{device_map, device_name},
     tabs::RemovedTabs,
     tree_badge, ChromeEffect, EngineEffect, Error, PageBadge, TreeBadge, Update, ViewKey, Views,
@@ -120,6 +121,7 @@ pub(super) enum Pending {
         return_to: Option<ReturnTo>,
     },
     RemovedBookmarks(RemovedBookmarks),
+    Arranged(Box<Arranged>),
 }
 
 enum UndoOutcome {
@@ -228,7 +230,12 @@ pub(super) fn tree_choices(summary: &TreeSummary, tidy_count: usize) -> Vec<Tree
     };
     let settle = || TreeChoice {
         act: TreeAct::Settle,
-        label: "Put away tree".into(),
+        label: if summary.place.is_tab() {
+            "Close tree"
+        } else {
+            "Move to History"
+        }
+        .into(),
         detail: None,
         destructive: false,
     };
@@ -449,12 +456,12 @@ impl Views {
         });
         self.offer
             .take_if(|offer| !self.views.contains_key(&offer.from.view));
+        let label = self.tab_name(&forest, page);
         self.tabs.remove(at, index, forest.is_waiting(page));
         self.touch();
         if let Some(target) = landed {
             self.open(target, update)?;
         }
-        let label = super::badge(forest.visit(page).expect("an open tab")).name;
         self.leave_undo(
             Pending::ClosedTab { at, index, landed },
             format!("Closed ‘{label}’"),
@@ -686,13 +693,16 @@ impl Views {
                         Move::Shelf(Slot::First),
                         format!("Saved ‘{title}’ for later"),
                     )
-                } else if waiting > 0 {
-                    (
-                        Move::History,
-                        format!("Put away ‘{title}’ · {waiting} waiting kept"),
-                    )
                 } else {
-                    (Move::History, format!("Put away ‘{title}’"))
+                    let mut message = match self.tabs.rows(tree) {
+                        _ if !place.is_tab() => format!("Moved ‘{title}’ to History"),
+                        [page] => format!("Closed ‘{}’", self.tab_name(&open, *page)),
+                        pages => format!("Closed {} pages", pages.len()),
+                    };
+                    if waiting > 0 {
+                        message.push_str(&format!(" · {waiting} waiting kept"));
+                    }
+                    (Move::History, message)
                 };
                 let landing = match self.browser.place_tree(tree, to)? {
                     Landing::Restore(page) => {
@@ -848,6 +858,11 @@ impl Views {
             Pending::RemovedBookmarks(removed) => {
                 let result = self.browser.restore_bookmarks(removed)?;
                 UndoOutcome::BookmarksRestored(result.restored > 0)
+            }
+            Pending::Arranged(before) => {
+                let before = Arranged::clone(before);
+                self.undo_arranged(before)?;
+                UndoOutcome::Reconcile(None)
             }
         })
     }

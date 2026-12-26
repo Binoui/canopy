@@ -323,9 +323,16 @@ impl Browser {
     }
 }
 
+/// A note is called after its first written line, without the box of a task.
 fn note_title(text: &str) -> String {
     text.lines()
-        .map(str::trim)
+        .map(|line| {
+            let line = line.trim();
+            ["- [ ]", "- [x]", "- [X]"]
+                .iter()
+                .find_map(|mark| line.strip_prefix(mark))
+                .map_or(line, str::trim)
+        })
         .find(|line| !line.is_empty())
         .unwrap_or("New note")
         .chars()
@@ -483,5 +490,25 @@ impl RemovedContent {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::note_title;
+
+    #[test]
+    fn a_note_is_called_after_its_first_written_line_without_the_box_of_a_task() {
+        for (text, title) in [
+            ("", "New note"),
+            ("\n  \n- [ ] ", "New note"),
+            ("Shopping\n- [ ] Milk", "Shopping"),
+            ("\n- [ ] Rail pass\n- [ ] Shoes", "Rail pass"),
+            ("- [x] Paid", "Paid"),
+            ("- [ ] \nLater", "Later"),
+            ("- A list", "- A list"),
+        ] {
+            assert_eq!(note_title(text), title, "{text:?}");
+        }
     }
 }

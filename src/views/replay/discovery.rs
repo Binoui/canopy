@@ -205,12 +205,14 @@ fn a_site_name_navigates_home_in_the_requested_scope() {
             tree: TreeId(id),
             parent: None,
         },
+        AddressScope::InSession(SessionId::fresh()),
+        AddressScope::NewSession("Garden".into()),
     ] {
         let results = phone
             .views
             .omnibox(OmniboxQuery {
                 text: "reddit".into(),
-                scope,
+                scope: scope.clone(),
             })
             .unwrap();
         assert_eq!(
@@ -227,6 +229,42 @@ fn a_site_name_navigates_home_in_the_requested_scope() {
             .flat_map(|s| &s.rows)
             .any(|row| row.pick == OmniboxPick::Visit(id) && !row.is_default));
     }
+}
+
+#[test]
+fn a_note_closed_on_its_own_looks_like_a_note_in_history_and_in_search() {
+    let mut phone = Phone::new();
+    let note = WorkspaceAction::CreateNote(AddressScope::NewTree);
+    phone.send(Input::Workspace(note));
+    let page = phone.showing().page.as_ref().unwrap().id;
+    let base = phone.views.note_versions(page).unwrap().remove(0);
+    phone
+        .views
+        .save_note(page, &[base.revision], "Packing list")
+        .unwrap();
+    phone.send(Input::CloseTab(page));
+    let history = phone
+        .views
+        .library(LibraryQuery {
+            place: LibraryPlace::History,
+            text: String::new(),
+            limit: 10,
+        })
+        .unwrap()();
+    assert_eq!(history.sections[0].rows[0].tree.kind, TabKind::Note);
+    let found = phone
+        .views
+        .omnibox(OmniboxQuery {
+            text: "packing".into(),
+            scope: AddressScope::NewTree,
+        })
+        .unwrap();
+    let rows = found.sections.iter().flat_map(|section| &section.rows);
+    let icons: Vec<_> = rows
+        .filter(|row| row.title == "Packing list")
+        .map(|row| &row.icon)
+        .collect();
+    assert_eq!(icons, [&OmniboxIcon::Note]);
 }
 
 #[test]
@@ -789,11 +827,21 @@ fn start_screen_shelf_bookmarks_undo_and_frozen_suggestions() {
     assert_eq!(searched.sections[0].heading, None);
     assert_eq!(searched.sections[0].rows[0].id, work_bm);
 
+    let shelf = |phone: &mut Phone| {
+        let query = LibraryQuery {
+            place: LibraryPlace::Shelf,
+            text: String::new(),
+            limit: 10,
+        };
+        let mut shelf = phone.views.library_at(query, NOW).unwrap()();
+        shelf.sections.remove(0).rows
+    };
+    let saved = shelf(&mut phone);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].tree.id, docs_tree);
+    assert_eq!((saved[0].pages, saved[0].waiting), (2, 1));
+
     let start = phone.views.start_at(NOW).unwrap();
-    assert_eq!(start.shelf.len(), 1);
-    assert_eq!(start.shelf[0].tree.id, docs_tree);
-    assert_eq!(start.shelf[0].pages, 2);
-    assert_eq!(start.shelf[0].waiting, 1);
     assert_eq!(start.bookmarks.len(), 2);
     assert_eq!(start.suggestions.len(), 3);
 
@@ -850,9 +898,9 @@ fn start_screen_shelf_bookmarks_undo_and_frozen_suggestions() {
 
     let shelve_update = phone.send(Input::KeepSuggestion(tree_card.keep.clone()));
     let shelve_token = undo_token(&shelve_update);
-    assert_eq!(phone.views.start_at(NOW).unwrap().shelf.len(), 2);
+    assert_eq!(shelf(&mut phone).len(), 2);
     phone.send(Input::Undo(shelve_token));
-    assert_eq!(phone.views.start_at(NOW).unwrap().shelf.len(), 1);
+    assert_eq!(shelf(&mut phone).len(), 1);
 
     phone.send(Input::DeclineSuggestion(tree_card.key.clone()));
     assert!(phone.views.start_at(NOW).unwrap().suggestions.is_empty());

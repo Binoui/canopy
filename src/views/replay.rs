@@ -362,6 +362,17 @@ impl Phone {
         ids
     }
 
+    /// The pages of the map, each with the page it hangs off.
+    fn mapped(&mut self) -> Vec<(VisitId, Option<VisitId>)> {
+        let room = crate::map::Room {
+            width: 400.0,
+            height: 600.0,
+        };
+        let map = self.views.flow(room).unwrap()().unwrap().map;
+        let cards = map.cards.iter();
+        cards.map(|card| (card.visit, card.parent)).collect()
+    }
+
     fn rows(&self) -> Rows {
         Rows {
             pages: self.pages(),
@@ -952,7 +963,7 @@ fn back_walks_the_history_slots_then_leaves_the_tree() {
     phone.start(view, a);
     phone.history_go_to(view, 0);
     let update = phone.back();
-    assert_eq!(update.chrome, [ChromeEffect::ShowIslands]);
+    assert_eq!(update.chrome, [ChromeEffect::AtTreeStart]);
     assert!(update.engine.is_empty());
 
     assert_eq!(
@@ -1001,7 +1012,7 @@ fn back_from_a_cold_page_climbs_parents_to_the_tree_boundary() {
     assert_eq!(operation, Operation::LoadUrl(url(a)));
     phone.ack();
     phone.load(view, a);
-    assert_eq!(phone.back().chrome, [ChromeEffect::ShowIslands]);
+    assert_eq!(phone.back().chrome, [ChromeEffect::AtTreeStart]);
 
     assert_eq!(
         phone.rows(),
@@ -2649,32 +2660,6 @@ fn later_works_after_a_typed_fragment() {
     assert_eq!(phone.id(SPA), waiting);
 }
 
-#[test]
-fn the_tree_list_follows_tab_order_and_marks_the_tree_on_screen() {
-    let mut phone = Phone::new();
-    assert!(phone.views.trees().unwrap().is_empty());
-    let first = phone.type_address(BONSAI, AddressScope::NewTree);
-    phone.load(first, BONSAI);
-    let second = phone.type_address(EXAMPLE, AddressScope::NewTree);
-    phone.load(second, EXAMPLE);
-    phone.later(EXAMPLE, "https://example.org/one", "one");
-
-    let trees = phone.views.trees().unwrap();
-    let summary: Vec<_> = trees
-        .iter()
-        .map(|card| {
-            (
-                card.resting.url.as_str(),
-                card.pages,
-                card.waiting,
-                card.here,
-            )
-        })
-        .collect();
-    assert_eq!(summary, [(BONSAI, 1, 0, false), (EXAMPLE, 2, 1, true)]);
-    assert_eq!(trees[1].tree.id.root(), phone.id(EXAMPLE));
-}
-
 fn failed(at: &str) -> Status {
     Status::Failed(Failure {
         url: url(at),
@@ -2688,6 +2673,7 @@ mod discovery;
 mod lifecycle;
 mod listener;
 mod memory;
+mod pane;
 mod phase2;
 mod round2;
 mod sync;
@@ -2706,21 +2692,17 @@ fn start_page_keeps_new_paths_in_the_tree_and_obeys_the_selected_pin() {
     });
     assert!(phone.showing().pinned);
     phone.tap(view, SCRIPT);
-    assert_eq!(phone.views.start().unwrap().pins[0].id, root);
     let scope = AddressScope::Branch { tree, parent: None };
     let other = phone.type_address(BONSAI, scope);
     assert_ne!(other, view);
     phone.load(other, BONSAI);
     let second = phone.id(BONSAI);
     assert_eq!(phone.frame.as_ref().unwrap().open_trees, 1);
-    let outline = phone.views.outline(Some(tree), "").unwrap();
-    assert_eq!(outline.iter().filter(|p| p.parent.is_none()).count(), 2);
-    assert!(outline
-        .iter()
-        .any(|p| p.page.id == second && p.parent.is_none()));
-    let results = phone.views.outline(None, "script").unwrap();
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].parent, Some(root));
+    let script = phone.id(SCRIPT);
+    assert_eq!(
+        phone.mapped(),
+        [(root, None), (script, Some(root)), (second, None)]
+    );
     let child = phone.type_address(
         CUTTING,
         AddressScope::Branch {
@@ -2729,10 +2711,9 @@ fn start_page_keeps_new_paths_in_the_tree_and_obeys_the_selected_pin() {
         },
     );
     phone.load(child, CUTTING);
-    assert_eq!(
-        phone.views.outline(None, "cutting").unwrap()[0].parent,
-        Some(root)
-    );
+    let cutting = phone.id(CUTTING);
+    assert!(phone.mapped().contains(&(cutting, Some(root))));
+    phone.send(Input::CloseTab(second));
     let stale = phone.views.send(Input::Address {
         scope: AddressScope::Branch {
             tree,
@@ -2741,7 +2722,7 @@ fn start_page_keeps_new_paths_in_the_tree_and_obeys_the_selected_pin() {
         text: EXAMPLE.into(),
     });
     assert!(matches!(stale, Err(Error::Gone(_))));
-    assert_eq!(phone.views.trees().unwrap().len(), 1);
+    assert_eq!(phone.trees().len(), 1);
 }
 
 #[test]
@@ -2758,7 +2739,6 @@ fn close_branch_skips_pins_advances_to_unread_and_undo_returns_to_leaf() {
     phone.tap(view, SCRIPT);
     phone.tap(view, SPA);
     let here = phone.id(SPA);
-    let tree = phone.showing().tree.as_ref().unwrap().id;
     assert!(phone.showing().can_close_branch);
     assert_eq!(phone.showing().next.as_ref().unwrap().page.id, waiting);
     assert_eq!(phone.showing().next.as_ref().unwrap().waiting, 1);
@@ -2776,9 +2756,7 @@ fn close_branch_skips_pins_advances_to_unread_and_undo_returns_to_leaf() {
     assert_eq!(next.as_str(), EXAMPLE);
     phone.load(*next_view, EXAMPLE);
     assert!(phone.showing().next.is_none());
-    assert_eq!(phone.views.outline(Some(tree), "").unwrap().len(), 2);
     assert_eq!(phone.showing().pages, 2);
-    assert_eq!(phone.views.trees().unwrap()[0].pages, 2);
     phone.send(Input::Undo(undo.token));
     let [(reopened, Operation::LoadUrl(target))] = &phone.ack()[..] else {
         panic!("no undo")
@@ -2786,5 +2764,5 @@ fn close_branch_skips_pins_advances_to_unread_and_undo_returns_to_leaf() {
     assert_eq!(target.as_str(), SPA);
     phone.load(*reopened, SPA);
     assert_eq!(phone.showing().page.as_ref().unwrap().id, here);
-    assert_eq!(phone.views.outline(Some(tree), "").unwrap().len(), 4);
+    assert_eq!(phone.showing().pages, 4);
 }

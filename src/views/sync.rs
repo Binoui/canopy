@@ -133,13 +133,6 @@ pub(super) fn elsewhere_groups(
 }
 
 impl Views {
-    /// Remote trees open on other synced devices, grouped by device.
-    pub fn elsewhere(&mut self) -> Result<Vec<ElsewhereGroup>, Error> {
-        let all = self.all_forest()?;
-        let devices = device_map(&self.browser)?;
-        Ok(elsewhere_groups(&all, &devices))
-    }
-
     /// Reconciles live views, caches, and the published frame after sync applies remote changes.
     pub fn apply_sync(&mut self, applied: Applied) -> Result<Update, Error> {
         self.moved_places();

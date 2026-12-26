@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn a_single_tree_trades_places_with_its_neighbors_but_join_keeps_rows_still() {
-        use crate::app::groups::Anchor;
+        use canopy::layout::Anchor;
         let rows: Vec<_> = (0..10)
             .map(|i| {
                 RailRow::Page(PageRow {
@@ -904,7 +904,7 @@ mod tests {
 
     #[test]
     fn an_expanded_tree_opens_a_local_gap_only_when_it_would_move() {
-        use crate::app::groups::Anchor;
+        use canopy::layout::Anchor;
         let mut rows: Vec<_> = (0..4).map(|i| RailRow::Page(page(i))).collect();
         rows.extend((4..9).map(|i| {
             RailRow::Page(PageRow {

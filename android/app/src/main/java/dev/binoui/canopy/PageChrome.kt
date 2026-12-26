@@ -2,10 +2,12 @@ package dev.binoui.canopy
 
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,7 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -41,11 +45,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,8 +59,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import uniffi.canopy_android.AddressScope
 import uniffi.canopy_android.BlockingState
+import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.ImageOffer
@@ -87,257 +96,81 @@ internal fun siteBlockingControl(showing: Showing): Pair<DocumentKey, Boolean>? 
 internal fun savedTextPage(showing: Showing): PageId? =
     showing.page?.id?.takeIf { showing.hasSavedText }
 
+/** Everything that can be done with the page being read. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PageMenuSheet(
-    showing: Showing,
-    loading: Boolean,
-    dismiss: () -> Unit,
-    onViewAct: (ViewAct) -> Unit,
-    onSiteBlocking: (DocumentKey, Boolean) -> Unit,
-    onPin: (PageId) -> Unit,
-    onCloseTab: (PageId) -> Unit,
-    onNewSession: () -> Unit,
-    onHistory: () -> Unit,
-    onElsewhere: () -> Unit,
-    onNewBranch: () -> Unit,
-    onAddNote: () -> Unit,
-    onAddImage: () -> Unit,
-    onCloseBranch: () -> Unit,
-    onTree: () -> Unit,
-    onMap: () -> Unit,
-    onLibrary: () -> Unit,
-    onBookmarks: () -> Unit,
-    onQueue: () -> Unit,
-    onPutAway: () -> Unit,
-    onFind: () -> Unit,
-    onRememberSelection: () -> Unit,
-    onReadSavedText: (PageId) -> Unit,
-    onCopy: (String) -> Unit,
-    onShare: (String) -> Unit,
-    onDownloads: () -> Unit,
-    onPasswords: () -> Unit,
-    onSettings: () -> Unit,
-) {
-    val activeUrl = activePageUrl(showing)
-    val native = showing.page?.isNative == true
-    val forward = showing.forward
-    val siteBlocking = siteBlockingControl(showing)
-    val savedPage = savedTextPage(showing)
-
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                QuickActionButton(
-                    symbol = "→",
-                    label = "Forward",
-                    enabled = forward != null,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        if (forward != null) {
-                            dismiss()
-                            onViewAct(ViewAct.Forward(forward.id))
-                        }
-                    },
-                )
-                if (native) {
-                    QuickActionButton("+", "Note", true, modifier = Modifier.weight(1f), onClick = onAddNote)
-                    QuickActionButton("+", "Image", true, modifier = Modifier.weight(1f), onClick = onAddImage)
-                } else {
-                    if (loading) {
-                        QuickActionButton(
-                            symbol = "✕",
-                            label = "Stop",
-                            enabled = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                dismiss()
-                                onViewAct(ViewAct.Stop)
-                            },
-                        )
-                    } else {
-                        QuickActionButton(
-                            symbol = "↻",
-                            label = "Reload",
-                            enabled = showing.page != null || showing.status is Status.Failed,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                dismiss()
-                                onViewAct(ViewAct.Reload)
-                            },
-                        )
+internal fun PageMenuSheet(chrome: Chrome, showing: Showing, loading: Boolean) {
+    val browser = chrome.browser
+    val page = showing.page
+    val tree = showing.tree
+    val url = activePageUrl(showing)
+    val web = page?.isNative != true
+    val dismiss = { chrome.sheet = null }
+    fun leave(act: () -> Unit): () -> Unit = {
+        dismiss()
+        act()
+    }
+    ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+            val forward = showing.forward
+            if (web || forward != null) Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), Arrangement.spacedBy(4.dp)) {
+                QuickAction(Glyph.Forward, "Forward", enabled = forward != null, click = leave { forward?.let { chrome.act(ViewAct.Forward(it.id)) } })
+                if (web) {
+                    if (loading) QuickAction(Glyph.Close, "Stop", click = leave { chrome.act(ViewAct.Stop) })
+                    else QuickAction(
+                        Glyph.Reload, "Reload", enabled = page != null || showing.status is Status.Failed,
+                        click = leave { chrome.act(ViewAct.Reload) },
+                    )
+                    val marked = showing.bookmarked
+                    QuickAction(
+                        if (marked) Glyph.Bookmarked else Glyph.Bookmark, if (marked) "Bookmarked" else "Bookmark",
+                        enabled = page != null, on = marked, click = leave { chrome.act(ViewAct.SetBookmark(!marked)) },
+                    )
+                    QuickAction(Glyph.Share, "Share", enabled = url.isNotBlank(), click = leave { chrome.share(url) })
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            if (tree != null && page != null) {
+                MenuItem(Glyph.Note, "Add note", click = leave { chrome.addNote(tree.id, page.id) })
+                MenuItem(Glyph.Image, "Add image", click = leave { chrome.pickImage(AddressScope.Branch(tree.id, page.id)) })
+            }
+            if (page != null) MenuItem(
+                Glyph.Pin, if (showing.pinned) "Unpin page" else "Pin page", click = leave { chrome.pin(page.id, !showing.pinned) },
+            )
+            if (web) {
+                MenuLine()
+                val ready = showing.document != null
+                MenuItem(Glyph.Search, "Find in page", enabled = ready, click = leave { browser.openFind() })
+                MenuSwitch(Glyph.Monitor, "Desktop site", showing.desktop) { on ->
+                    dismiss()
+                    chrome.act(ViewAct.DesktopSite(on))
+                }
+                siteBlockingControl(showing)?.let { (document, blocked) ->
+                    MenuSwitch(Glyph.Shield, "Block ads here", blocked) { on ->
+                        dismiss()
+                        browser.send(BrowserInput.SetSiteBlocking(document, on))
                     }
-                    QuickActionButton(
-                        symbol = if (showing.bookmarked) "★" else "☆",
-                        label = if (showing.bookmarked) "Bookmarked" else "Bookmark",
-                        enabled = showing.page != null,
-                        selected = showing.bookmarked,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            dismiss()
-                            onViewAct(ViewAct.SetBookmark(!showing.bookmarked))
-                        },
-                    )
-                    QuickActionButton(
-                        symbol = "↗",
-                        label = "Share",
-                        enabled = activeUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            dismiss()
-                            onShare(activeUrl)
-                        },
-                    )
+                }
+                MenuItem(Glyph.Copy, "Copy link", enabled = url.isNotBlank(), click = leave { chrome.copy("Link", url, "Link copied") })
+                MenuItem(Glyph.Paste, "Remember selection", enabled = ready, click = leave { browser.captureSelectionNow() })
+                savedTextPage(showing)?.let { saved ->
+                    MenuItem(Glyph.File, "Read saved text") { chrome.sheet = ChromeSheet.SavedText(saved, null) }
                 }
             }
-
-            showing.page?.let { page ->
-                PageMenuRow(if (showing.pinned) "Unpin page" else "Pin page", true) { onPin(page.id) }
-                PageMenuRow("Close tab", true) { onCloseTab(page.id) }
+            MenuLine()
+            if (showing.next != null) MenuItem(Glyph.Down, "Waiting pages") { chrome.sheet = ChromeSheet.Queue }
+            if (page != null) {
+                if (showing.canCloseBranch) MenuItem(
+                    Glyph.Branch, "Close branch", click = leave { browser.send(BrowserInput.CloseBranch(page.id)) },
+                )
+                MenuItem(Glyph.Close, "Close page", click = leave { chrome.close(page.id) })
             }
-            if (showing.tree != null) PageMenuRow("Tree map", true, onMap)
-            PageMenuRow("New tree", true, onNewSession)
-            PageMenuRow("Elsewhere", true, onElsewhere)
-            PageMenuRow("History", true, onHistory)
-            showing.tree?.let { tree ->
-                PageMenuRow("Pages in ${tree.name}", true, onTree)
-                PageMenuRow("New branch", true, onNewBranch)
-                if (!native && showing.page != null) {
-                    PageMenuRow("Add child note", true, onAddNote)
-                    PageMenuRow("Add child image", true, onAddImage)
-                }
-                if (showing.canCloseBranch) PageMenuRow("Close branch", true, onCloseBranch)
-                if (showing.next != null) PageMenuRow("Waiting pages", true, onQueue)
-                PageMenuRow("Put away tree", true, onPutAway)
-            }
-            PageMenuRow("Islands and shelf", true, onLibrary)
-            PageMenuRow("Bookmarks", true, onBookmarks)
-            if (!native) {
-                PageMenuRow(
-                    title = "Find in page",
-                    enabled = showing.document != null,
-                    onClick = {
-                        dismiss()
-                        onFind()
-                    },
-                )
-                PageMenuRow(
-                    title = "Remember selection",
-                    enabled = showing.document != null,
-                    onClick = {
-                        dismiss()
-                        onRememberSelection()
-                    },
-                )
-                savedPage?.let { pageId ->
-                    PageMenuRow(
-                        title = "Read saved text",
-                        enabled = true,
-                        onClick = { onReadSavedText(pageId) },
-                    )
-                }
-                PageMenuRow(
-                    title = "Copy link",
-                    enabled = activeUrl.isNotBlank(),
-                    onClick = {
-                        dismiss()
-                        onCopy(activeUrl)
-                    },
-                )
-                PageMenuToggleRow(
-                    title = "Desktop site",
-                    checked = showing.desktop,
-                    onToggle = {
-                        dismiss()
-                        onViewAct(ViewAct.DesktopSite(!showing.desktop))
-                    },
-                )
-                siteBlocking?.let { (document, blockedHere) ->
-                    PageMenuToggleRow(
-                        title = "Block on this site",
-                        checked = blockedHere,
-                        onToggle = {
-                            dismiss()
-                            onSiteBlocking(document, !blockedHere)
-                        },
-                    )
-                }
-            }
-            PageMenuRow(
-                title = "Downloads",
-                enabled = true,
-                onClick = onDownloads,
-            )
-            PageMenuRow(
-                title = "Passwords",
-                enabled = true,
-                onClick = onPasswords,
-            )
-            PageMenuRow(
-                title = "Settings",
-                enabled = true,
-                onClick = onSettings,
-            )
         }
     }
 }
 
 @Composable
-private fun QuickActionButton(
-    symbol: String,
-    label: String,
-    enabled: Boolean,
-    selected: Boolean = false,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val container = when {
-        selected -> colors.primaryContainer
-        else -> colors.surfaceContainerLow
-    }
-    val content = when {
-        !enabled -> colors.onSurface.copy(alpha = 0.38f)
-        selected -> colors.onPrimaryContainer
-        else -> colors.onSurface
-    }
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.heightIn(min = 60.dp).semantics { contentDescription = label },
-        color = container,
-        contentColor = content,
-        shape = RoundedCornerShape(14.dp),
-    ) {
-        Column(
-            Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-        ) {
-            Text(symbol, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-            Text(
-                label,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PageMenuRow(
+internal fun PageMenuRow(
     title: String,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -425,7 +258,23 @@ private fun SettingsSummaryRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text("›", style = MaterialTheme.typography.titleLarge, color = colors.onSurfaceVariant)
+            Mark(Glyph.Down, 18.dp, colors.onSurfaceVariant, Modifier.rotate(-90f))
+        }
+    }
+}
+
+/** Picks one of a few settings. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun <T> ChoiceRow(choices: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        choices.forEachIndexed { index, (value, label) ->
+            SegmentedButton(
+                selected = value == chosen,
+                onClick = { choose(value) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = choices.size),
+                label = { Text(label, maxLines = 1, softWrap = false) },
+            )
         }
     }
 }
@@ -477,16 +326,7 @@ internal fun SettingsSheet(
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                choices.forEachIndexed { index, (mode, label) ->
-                    SegmentedButton(
-                        selected = theme == mode,
-                        onClick = { onTheme(mode) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = choices.size),
-                        label = { Text(label, maxLines = 1, softWrap = false) },
-                    )
-                }
-            }
+            ChoiceRow(choices, theme, onTheme)
             ImagePreferences(browser, revision)
             SearchEngineSettingsSection(
                 selected = searchEngine,
@@ -554,72 +394,44 @@ internal fun FindBar(
     onNext: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = palette
     val focus = remember { FocusRequester() }
     val canStep = state.total > 0 && !state.counting
-    val countLabel = when {
+    val count = when {
         state.query.isEmpty() -> ""
         state.counting -> "…"
         else -> "${state.active} / ${state.total}"
     }
-
-    LaunchedEffect(Unit) {
-        focus.requestFocus()
-    }
-
-    Surface(color = colors.surfaceContainerHigh) {
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Row(
+        Modifier.fillMaxWidth().height(60.dp).background(colors.chrome).padding(start = 10.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Modifier.weight(1f).height(44.dp).background(colors.tile, CircleShape).padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
+            Mark(Glyph.Search, 20.dp, colors.muted)
+            BasicTextField(
                 value = state.query,
                 onValueChange = onQueryChange,
-                modifier = Modifier.weight(1f).focusRequester(focus),
-                placeholder = { Text("Find in page", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Find in page" },
+                textStyle = TextStyle(color = colors.text, fontSize = 15.sp),
+                cursorBrush = SolidColor(colors.green),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { if (canStep) onNext() }),
-                shape = RoundedCornerShape(14.dp),
-                trailingIcon = if (countLabel.isNotEmpty()) {
-                    {
-                        Text(
-                            countLabel,
-                            Modifier.padding(end = 10.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                } else null,
+                decorationBox = { field ->
+                    if (state.query.isEmpty()) Text("Find in page", color = colors.muted, fontSize = 15.sp, maxLines = 1)
+                    field()
+                },
             )
-            FindStepButton("↑", "Previous match", enabled = canStep, onClick = onPrevious)
-            FindStepButton("↓", "Next match", enabled = canStep, onClick = onNext)
-            FindStepButton("×", "Close find", enabled = true, onClick = onClose)
+            Text(count, color = colors.muted, fontSize = 13.sp, maxLines = 1)
         }
-    }
-}
-
-@Composable
-private fun FindStepButton(
-    symbol: String,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.size(48.dp).semantics { contentDescription = description },
-        color = Color.Transparent,
-        contentColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f),
-        shape = RoundedCornerShape(12.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(symbol, style = MaterialTheme.typography.titleMedium)
-        }
+        MarkButton(Glyph.Up, "Previous match", onPrevious, area = BarButtonArea, enabled = canStep)
+        MarkButton(Glyph.Down, "Next match", onNext, area = BarButtonArea, enabled = canStep)
+        MarkButton(Glyph.Close, "Close find", onClose, area = BarButtonArea, size = 20.dp)
     }
 }
 
@@ -708,17 +520,7 @@ internal fun PopupOverlayChrome(
                             )
                         }
                     }
-                    Surface(
-                        onClick = onClose,
-                        modifier = Modifier.size(48.dp).semantics { contentDescription = "Close popup" },
-                        color = Color.Transparent,
-                        contentColor = colors.onSurface,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("×", style = MaterialTheme.typography.titleLarge)
-                        }
-                    }
+                    MarkButton(Glyph.Close, "Close popup", onClose)
                 }
             }
             if (popup.progress in 1..99) {

@@ -306,7 +306,7 @@ fn a_link_is_one_child_and_back_returns_to_its_exact_entry() {
     // The back-forward cache brings back the same document.
     phone.complete(view, 5, A, TRAVERSAL, committed(2), Entry::At(0));
     let update = phone.back();
-    assert_eq!(update.chrome, [ChromeEffect::ShowIslands]);
+    assert_eq!(update.chrome, [ChromeEffect::AtTreeStart]);
 
     assert_eq!(
         phone.rows(),

@@ -5,29 +5,25 @@ use url::Url;
 use crate::{
     address::{self, web_url},
     browser::{
-        match_bookmarks, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError,
-        BookmarkId, BookmarkToggle, BookmarkUrl, Move, NavigationTarget, Place, PlaceResult,
-        Placed, TreeId, UpdateBookmarkResult, Visit, VisitId,
+        match_bookmarks, tab_kind, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft,
+        BookmarkError, BookmarkId, BookmarkToggle, BookmarkUrl, Move, NavigationTarget, Place,
+        PlaceResult, Placed, TabKind, TreeId, UpdateBookmarkResult, Visit, VisitId,
     },
     days::{self, Civil},
-    forest::{
-        find::{sites_line, TreeText},
-        waiting::Waiting,
-        Dot, ForestProjection,
-    },
+    forest::{waiting::Waiting, Dot, ForestProjection},
     naming,
     palette::{web_results, DefaultRow},
     suggest::{self, Inputs as SuggestInputs, Suggestion, SuggestionKey},
 };
 
 use super::{
-    library::saved_when,
+    badge,
     lifecycle::{self, TreeAct},
     memory::{capture_when, CaptureId},
-    sync::{device_map, device_name, elsewhere_groups, ElsewhereGroup},
+    sync::{device_map, elsewhere_groups, ElsewhereGroup},
     tree_badge,
     view::PathContinuation,
-    AddressScope, ChromeEffect, Error, TreeBadge, Update, Views,
+    AddressScope, ChromeEffect, Error, Update, Views,
 };
 
 const GROUP_LIMIT: usize = 8;
@@ -47,9 +43,21 @@ pub enum OmniboxPick {
 pub enum OmniboxIcon {
     Site { site: String, waiting: bool },
     Path { first: String, second: String },
+    Note,
+    Image,
     Web,
     Search,
     Saved,
+}
+
+impl OmniboxIcon {
+    fn of(kind: TabKind, site: String, waiting: bool) -> Self {
+        match kind {
+            TabKind::Web => Self::Site { site, waiting },
+            TabKind::Note => Self::Note,
+            TabKind::Image => Self::Image,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,16 +118,6 @@ pub struct Omnibox {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ShelfCard {
-    pub tree: TreeBadge,
-    pub pages: usize,
-    pub waiting: usize,
-    pub sites: String,
-    pub when: String,
-    pub open_on: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BookmarkRow {
     pub id: BookmarkId,
     pub title: String,
@@ -173,10 +171,6 @@ pub struct SuggestionCard {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Start {
-    pub continuations: Vec<super::Continuation>,
-    pub recent: Vec<super::PageBadge>,
-    pub pins: Vec<super::PageBadge>,
-    pub shelf: Vec<ShelfCard>,
     pub elsewhere: Vec<ElsewhereGroup>,
     pub bookmarks: Vec<BookmarkRow>,
     pub suggestions: Vec<SuggestionCard>,
@@ -198,9 +192,9 @@ impl Views {
         if trimmed.is_empty() {
             return self.empty_omnibox(query, &bookmarks, bookmark_count, now_ms);
         }
-        let effective_scope = match query.scope {
+        let effective_scope = match &query.scope {
             AddressScope::ThisTree if self.shown_page().is_none() => AddressScope::NewTree,
-            scope => scope,
+            scope => scope.clone(),
         };
         let all = self.all_forest()?;
         let visits = self.browser.matching_visits(trimmed, GROUP_LIMIT)?;
@@ -215,23 +209,23 @@ impl Views {
                 .iter()
                 .filter(|t| t.matches_note(&needle))
                 .take(GROUP_LIMIT)
-                .map(|t| OmniboxRow {
-                    key: format!("note:{}", t.id.root()),
-                    title: t.title.clone(),
-                    subtitle: t.note.clone(),
-                    icon: OmniboxIcon::Site {
-                        site: t.root_host.clone(),
-                        waiting: false,
-                    },
-                    pick: OmniboxPick::Tree(t.id),
-                    is_default: false,
+                .map(|t| {
+                    let badge = tree_badge(&all, t, None);
+                    OmniboxRow {
+                        key: format!("note:{}", t.id.root()),
+                        title: badge.name,
+                        subtitle: t.note.clone(),
+                        icon: OmniboxIcon::of(badge.kind, badge.site, false),
+                        pick: OmniboxPick::Tree(t.id),
+                        is_default: false,
+                    }
                 }),
         );
         let matched = match_bookmarks(&bookmarks, trimmed, GROUP_LIMIT);
         let bookmark_rows: Vec<OmniboxRow> = matched
             .rows
             .iter()
-            .map(|b| bookmark_omnibox_row(b, effective_scope))
+            .map(|b| bookmark_omnibox_row(b, &effective_scope))
             .collect();
 
         let today = Civil::at(now_ms, &self.zone);
@@ -248,7 +242,10 @@ impl Views {
             engine,
             visits.iter().map(|visit| &visit.url),
             &matched,
-            effective_scope == AddressScope::NewTree,
+            matches!(
+                effective_scope,
+                AddressScope::NewTree | AddressScope::InSession(_) | AddressScope::NewSession(_)
+            ),
         );
         let site_query = web
             .as_ref()
@@ -270,7 +267,7 @@ impl Views {
                         icon: OmniboxIcon::Web,
                         pick: OmniboxPick::Navigate {
                             url,
-                            scope: effective_scope,
+                            scope: effective_scope.clone(),
                         },
                         is_default: false,
                     });
@@ -390,7 +387,7 @@ impl Views {
         let quick_bookmarks: Vec<OmniboxRow> = bookmarks
             .iter()
             .take(GROUP_LIMIT)
-            .map(|b| bookmark_omnibox_row(b, query.scope))
+            .map(|b| bookmark_omnibox_row(b, &query.scope))
             .collect();
         if !quick_bookmarks.is_empty() {
             sections.push(OmniboxSection {
@@ -416,31 +413,6 @@ impl Views {
     pub(crate) fn start_at(&mut self, now_ms: i64) -> Result<Start, Error> {
         let all = self.all_forest()?;
         let devices = device_map(&self.browser)?;
-        let today = Civil::at(now_ms, &self.zone);
-        let shelf = all
-            .shelf()
-            .into_iter()
-            .map(|summary| {
-                let text = TreeText::new(&all, summary);
-                let sites = sites_line(text.hosts(), 2);
-                let (stamp, open_on) = match summary.place {
-                    Place::Shelf { saved_at, open_on } => (
-                        saved_at,
-                        open_on.map(|device| device_name(&devices, device)),
-                    ),
-                    _ => (0, None),
-                };
-                let at = Civil::at(stamp, &self.zone);
-                ShelfCard {
-                    tree: tree_badge(&all, summary, None),
-                    pages: summary.page_count,
-                    waiting: summary.dot_count,
-                    sites,
-                    when: saved_when(&at, &today),
-                    open_on,
-                }
-            })
-            .collect();
         let elsewhere = elsewhere_groups(&all, &devices);
 
         let raw_bookmarks = self.browser.bookmarks()?;
@@ -453,26 +425,7 @@ impl Views {
             .filter_map(|s| suggestion_card(&all, s))
             .collect();
 
-        let recent = self
-            .browser
-            .recent_addresses(&all, 3)?
-            .into_iter()
-            .filter_map(|id| all.visit(id).map(super::badge))
-            .collect();
-        let pins = if let Some(tree) = self.shown_page().and_then(|(_, id)| all.tree_of(id)) {
-            self.outline(Some(tree), "")?
-                .into_iter()
-                .filter(|p| p.pinned)
-                .map(|p| p.page)
-                .collect()
-        } else {
-            Vec::new()
-        };
         Ok(Start {
-            continuations: super::continuations(&all, &devices, now_ms),
-            recent,
-            pins,
-            shelf,
             elsewhere,
             bookmarks,
             suggestions,
@@ -868,7 +821,7 @@ fn bookmark_row(bookmark: &Bookmark) -> BookmarkRow {
     }
 }
 
-fn bookmark_omnibox_row(bookmark: &Bookmark, scope: AddressScope) -> OmniboxRow {
+fn bookmark_omnibox_row(bookmark: &Bookmark, scope: &AddressScope) -> OmniboxRow {
     let site = naming::site_key(&bookmark.url).to_owned();
     let subtitle = bookmark.folder.clone().unwrap_or_else(|| site.clone());
     OmniboxRow {
@@ -879,13 +832,12 @@ fn bookmark_omnibox_row(bookmark: &Bookmark, scope: AddressScope) -> OmniboxRow 
             site,
             waiting: false,
         },
-        pick: if matches!(scope, AddressScope::Branch { .. }) {
-            OmniboxPick::Navigate {
+        pick: match scope {
+            AddressScope::ThisTree | AddressScope::NewTree => OmniboxPick::Bookmark(bookmark.id),
+            _ => OmniboxPick::Navigate {
                 url: bookmark.url.clone(),
-                scope,
-            }
-        } else {
-            OmniboxPick::Bookmark(bookmark.id)
+                scope: scope.clone(),
+            },
         },
         is_default: false,
     }
@@ -913,14 +865,12 @@ fn forest_hit_row(forest: &ForestProjection, visit: &Visit) -> Option<OmniboxRow
             }
         }
     }
+    let page = badge(visit);
     Some(OmniboxRow {
         key: format!("visit:{}", visit.id),
-        title: naming::page_name(&visit.title, &visit.url),
+        title: page.name,
         subtitle: Some(parts.join(" · ")),
-        icon: OmniboxIcon::Site {
-            site: naming::site_key(&visit.url).to_owned(),
-            waiting: dot.is_some(),
-        },
+        icon: OmniboxIcon::of(tab_kind(&page.url), page.site, dot.is_some()),
         pick: OmniboxPick::Visit(visit.id),
         is_default: false,
     })
@@ -989,10 +939,7 @@ fn suggestion_omnibox_row(forest: &ForestProjection, s: &Suggestion) -> Option<O
             let badge = tree_badge(forest, summary, None);
             (
                 badge.name,
-                OmniboxIcon::Site {
-                    site: badge.site,
-                    waiting: summary.dot_count > 0,
-                },
+                OmniboxIcon::of(badge.kind, badge.site, summary.dot_count > 0),
                 OmniboxPick::Tree(*tree),
             )
         }
@@ -1058,10 +1005,7 @@ fn suggestion_card(forest: &ForestProjection, s: &Suggestion) -> Option<Suggesti
             (
                 SuggestionKind::Tree,
                 badge.name,
-                OmniboxIcon::Site {
-                    site: badge.site,
-                    waiting: summary.dot_count > 0,
-                },
+                OmniboxIcon::of(badge.kind, badge.site, summary.dot_count > 0),
                 OmniboxPick::Tree(*tree),
                 SuggestionKeep::ShelveTree { tree: *tree },
                 "Save for later".into(),

@@ -4,7 +4,6 @@ mod chrome;
 mod cli;
 mod column;
 mod favorites;
-mod groups;
 mod history;
 mod imports;
 mod keyboard;
@@ -843,7 +842,7 @@ impl Shell {
         Ok(())
     }
 
-    fn update_sessions(&mut self, next: &groups::Layout) -> Result<()> {
+    fn update_sessions(&mut self, next: &canopy::layout::Layout) -> Result<()> {
         if self
             .organization
             .layout

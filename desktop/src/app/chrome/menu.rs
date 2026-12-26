@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::column::Hide;
-use canopy::{address::web_url, browser::NavigationTarget};
+use canopy::{address::web_url, browser::NavigationTarget, layout::Entry};
 use canopy_desktop::page::MenuTarget;
 
 mod share;
@@ -319,7 +319,7 @@ impl Shell {
             menu.add("New session with this tree", Action::NewSession(tree));
         }
         for entry in self.organization.layout.rows(&self.forest) {
-            if let groups::Entry::Group(g) = entry
+            if let Entry::Group(g) = entry
                 && !g.trees.contains(&tree)
             {
                 menu.add(

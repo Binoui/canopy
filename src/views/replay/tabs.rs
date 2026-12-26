@@ -61,10 +61,7 @@ fn map_reopens_history_once_even_after_failure_retry_and_a_link_to_an_open_ances
         let edited = phone.type_address(SPA, AddressScope::ThisTree);
         commit_page(&mut phone, edited, SPA, 7, 107);
         assert_eq!(phone.tab_ids(), [child, phone.id(SPA)]);
-        assert_eq!(
-            phone.views.outline(Some(TreeId(root)), "").unwrap().len(),
-            3
-        );
+        assert_eq!(phone.showing().pages, 3);
     }
 }
 
@@ -89,19 +86,19 @@ fn branches_target_inactive_sessions_and_search_across_evicted_and_restored_tabs
                 text: BONSAI.into(),
                 scope: AddressScope::Branch {
                     tree,
-                    parent: Some(root)
+                    parent: Some(second)
                 }
             }),
             Err(Error::Gone(_))
         ));
         phone.send(Input::LiveLimit(1));
-        let view = phone.type_address(BONSAI, branch);
+        let view = phone.type_address(BONSAI, branch.clone());
         assert_eq!(phone.tab_ids(), [root, second]);
         let query = phone
             .views
             .omnibox(OmniboxQuery {
                 text: CUTTING.into(),
-                scope: branch,
+                scope: branch.clone(),
             })
             .unwrap();
         assert!(
@@ -206,7 +203,7 @@ fn undo_restores_background_tabs_in_place_even_when_delete_copies_the_visit() {
             parent: None,
         };
         for url in [BONSAI, CUTTING] {
-            let view = phone.type_address(url, scope);
+            let view = phone.type_address(url, scope.clone());
             phone.load(view, url);
         }
         let middle = phone.id(BONSAI);
@@ -273,7 +270,7 @@ fn a_restart_before_the_neighbor_load_commits_never_reopens_a_closed_page() {
     let mut phone = phone.restart();
     assert_eq!(phone.tab_ids(), [root]);
     finish_open(&mut phone, FIXTURE, 1);
-    assert_eq!(phone.views.trees().unwrap()[0].resting.id, root);
+    assert_eq!(phone.views.open_tabs("").unwrap()[0].rest, root);
 }
 
 #[test]

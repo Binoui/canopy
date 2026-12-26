@@ -3,7 +3,7 @@ use url::Url;
 
 use super::{
     input_error, AddressScope, BrowserError, CaptureId, ElsewhereGroup, MobileBrowser, PageId,
-    TreeBadge, TreeId,
+    TreeId,
 };
 
 #[uniffi::export]
@@ -49,6 +49,8 @@ pub enum OmniboxPick {
 pub enum OmniboxIcon {
     Site { site: String, waiting: bool },
     Path { first: String, second: String },
+    Note,
+    Image,
     Web,
     Search,
     Saved,
@@ -95,16 +97,6 @@ pub struct Omnibox {
     pub default_pick: Option<OmniboxPick>,
     pub bookmark_count: u32,
     pub input_hint: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
-pub struct ShelfCard {
-    pub tree: TreeBadge,
-    pub pages: u32,
-    pub waiting: u32,
-    pub sites: String,
-    pub when: String,
-    pub open_on: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -213,42 +205,7 @@ pub struct SuggestionCard {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
-pub struct ResumeCard {
-    pub tree: TreeBadge,
-    pub device: Option<String>,
-    pub when_label: String,
-    pub note: Option<String>,
-    pub resume: super::PageBadge,
-    pub source: Option<super::PageBadge>,
-    pub excerpt: Option<String>,
-    pub related: Vec<super::PageBadge>,
-    pub other: Vec<super::PageBadge>,
-    pub waiting: u32,
-}
-
-impl From<views::Continuation> for ResumeCard {
-    fn from(card: views::Continuation) -> Self {
-        Self {
-            tree: card.tree.into(),
-            device: card.device,
-            when_label: card.when,
-            note: card.note,
-            resume: card.resume.into(),
-            source: card.source.map(Into::into),
-            excerpt: card.excerpt,
-            related: card.related.into_iter().map(Into::into).collect(),
-            other: card.other.into_iter().map(Into::into).collect(),
-            waiting: card.waiting as u32,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct StartScreenData {
-    pub continuations: Vec<ResumeCard>,
-    pub recent: Vec<super::PageBadge>,
-    pub pins: Vec<super::PageBadge>,
-    pub shelf: Vec<ShelfCard>,
     pub elsewhere: Vec<ElsewhereGroup>,
     pub bookmarks: Vec<BookmarkRow>,
     pub suggestions: Vec<SuggestionCard>,
@@ -354,6 +311,8 @@ impl From<views::OmniboxIcon> for OmniboxIcon {
         match icon {
             views::OmniboxIcon::Site { site, waiting } => Self::Site { site, waiting },
             views::OmniboxIcon::Path { first, second } => Self::Path { first, second },
+            views::OmniboxIcon::Note => Self::Note,
+            views::OmniboxIcon::Image => Self::Image,
             views::OmniboxIcon::Web => Self::Web,
             views::OmniboxIcon::Search => Self::Search,
             views::OmniboxIcon::Saved => Self::Saved,
@@ -448,28 +407,6 @@ impl From<views::Omnibox> for Omnibox {
             default_pick: default_pick.map(Into::into),
             bookmark_count: u32::try_from(bookmark_count).unwrap_or(u32::MAX),
             input_hint,
-        }
-    }
-}
-
-impl From<views::ShelfCard> for ShelfCard {
-    fn from(
-        views::ShelfCard {
-            tree,
-            pages,
-            waiting,
-            sites,
-            when,
-            open_on,
-        }: views::ShelfCard,
-    ) -> Self {
-        Self {
-            tree: tree.into(),
-            pages: u32::try_from(pages).unwrap_or(u32::MAX),
-            waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
-            sites,
-            when,
-            open_on,
         }
     }
 }
@@ -676,20 +613,12 @@ impl From<views::SuggestionCard> for SuggestionCard {
 impl From<views::Start> for StartScreenData {
     fn from(
         views::Start {
-            continuations,
-            recent,
-            pins,
-            shelf,
             elsewhere,
             bookmarks,
             suggestions,
         }: views::Start,
     ) -> Self {
         Self {
-            continuations: continuations.into_iter().map(Into::into).collect(),
-            recent: recent.into_iter().map(Into::into).collect(),
-            pins: pins.into_iter().map(Into::into).collect(),
-            shelf: shelf.into_iter().map(Into::into).collect(),
             elsewhere: elsewhere.into_iter().map(Into::into).collect(),
             bookmarks: bookmarks.into_iter().map(Into::into).collect(),
             suggestions: suggestions.into_iter().map(Into::into).collect(),
@@ -701,8 +630,8 @@ impl From<views::Start> for StartScreenData {
 mod tests {
     use super::*;
     use crate::{
-        BrowserInput, ChromeEffect, EngineEffect, EngineHistory, Observation, Operation, Showing,
-        TreeAct, ViewAct, ViewKey,
+        BrowserInput, ChromeEffect, EngineEffect, EngineHistory, LibraryPlace, LibraryQuery,
+        Observation, Operation, Showing, TreeAct, ViewAct, ViewKey,
     };
 
     fn observe(view: ViewKey, observation: Observation) -> BrowserInput {
@@ -768,6 +697,17 @@ mod tests {
         (frame.unwrap().showing.unwrap(), all_effects)
     }
 
+    fn saved_trees(browser: &MobileBrowser) -> Vec<TreeId> {
+        let query = LibraryQuery {
+            place: LibraryPlace::Shelf,
+            text: String::new(),
+            limit: 10,
+        };
+        let sections = browser.library(query).unwrap().sections;
+        let rows = sections.into_iter().flat_map(|section| section.rows);
+        rows.map(|row| row.tree.id).collect()
+    }
+
     #[test]
     fn new_tab_targets_another_session_and_its_close_survives_restart() {
         let dir = tempfile::tempdir().unwrap();
@@ -799,11 +739,11 @@ mod tests {
             "Tools",
         );
         assert_eq!(third.tree.unwrap().id, tree);
-        let groups = browser.open_tabs(String::new()).unwrap();
+        let groups = browser.tabs("");
         assert_eq!(groups.len(), 2);
         let garden = groups.iter().find(|group| group.tree.id == tree).unwrap();
         assert_eq!(garden.rows.len(), 2);
-        let tools = browser.open_tabs("TOOLS".into()).unwrap();
+        let tools = browser.tabs("TOOLS");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].rows.len(), 1);
         assert_eq!(tools[0].rows[0].page.id, third.page.unwrap().id);
@@ -819,15 +759,13 @@ mod tests {
         let browser = open();
         let resume = browser.send(BrowserInput::Resume).unwrap();
         assert_eq!(resume.frame.unwrap().open_tabs, 2);
-        let groups = browser.open_tabs(String::new()).unwrap();
+        let groups = browser.tabs("");
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().all(|group| group.rows.len() == 1));
         assert!(groups.iter().all(|group| group.rows[0].page.id != page));
-        assert!(browser
-            .outline(Some(tree), String::new())
-            .unwrap()
-            .iter()
-            .any(|row| row.page.id == page));
+        let map = browser.flow().unwrap().unwrap();
+        let card = map.cards.iter().find(|card| card.visit == page).unwrap();
+        assert!(!card.open);
         let stale = browser.send(BrowserInput::SelectTab { page }).unwrap();
         assert!(stale.engine.is_empty());
     }
@@ -920,9 +858,7 @@ mod tests {
         let start = browser.start().unwrap();
         assert_eq!(start.bookmarks.len(), 1);
         assert_eq!(start.bookmarks[0].url, "https://example.org/");
-        assert_eq!(start.shelf.len(), 1);
-        assert_eq!(start.shelf[0].tree.id, tree_id);
-        assert_eq!(start.shelf[0].pages, 1);
+        assert_eq!(saved_trees(&browser), [tree_id]);
     }
 
     #[test]
@@ -1160,9 +1096,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let start = browser.start().unwrap();
-        assert_eq!(start.shelf.len(), 1);
-        assert_eq!(start.shelf[0].tree.id, tree_id);
+        assert_eq!(saved_trees(&browser), std::slice::from_ref(&tree_id));
 
         for key in [
             "page https://kept.example/",

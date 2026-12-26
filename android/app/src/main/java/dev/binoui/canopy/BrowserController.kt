@@ -32,21 +32,20 @@ import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.CaptureId
 import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.DownloadEntry
-import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.EngineHistory
 import uniffi.canopy_android.FlowMap
 import uniffi.canopy_android.Frame
-import uniffi.canopy_android.Islands
+import uniffi.canopy_android.LibraryList
+import uniffi.canopy_android.LibraryPlace
 import uniffi.canopy_android.LibraryQuery
-import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.MobileBrowser
 import uniffi.canopy_android.MobileVault
-import uniffi.canopy_android.NamedSession
 import uniffi.canopy_android.Omnibox
 import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.OmniboxQuery
-import uniffi.canopy_android.OutlinePage
 import uniffi.canopy_android.PageId
+import uniffi.canopy_android.PaneAction
+import uniffi.canopy_android.PaneEntry
 import uniffi.canopy_android.SavedTextView
 import uniffi.canopy_android.StartScreenData
 import uniffi.canopy_android.SyncCodeAction
@@ -55,10 +54,7 @@ import uniffi.canopy_android.SyncRequest
 import uniffi.canopy_android.SyncState
 import uniffi.canopy_android.SyncStatus
 import uniffi.canopy_android.SyncWaker
-import uniffi.canopy_android.TabGroup
 import uniffi.canopy_android.TreeAct
-import uniffi.canopy_android.TreeCard
-import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Update
 import uniffi.canopy_android.WorkspaceAction
 
@@ -76,13 +72,8 @@ internal class OrderedMailbox<T> {
     }
 }
 
-internal data class BrowserMaps(
-    val room: MapRoom,
-    val flow: FlowMap?,
-    val islands: Islands,
-    val elsewhere: List<ElsewhereGroup> = emptyList(),
-    val sessions: List<NamedSession> = emptyList(),
-)
+/** The side pane's open pages. With a [query] it holds what that finds. */
+internal data class PaneList(val query: String, val entries: List<PaneEntry>)
 
 internal data class PublishedOmnibox(val generation: Long, val query: OmniboxQuery, val result: Omnibox)
 
@@ -116,22 +107,16 @@ internal class OmniboxTracker {
 internal sealed interface Panel {
     data object Start : Panel
     data class Bookmarks(val query: String) : Panel
-    data class OpenTabs(val query: String) : Panel
-    data class Navigator(val tree: TreeId?, val query: String = "") : Panel
-    data object Trees : Panel
-    data class Library(val query: LibraryQuery) : Panel
+    data class History(val query: String, val limit: Int) : Panel
     data object Queue : Panel
     data class SavedText(val page: PageId, val capture: CaptureId?) : Panel
     data object Downloads : Panel
 }
 
 internal sealed interface PanelData {
-    data class OpenTabs(val query: String, val groups: List<TabGroup>) : PanelData
-    data class Navigator(val request: Panel.Navigator, val trees: List<TreeCard>, val pages: List<OutlinePage>) : PanelData
     data class Start(val data: StartScreenData) : PanelData
     data class Bookmarks(val list: BookmarksList) : PanelData
-    data class Trees(val trees: List<TreeCard>, val elsewhere: List<ElsewhereGroup> = emptyList()) : PanelData
-    data class Library(val library: uniffi.canopy_android.LibraryList) : PanelData
+    data class History(val saved: LibraryList, val closed: LibraryList) : PanelData
     data class Queue(val queue: uniffi.canopy_android.Queue?) : PanelData
     data class SavedText(val page: PageId, val requested: CaptureId?, val view: SavedTextView?) : PanelData
     data class Downloads(val entries: List<DownloadEntry>) : PanelData
@@ -155,7 +140,8 @@ internal class BrowserController(
         data class Sync(val request: SyncRequest) : Message
         data object SyncPump : Message
         data class ReadPanel(val attachment: Long, val generation: Long, val panel: Panel) : Message
-        data class ReadMaps(val attachment: Long, val room: MapRoom, val tree: TreeId?) : Message
+        data class ReadMap(val attachment: Long) : Message
+        data class ReadPane(val attachment: Long, val query: String) : Message
         data class ReadOmnibox(val attachment: Long, val generation: Long, val query: OmniboxQuery) : Message
         data class SubmitOmnibox(val attachment: Long, val query: OmniboxQuery) : Message
     }
@@ -181,7 +167,8 @@ internal class BrowserController(
     private val noticesChannel = Channel<String>(Channel.UNLIMITED)
     private val currentFrame = MutableStateFlow<Frame?>(null)
     private val currentPanel = MutableStateFlow<PanelData?>(null)
-    private val currentMaps = MutableStateFlow<BrowserMaps?>(null)
+    private val currentMap = MutableStateFlow<FlowMap?>(null)
+    private val currentPane = MutableStateFlow<PaneList?>(null)
     private val currentError = MutableStateFlow<String?>(null)
     private val currentEngine = MutableStateFlow(EngineChrome())
     private val currentSyncStatus = MutableStateFlow(SyncStatus(SyncState.Off, null, null))
@@ -212,7 +199,8 @@ internal class BrowserController(
     val passwords = PasswordsController(application, storage, scope, worker) { vault ->
         mailbox.send(Message.AttachVault(vault))
     }
-    val maps = currentMaps.asStateFlow()
+    val map = currentMap.asStateFlow()
+    val pane = currentPane.asStateFlow()
     val frame = currentFrame.asStateFlow()
     val panel = currentPanel.asStateFlow()
     val omnibox = omniboxTracker.state
@@ -302,20 +290,18 @@ internal class BrowserController(
                                 passwords.onSyncedLoginsChanged()
                             }
                         }
-                        is Message.ReadMaps -> {
+                        is Message.ReadMap -> {
                             val owner = message.attachment
                             if (owner == attachment) {
-                                val room = message.room
-                                val maps = withContext(worker) {
-                                    BrowserMaps(
-                                        room = room,
-                                        flow = store.flow(room, message.tree),
-                                        islands = store.islands(room),
-                                        elsewhere = store.elsewhere(),
-                                        sessions = store.namedSessions(),
-                                    )
-                                }
-                                if (owner == attachment) currentMaps.value = maps
+                                val flow = withContext(worker) { store.flow() }
+                                if (owner == attachment) currentMap.value = flow
+                            }
+                        }
+                        is Message.ReadPane -> {
+                            val owner = message.attachment
+                            if (owner == attachment) {
+                                val entries = withContext(worker) { store.pane(message.query) }
+                                if (owner == attachment) currentPane.value = PaneList(message.query, entries)
                             }
                         }
                         is Message.ReadPanel -> {
@@ -333,14 +319,15 @@ internal class BrowserController(
                                     }
                                     else -> withContext(worker) {
                                         when (request) {
-                                            is Panel.OpenTabs -> PanelData.OpenTabs(request.query, store.openTabs(request.query))
-                                            is Panel.Navigator -> PanelData.Navigator(
-                                                request, store.trees(), store.outline(request.tree, request.query),
-                                            )
                                             Panel.Start -> PanelData.Start(store.start())
                                             is Panel.Bookmarks -> PanelData.Bookmarks(store.bookmarks(request.query))
-                                            Panel.Trees -> PanelData.Trees(store.trees(), store.elsewhere())
-                                            is Panel.Library -> PanelData.Library(store.library(request.query))
+                                            is Panel.History -> {
+                                                val limit = request.limit.toUInt()
+                                                PanelData.History(
+                                                    store.library(LibraryQuery(LibraryPlace.SHELF, request.query, limit)),
+                                                    store.library(LibraryQuery(LibraryPlace.HISTORY, request.query, limit)),
+                                                )
+                                            }
                                             Panel.Queue -> PanelData.Queue(store.queue())
                                             is Panel.SavedText -> PanelData.SavedText(
                                                 page = request.page,
@@ -393,7 +380,8 @@ internal class BrowserController(
                     val shouldSurface = when (message) {
                         is Message.SaveNote -> message.draft !== activeNote
                         is Message.Send -> message.attachment == attachment
-                        is Message.ReadMaps -> message.attachment == attachment
+                        is Message.ReadMap -> message.attachment == attachment
+                        is Message.ReadPane -> message.attachment == attachment
                         is Message.ReadPanel -> message.attachment == attachment && message.generation == panelGeneration
                         is Message.ReadOmnibox -> message.attachment == attachment && omniboxTracker.shouldSurfaceError(message.generation)
                         is Message.SubmitOmnibox -> message.attachment == attachment
@@ -516,13 +504,18 @@ internal class BrowserController(
         host = null
         currentFrame.value = null
         currentPanel.value = null
-        currentMaps.value = null
+        currentMap.value = null
+        currentPane.value = null
         currentEngine.value = EngineChrome()
         send(BrowserInput.DetachHost)
     }
 
     fun workspace(action: WorkspaceAction) {
         send(BrowserInput.Workspace(action))
+    }
+
+    fun arrange(action: PaneAction) {
+        send(BrowserInput.Pane(action))
     }
 
     suspend fun <T> readWorkspace(read: MobileBrowser.() -> T): Result<T> = withContext(worker) {
@@ -690,8 +683,12 @@ internal class BrowserController(
 
     fun pageAtScrollTop(): Boolean = host?.pageAtScrollTop() == true
 
-    fun readMaps(room: MapRoom, tree: TreeId?) {
-        mailbox.send(Message.ReadMaps(attachment, room, tree))
+    fun readMap() {
+        mailbox.send(Message.ReadMap(attachment))
+    }
+
+    fun readPane(query: String) {
+        mailbox.send(Message.ReadPane(attachment, query))
     }
 
     fun readPanel(panel: Panel) {

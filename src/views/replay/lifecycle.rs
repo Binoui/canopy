@@ -90,7 +90,7 @@ fn settle_shown_tree_with_warm_sibling_retires_shows_and_undoes_once() {
     assert_eq!(phone.showing().view, v1);
     assert_eq!(place_of(&phone, tree_b.root()), "history");
     let undo = undo_of(&settle);
-    assert!(undo.message.starts_with("Put away "));
+    assert!(undo.message.starts_with("Closed ‘"));
 
     let restored = phone.send(Input::Undo(undo.token));
     assert_eq!(reading_of(&restored), Some(phone.id(B)));
@@ -915,7 +915,7 @@ fn tree_action_sheets_and_ineligible_acts_match_each_place() {
         choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
         [
             "Save for later",
-            "Put away tree",
+            "Close tree",
             "Rename",
             "Add a note",
             "Delete tree"
@@ -940,7 +940,7 @@ fn tree_action_sheets_and_ineligible_acts_match_each_place() {
     assert_eq!(place, "Saved for later");
     assert_eq!(
         choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
-        ["Put away tree", "Rename", "Add a note", "Delete tree"]
+        ["Move to History", "Rename", "Add a note", "Delete tree"]
     );
     let noop_shelve = phone.send(Input::TreeAct {
         tree: tree_a,

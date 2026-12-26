@@ -221,7 +221,7 @@ fn index_tree(
     }
 }
 
-pub(super) fn saved_when(at: &Civil, today: &Civil) -> String {
+fn saved_when(at: &Civil, today: &Civil) -> String {
     match at.label(today).as_str() {
         "Today" => "Saved today".into(),
         "Yesterday" => "Saved yesterday".into(),

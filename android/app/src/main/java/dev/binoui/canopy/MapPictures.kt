@@ -35,6 +35,10 @@ internal class MapPictures(private val directory: File, private val scope: Corou
         override fun sizeOf(key: Asset, value: Bitmap): Int = value.byteCount
     }
 
+    private val thumbnails = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
     fun cachedPage(page: PageId): Bitmap? = memory.get(Asset(Kind.PAGE, page.ulid))
 
     fun savePage(page: PageId, bitmap: Bitmap) = save(Asset(Kind.PAGE, page.ulid), bitmap)
@@ -54,8 +58,18 @@ internal class MapPictures(private val directory: File, private val scope: Corou
         if (bitmap.hasIconDetail()) save(Asset(Kind.ICON, site), bitmap)
     }
 
+    /** What [page] looked like when it was left. */
     @Composable
     fun page(page: PageId): Bitmap? = bitmap(Asset(Kind.PAGE, page.ulid))
+
+    /** The image file at [path], made small enough for a row or a card. */
+    @Composable
+    fun thumbnail(path: String): Bitmap? {
+        val bitmap by produceState(thumbnails.get(path), path) {
+            value = thumbnails.get(path) ?: withContext(Dispatchers.IO) { decodeImage(path, 420) }?.also { thumbnails.put(path, it) }
+        }
+        return bitmap
+    }
 
     @Composable
     fun icon(site: String): Bitmap? = bitmap(Asset(Kind.ICON, site))

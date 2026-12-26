@@ -1,7 +1,8 @@
-use super::{groups::Layout, local};
+use super::local;
 use canopy::{
     browser::{Browser, NamedSession, Standing, TreeId, VisitId, VisitState},
     forest::ForestProjection,
+    layout::Layout,
 };
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
