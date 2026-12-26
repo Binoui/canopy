@@ -63,18 +63,18 @@ done
 "$V" key ctrl+l
 "$V" type "http://127.0.0.1:$PORT/p/Orchard"
 "$V" click 601 111
-"$V" key Return
+"$V" dispatch key Return
 expect_page Orchard 01-root 1
 root=$(sql 'SELECT current_id FROM session')
 expect_tabs "$root" "$root"
-"$V" click 532 273
+"$V" dispatch click 532 273
 expect_page 'Orchard 1' 02-first 2
 first=$(sql 'SELECT current_id FROM session')
 expect_tabs "$root" "$first"
-"$V" key alt+Left
+"$V" dispatch key alt+Left
 expect_page Orchard 03-back 3
 expect_tabs "$root" "$root"
-"$V" click 532 300
+"$V" dispatch click 532 300
 expect_page 'Orchard 2' 04-second 4
 second=$(sql 'SELECT current_id FROM session')
 expect_tabs "$root" "$second"
@@ -90,21 +90,21 @@ expect_page 'Orchard 2' 05-restored 5
 expect_tabs "$root" "$second"
 "$V" key ctrl+e
 "$V" shot 05-map window
-"$V" type 'Orchard 1'
-"$V" key Return
+"$V" dispatch type 'Orchard 1'
+"$V" dispatch key Return
 expect_page 'Orchard 1' 06-first-again 6
 expect_tabs "$root" "$second" "$first"
-"$V" key ctrl+w
+"$V" dispatch key ctrl+w
 expect_page 'Orchard 2' 07-second-again 7
 expect_tabs "$root" "$second"
-"$V" key ctrl+r
+"$V" dispatch key ctrl+r
 expect_page 'Orchard 2' 08-reload 8
 "$V" key ctrl+l
 "$V" type 'http://127.0.0.1:1/unreachable'
 "$V" key Return
 timeout 10 xdotool search --sync --onlyvisible --name '^Page unavailable .*Canopy' >/dev/null
 "$V" shot 09-failed window
-"$V" key ctrl+r
+"$V" dispatch key ctrl+r
 expect_page 'Orchard 2' 10-recovered 9
 sql "$identities" >"$EVIDENCE/after.txt"
 diff -u "$EVIDENCE/before.txt" "$EVIDENCE/after.txt"
@@ -118,29 +118,29 @@ diff -u "$EVIDENCE/before.txt" "$EVIDENCE/after.txt"
 "$V" click 456 212
 [[ $(sql "SELECT note FROM tree_state WHERE root_id='$root'") == "Remember both branches" ]]
 "$V" key ctrl+n
-"$V" type "http://127.0.0.1:$PORT/p/Meadow"
-"$V" key Return
+"$V" dispatch type "http://127.0.0.1:$PORT/p/Meadow"
+"$V" dispatch key Return
 expect_page Meadow 12-trees 10
 [[ $(sql 'SELECT count(*) FROM visits WHERE parent_id IS NULL') == 2 ]]
-"$V" key ctrl+1
+"$V" dispatch key ctrl+1
 expect_page 'Orchard 2' 13-first-session 11
 "$V" key ctrl+k
 "$V" type 'Orchard 1'
 "$V" shot 14-search window
-"$V" key Return
+"$V" dispatch key Return
 expect_page 'Orchard 1' 15-found 12
 expect_tabs "$root" "$second" "$first"
 [[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
-"$V" key ctrl+2
+"$V" dispatch key ctrl+2
 expect_page Meadow 16-other-session 13
-"$V" key ctrl+shift+w
+"$V" dispatch key ctrl+shift+w
 expect_page 'Orchard 1' 17-closed 14
 "$V" key ctrl+h
 "$V" shot 18-history window
 "$V" key Escape
-"$V" key ctrl+shift+t
+"$V" dispatch key ctrl+shift+t
 expect_page Meadow 19-reopened 15
-"$V" key ctrl+1
+"$V" dispatch key ctrl+1
 expect_page 'Orchard 1' 20-restored 16
 "$V" key ctrl+shift+e
 "$V" key Escape
@@ -151,9 +151,9 @@ expect_page 'Orchard 1' 20-restored 16
 [[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
 "$V" key ctrl+k
 "$V" type 'Orchard 2'
-"$V" click 621 262
+"$V" dispatch click 621 262
 expect_page 'Orchard 2' 22-result-click 17
-"$V" key ctrl+shift+w
+"$V" dispatch key ctrl+shift+w
 expect_page Meadow 23-last-tree 18
 "$V" key ctrl+h
 "$V" type 'Orchard 1'
@@ -185,30 +185,30 @@ sleep 0.4
 "$V" type Meadow
 [[ $(sql "SELECT place FROM visits JOIN tree_state ON root_id=id WHERE title='Meadow'") == history ]]
 [[ -z $(sql 'SELECT current_id FROM session') ]]
-"$V" key Return
+"$V" dispatch key Return
 expect_page Meadow 26-history-restore 19
 meadow=$(sql 'SELECT current_id FROM session')
 [[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 2 ]]
 "$V" click 96 65
 "$V" shot 26-tab-choices window
-"$V" click 532 242
+"$V" dispatch click 532 242
 expect_page Acorn 26-bookmark-tab 20
 [[ $(sql "SELECT parent_id IS NULL AND branch_start=0 FROM visits WHERE title='Acorn'") == 1 ]]
-"$V" key ctrl+w
+"$V" dispatch key ctrl+w
 expect_page Meadow 26-returned 21
 "$V" key ctrl+n
-"$V" type "http://127.0.0.1:$PORT/p/Willow"
-"$V" key Return
+"$V" dispatch type "http://127.0.0.1:$PORT/p/Willow"
+"$V" dispatch key Return
 expect_page Willow 27-new-tab 22
 willow=$(sql 'SELECT current_id FROM session')
 expect_tabs "$meadow" "$meadow"
 expect_tabs "$willow" "$willow"
 [[ $(sql "SELECT parent_id IS NULL AND branch_start=0 FROM visits WHERE title='Willow'") == 1 ]]
-"$V" key ctrl+w
+"$V" dispatch key ctrl+w
 expect_page Meadow 28-close-tab 23
 expect_tabs "$meadow" "$meadow"
-"$V" key ctrl+shift+t
+"$V" dispatch key ctrl+shift+t
 expect_page Willow 29-undo-tab 24
 expect_tabs "$meadow" "$meadow"
 expect_tabs "$willow" "$willow"
@@ -218,17 +218,17 @@ expect_tabs "$willow" "$willow"
 "$V" key Return
 "$V" shot 30-saved window
 [[ $(sql 'SELECT count(*) FROM visit_events') == 24 ]]
-"$V" click 463 147
+"$V" dispatch click 463 147
 expect_page 'Orchard 1' 31-source 25
 [[ $(sql 'SELECT count(*) FROM visits') == 6 ]]
 "$V" key ctrl+n
-"$V" type "http://127.0.0.1:$PORT/p/Escape_probe"
-"$V" key Return
+"$V" dispatch type "http://127.0.0.1:$PORT/p/Escape_probe"
+"$V" dispatch key Return
 expect_page 'Escape probe' 32-probe 26
 "$V" key ctrl+k
 "$V" key Escape
 expect_page 'Escape probe' 33-dismiss 26
-"$V" key Escape
+"$V" dispatch key Escape
 expect_page 'Escape received 1' 34-key 26
 relaunch "http://127.0.0.1:$PORT/p/Fir" "http://127.0.0.1:$PORT/p/Ash"
 expect_page Ash 35-external 27
@@ -248,12 +248,12 @@ relaunch "http://127.0.0.1:$PORT/p/Incoming"
 "$V" key Escape
 expect_page Ash 37-dismiss-sync 27
 "$V" key ctrl+k
-"$V" type "http://127.0.0.1:$PORT/p/Cedar"
-"$V" key Return
+"$V" dispatch type "http://127.0.0.1:$PORT/p/Cedar"
+"$V" dispatch key Return
 expect_page Cedar 38-parent 28
 "$V" key ctrl+k
-"$V" type "http://127.0.0.1:$PORT/p/Juniper"
-"$V" key Return
+"$V" dispatch type "http://127.0.0.1:$PORT/p/Juniper"
+"$V" dispatch key Return
 expect_page Juniper 39-leaf 29
 "$V" key ctrl+shift+w
 "$V" key ctrl+h

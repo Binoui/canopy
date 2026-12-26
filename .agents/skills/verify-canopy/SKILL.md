@@ -7,6 +7,8 @@ description: Drive a private Canopy desktop on Xvfb. Verify GPUI and CEF session
 
 Use **GPUI + CEF** for desktop verification and routine feature map maintenance. Include the **GTK + WebKitGTK** fallback only when explicitly requested. Both read the same forest format, but they have different controls. Use `verify-canopy-android` for Android.
 
+Use `dispatch key`, `dispatch type`, `dispatch click` or `dispatch open` in scripted sequences that wait for an observable result. These skip the usual post-input pause. Keep the ordinary commands for manual checks, screenshots and actions without a state transition.
+
 ## Launch
 
 Run from the checkout root. Use `run` for a single command or a whole script. It builds, launches a private session, checks it with `doctor`, then runs the command with `V` and `CANOPY_RUN` exported. It cleans up on exit and returns the command's status.
