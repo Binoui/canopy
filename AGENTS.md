@@ -7,7 +7,7 @@ Canopy is a tree-based web browser: a GPUI/CEF desktop (`desktop/`), an optional
 - Rust core and GPUI desktop: `cargo fmt --check && cargo test --locked --quiet && cargo clippy --locked --all-targets -- -D warnings`
 - For core changes, also run `cargo test --locked --quiet -p canopy --lib` to catch missing dependencies hidden by desktop features.
 - Run Android unit tests with `.agents/skills/verify-canopy-android/scripts/canopy-android-verify test`. The app uses Groovy in `android/app/build.gradle`.
-- During iteration, run the affected test or package first. Have one agent run the full checks for the integrated change. Share the result and commit with reviewers. Rerun affected checks after edits.
+- During iteration, use `scripts/check-changed` for focused tests against the merge base with `origin/main` (override with `--base REF`, preview with `--dry-run`). Have one agent run the full checks for the integrated change. Share the result and commit with reviewers. Rerun affected checks after edits.
 - When building in parallel checkouts, start with `export CARGO_BUILD_JOBS=2` in each shell to limit concurrent compiler processes. The CEF build honors smaller job counts too. Set `CMAKE_BUILD_PARALLEL_LEVEL` to override CEF separately.
 - Use the checkout's own Cargo targets. Unset inherited target and build directory overrides before verification.
 - For a requested desktop update, run `scripts/rebuild-desktop` from the main checkout. This is also T3's **Rebuild app** action. It replaces the installed browser and keeps the previous binary.
