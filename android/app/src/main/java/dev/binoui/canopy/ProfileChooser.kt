@@ -35,8 +35,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,12 +44,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -57,16 +60,16 @@ import uniffi.canopy_android.LocalProfile
 import uniffi.canopy_android.ThemeMode
 
 @Composable
-private fun ProfileAvatar(profile: LocalProfile) {
+internal fun ProfileAvatar(profile: LocalProfile, size: Dp) {
     val color = Color(profile.color.toInt() or 0xff000000.toInt())
     Box(
-        Modifier.size(32.dp).background(color, CircleShape).clearAndSetSemantics {},
+        Modifier.size(size).background(color, CircleShape).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         Text(
             profile.name.take(profile.name.offsetByCodePoints(0, 1)).uppercase(),
             color = if (color.luminance() > 0.18f) Color.Black else Color.White,
-            style = MaterialTheme.typography.titleMedium,
+            fontSize = with(LocalDensity.current) { (size * .48f).toSp() },
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -74,21 +77,6 @@ private fun ProfileAvatar(profile: LocalProfile) {
 }
 
 internal val LocalProfileHost = staticCompositionLocalOf<ProfileHost> { error("Missing profile host") }
-
-@Composable
-internal fun ProfileButton() {
-    val host = LocalProfileHost.current
-    val registry = host.registry ?: return
-    val current = registry.profiles.single { it.id == registry.activeId }
-    Box(
-        Modifier.size(48.dp).clip(CircleShape)
-            .clickable(role = Role.Button, onClick = host::showPicker)
-            .semantics { contentDescription = "Switch profile, ${current.name}" },
-        contentAlignment = Alignment.Center,
-    ) {
-        ProfileAvatar(current)
-    }
-}
 
 @Composable
 internal fun ProfileChooser(host: ProfileHost) {
@@ -171,18 +159,19 @@ private fun ProfileCard(host: ProfileHost) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ProfileAvatar(profile)
-                        ShortLabel(
-                            profile.name,
-                            when {
-                                !available -> "Unavailable"
-                                selected && browsing -> "Current profile"
-                                selected -> "Last used"
-                                else -> null
-                            },
-                            Modifier.weight(1f),
-                            selected,
-                        )
+                        ProfileAvatar(profile, 32.dp)
+                        val state = when {
+                            !available -> "Unavailable"
+                            selected && browsing -> "Current profile"
+                            selected -> "Last used"
+                            else -> null
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(profile.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (state != null) Text(
+                                state, color = if (selected) palette.ink else palette.muted, style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                     TextButton(onClick = { edit = EditProfile(profile) }, enabled = enabled && available) {
                         Text("Rename", Modifier.semantics { contentDescription = "Rename ${profile.name}" })

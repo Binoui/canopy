@@ -1,9 +1,6 @@
 package dev.binoui.canopy
 
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,8 +10,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,12 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -63,10 +53,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import uniffi.canopy_android.BrowserException
-import uniffi.canopy_android.ElsewhereGroup
-import uniffi.canopy_android.ElsewhereTree
-import uniffi.canopy_android.NamedSession
-import uniffi.canopy_android.PageId
 import uniffi.canopy_android.SyncCodeAction
 import uniffi.canopy_android.SyncCodePreview
 import uniffi.canopy_android.SyncDevice
@@ -76,7 +62,6 @@ import uniffi.canopy_android.SyncPasswordReason
 import uniffi.canopy_android.SyncRequest
 import uniffi.canopy_android.SyncState
 import uniffi.canopy_android.SyncStatus
-import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.generateSyncCode
 
 internal fun syncStateLabel(state: SyncState): String = when (state) {
@@ -1683,205 +1668,5 @@ private fun SyncDeviceRow(
                 }
             }
         }
-    }
-}
-
-internal fun LazyListScope.elsewhereGroupItems(
-    groups: List<ElsewhereGroup>,
-    sessions: List<NamedSession>,
-    pictures: MapPictures,
-    onContinue: (TreeId) -> Unit,
-    onOpenPage: (TreeId, PageId) -> Unit,
-    onActions: (TreeId) -> Unit,
-    cardModifier: Modifier = Modifier,
-) {
-    groups.forEach { group ->
-        item(key = "elsewhere-head:${group.deviceId}") {
-            ElsewhereGroupHeading(group, cardModifier)
-        }
-        sessionSections(group.trees, sessions) { it.tree.id }.forEach { section ->
-            section.heading?.let { title ->
-                item(key = "elsewhere-session:${group.deviceId}:${section.session?.id}") { SessionTitle(title) }
-            }
-            items(section.trees, key = { "elsewhere:${group.deviceId}:${it.tree.id.rootUlid}" }) { tree ->
-                ElsewhereTreeCard(
-                    tree = tree,
-                    pictures = pictures,
-                    onContinue = { onContinue(tree.tree.id) },
-                    onOpenPage = { page -> onOpenPage(tree.tree.id, page) },
-                    onActions = { onActions(tree.tree.id) },
-                    modifier = cardModifier,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ElsewhereGroupHeading(
-    group: ElsewhereGroup,
-    modifier: Modifier = Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "On ${group.deviceName}",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        group.lastSeenMs?.let { seen ->
-            Text(
-                formatRelativeTime(seen),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun ElsewhereTreeCard(
-    tree: ElsewhereTree,
-    pictures: MapPictures,
-    onContinue: () -> Unit,
-    onOpenPage: (PageId) -> Unit,
-    onActions: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    val pagesText = if (tree.pages == 1u) "1 page" else "${tree.pages} pages"
-    val metadata = buildList {
-        add(pagesText)
-        if (tree.waiting > 0u) add("${tree.waiting} waiting")
-        if (tree.saved) add("Saved")
-    }.joinToString(" · ")
-
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = colors.surfaceContainerLow,
-        contentColor = colors.onSurface,
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 60.dp)
-                    .combinedClickable(
-                        onClick = { onOpenPage(tree.resting.id) },
-                        onLongClick = onActions,
-                    )
-                    .semantics {
-                        customActions = listOf(CustomAccessibilityAction("Tree actions") { onActions(); true })
-                    }
-                    .padding(start = 12.dp, top = 10.dp, bottom = 2.dp, end = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SiteIcon(pictures, tree.tree.site, 36.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        tree.tree.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        metadata,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Surface(
-                    onClick = onActions,
-                    modifier = Modifier.size(48.dp).semantics {
-                        contentDescription = "Tree actions for ${tree.tree.name}"
-                    },
-                    color = Color.Transparent,
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("⋯", style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-            }
-
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    onClick = onContinue,
-                    modifier = Modifier.heightIn(min = 40.dp),
-                    color = colors.primaryContainer,
-                    contentColor = colors.onPrimaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            "Continue here",
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-                tree.waitingPages.forEach { page ->
-                    val label = page.name.ifBlank { page.site }
-                    Surface(
-                        onClick = { onOpenPage(page.id) },
-                        modifier = Modifier.heightIn(min = 40.dp),
-                        color = colors.surfaceContainerHigh,
-                        contentColor = colors.onSurface,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Box(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                "Read: $label",
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun OpenOnDeviceBadge(deviceName: String) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        color = colors.primaryContainer,
-        contentColor = colors.onPrimaryContainer,
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Text(
-            "Open on $deviceName",
-            Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

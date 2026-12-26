@@ -1,16 +1,10 @@
 package dev.binoui.canopy
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -22,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,36 +37,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.canopy_android.ActionSheet
 import uniffi.canopy_android.BrowserInput
-import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.LinkChoice
 import uniffi.canopy_android.LinkOffer
-import uniffi.canopy_android.NamedSession
 import uniffi.canopy_android.PageAct
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Queue
 import uniffi.canopy_android.QueueRow
 import uniffi.canopy_android.TreeAct
-import uniffi.canopy_android.TreeBadge
-import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
-import uniffi.canopy_android.siteInitial
 
 internal sealed interface TreeActionOutcome {
     data class Send(val input: BrowserInput) : TreeActionOutcome
@@ -91,14 +75,12 @@ internal fun dispatchPageAction(page: PageId, act: PageAct): BrowserInput =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LinkSheet(offer: LinkOffer, pictures: MapPictures, dismiss: () -> Unit, choose: (LinkChoice) -> Unit) {
-    val context = LocalContext.current
-    val site = Uri.parse(offer.url).host.orEmpty()
+internal fun LinkSheet(chrome: Chrome, offer: LinkOffer, choose: (LinkChoice) -> Unit) {
+    val dismiss = { chrome.sheet = null }
     val pick = { choice: LinkChoice ->
         dismiss()
         choose(choice)
     }
-
     ModalBottomSheet(onDismissRequest = dismiss) {
         Column(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
@@ -109,10 +91,10 @@ internal fun LinkSheet(offer: LinkOffer, pictures: MapPictures, dismiss: () -> U
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SiteIcon(pictures, iconSite(offer.url).orEmpty(), 36.dp)
+                SiteIcon(chrome.browser.pictures, iconSite(offer.url).orEmpty(), 36.dp)
                 Column {
                     Text(
-                        offer.text.ifBlank { site },
+                        offer.text.ifBlank { shownHost(offer.url) },
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -124,16 +106,12 @@ internal fun LinkSheet(offer: LinkOffer, pictures: MapPictures, dismiss: () -> U
             SheetAction("Open here") { pick(LinkChoice.OPEN) }
             SheetAction("Open in a new tree") { pick(LinkChoice.NEW_TREE) }
             SheetAction("Copy link") {
-                context.getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText("Link", offer.url))
                 dismiss()
+                chrome.copy("Link", offer.url, "Link copied")
             }
             SheetAction("Share link") {
-                val share = Intent(Intent.ACTION_SEND)
-                    .setType("text/plain")
-                    .putExtra(Intent.EXTRA_TEXT, offer.url)
                 dismiss()
-                context.startActivity(Intent.createChooser(share, null))
+                chrome.share(offer.url)
             }
         }
     }
@@ -143,7 +121,6 @@ internal fun LinkSheet(offer: LinkOffer, pictures: MapPictures, dismiss: () -> U
 @Composable
 internal fun ActionSheetView(
     sheet: ActionSheet,
-    onSession: (TreeBadge) -> Unit,
     pictures: MapPictures,
     dismiss: () -> Unit,
     onPageAct: (PageId, PageAct) -> Unit,
@@ -218,7 +195,6 @@ internal fun ActionSheetView(
                             }
                         }
                     }
-                    SheetAction("Manage session") { onSession(sheet.tree) }
                     sheet.choices.forEach { choice ->
                         SheetAction(
                             title = choice.label,
@@ -474,105 +450,21 @@ private fun SheetAction(
 }
 
 @Composable
-internal fun TreesScreen(
-    trees: List<TreeCard>?,
-    elsewhere: List<ElsewhereGroup>,
-    sessions: List<NamedSession>,
-    pictures: MapPictures,
-    open: (TreeId) -> Unit,
-    onContinueElsewhere: (TreeId) -> Unit,
-    onOpenElsewherePage: (TreeId, PageId) -> Unit,
-    onActions: (TreeId) -> Unit,
-) {
-    when {
-        trees == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        }
-        trees.isEmpty() && elsewhere.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No open trees", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        else -> LazyColumn(
-            Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(trees, key = { it.tree.id.rootUlid }) { card ->
-                TreeRow(
-                    card = card,
-                    pictures = pictures,
-                    open = { open(card.tree.id) },
-                    onActions = { onActions(card.tree.id) },
-                )
-            }
-            if (elsewhere.isNotEmpty()) {
-                elsewhereGroupItems(
-                    groups = elsewhere,
-                    sessions = sessions,
-                    pictures = pictures,
-                    onContinue = onContinueElsewhere,
-                    onOpenPage = onOpenElsewherePage,
-                    onActions = onActions,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TreeRow(card: TreeCard, pictures: MapPictures, open: () -> Unit, onActions: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = if (card.here) colors.primaryContainer else colors.surfaceContainerLow,
-        contentColor = if (card.here) colors.onPrimaryContainer else colors.onSurface,
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth()
-                .heightIn(min = 64.dp)
-                .combinedClickable(onClick = open, onLongClick = onActions)
-                .semantics {
-                    customActions = listOf(CustomAccessibilityAction("Tree actions") { onActions(); true })
-                }
-                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SiteIcon(pictures, card.tree.site, 36.dp)
-            Column(Modifier.weight(1f)) {
-                Text(card.tree.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val pages = if (card.pages == 1u) "1 page" else "${card.pages} pages"
-                Text("$pages · ${card.waiting} waiting", style = MaterialTheme.typography.bodySmall)
-            }
-            Surface(
-                onClick = onActions,
-                modifier = Modifier.size(48.dp).semantics {
-                    contentDescription = "Tree actions for ${card.tree.name}"
-                },
-                color = Color.Transparent,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("⋯", style = MaterialTheme.typography.titleMedium)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SiteLetter(site: String, size: Dp, modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val initial = remember(site) { siteInitial(site) }
-    val letterSize = with(LocalDensity.current) { (size * 0.6f).toSp() }
-    Surface(
-        modifier.size(size),
-        color = colors.surfaceContainerHigh,
-        contentColor = colors.primary,
-        shape = RoundedCornerShape(9.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(initial, fontSize = letterSize, lineHeight = letterSize, fontWeight = FontWeight.Bold, maxLines = 1)
-        }
-    }
+internal fun TreeNoteDialog(initial: String, dismiss: () -> Unit, save: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Tree note") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { if (it.codePointCount(0, it.length) <= 160) text = it },
+                singleLine = true,
+                placeholder = { Text("Leave a note for later") },
+                supportingText = { Text("Leave blank to remove the note") },
+            )
+        },
+        confirmButton = { TextButton(onClick = { save(text) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }

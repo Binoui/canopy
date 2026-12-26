@@ -1,5 +1,6 @@
 package dev.binoui.canopy
 
+import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
@@ -13,16 +14,22 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,12 +46,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -117,9 +131,9 @@ internal fun rememberImagePicker(browser: BrowserController, error: (String) -> 
     }
 }
 
-private fun ContentResolver.readImage(uri: Uri, destination: AddressScope): WorkspaceAction {
+private fun ContentResolver.readImage(uri: Uri, destination: AddressScope, title: String? = null): WorkspaceAction.CreateImage {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "Choose an image from a content provider." }
-    val name = query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+    val name = title ?: query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null
     }
     val bytes = openInputStream(uri)?.use { input ->
@@ -136,12 +150,27 @@ private fun ContentResolver.readImage(uri: Uri, destination: AddressScope): Work
     return WorkspaceAction.CreateImage(destination, name ?: "Image", bytes)
 }
 
-private fun decodeImage(path: String): Bitmap? {
+/** The image on the clipboard as a tab to make in [destination], or null when there is none. */
+internal suspend fun copiedImage(context: Context, destination: AddressScope): Result<WorkspaceAction.CreateImage?> {
+    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return Result.success(null)
+    val resolver = context.contentResolver
+    return withContext(Dispatchers.IO) {
+        runCatching {
+            (0 until clip.itemCount).firstNotNullOfOrNull { index ->
+                clip.getItemAt(index).uri?.takeIf {
+                    it.scheme == ContentResolver.SCHEME_CONTENT && resolver.getType(it)?.startsWith("image/") == true
+                }
+            }?.let { resolver.readImage(it, destination, "Pasted image") }
+        }
+    }
+}
+
+/** The image file at [path], drawn no larger than [longest] pixels. */
+internal fun decodeImage(path: String, longest: Int): Bitmap? {
     if (Build.VERSION.SDK_INT >= 28) {
         return try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
-                val longest = maxOf(info.size.width, info.size.height)
-                decoder.setTargetSampleSize((longest + 2559) / 2560)
+                decoder.setTargetSampleSize((maxOf(info.size.width, info.size.height) + longest - 1) / longest)
             }
         } catch (_: IOException) {
             null
@@ -151,10 +180,11 @@ private fun decodeImage(path: String): Bitmap? {
     BitmapFactory.decodeFile(path, options)
     options.inJustDecodeBounds = false
     options.inSampleSize = 1
-    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 2560) options.inSampleSize *= 2
+    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > longest) options.inSampleSize *= 2
     return BitmapFactory.decodeFile(path, options)
 }
 
+/** An image tab. */
 @Composable
 internal fun ImageViewer(browser: BrowserController, page: PageBadge, revision: ULong) {
     var image by remember { mutableStateOf<ImageTab?>(null) }
@@ -174,46 +204,86 @@ internal fun ImageViewer(browser: BrowserController, page: PageBadge, revision: 
     val tab = image
     val path = tab?.original ?: tab?.preview
     val decoded by produceState<Result<Bitmap?>?>(null, path) {
-        value = if (path == null) null else withContext(Dispatchers.IO) { runCatching { decodeImage(path) } }
+        // The preview stays until the original is ready to take its place.
+        if (path != null) value = withContext(Dispatchers.IO) { runCatching { decodeImage(path, 2560) } }
     }
-    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val colors = palette
+    Column(Modifier.fillMaxSize().background(colors.bg)) {
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
             val bitmap = decoded?.getOrNull()
             when {
-                bitmap != null -> {
-                    var zoom by remember { mutableFloatStateOf(1f) }
-                    var offset by remember { mutableStateOf(Offset.Zero) }
-                    val transform = rememberTransformableState { _, scale, pan, _ ->
-                        zoom = (zoom * scale).coerceIn(1f, 6f)
-                        offset = if (zoom == 1f) Offset.Zero else offset + pan
-                    }
-                    Image(
-                        bitmap.asImageBitmap(), page.displayName,
-                        Modifier.fillMaxSize().transformable(transform).graphicsLayer {
-                            scaleX = zoom
-                            scaleY = zoom
-                            translationX = offset.x.coerceIn(-size.width * (zoom - 1) / 2, size.width * (zoom - 1) / 2)
-                            translationY = offset.y.coerceIn(-size.height * (zoom - 1) / 2, size.height * (zoom - 1) / 2)
-                        },
-                    )
-                }
-                decoded != null -> Text("Could not display the image.")
+                bitmap != null -> Zoomable(bitmap, page.displayName)
+                decoded != null -> Text("Could not display the image.", color = colors.muted)
                 (tab == null && error == null) || path != null -> CircularProgressIndicator()
-                else -> Text("No preview available")
+                else -> Text("No preview available", color = colors.muted)
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(error ?: tab?.status.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Kit {
+            if (tab != null) Row(
+                Modifier.height(48.dp).clip(RoundedCornerShape(14.dp)).toggleable(tab.keep, role = Role.Checkbox) {
+                    browser.workspace(WorkspaceAction.KeepImage(page.id, it))
+                }.padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Mark(if (tab.keep) Glyph.Check else Glyph.Download, 20.dp, colors.ink)
+                Text(if (tab.keep) "Kept offline" else "Keep offline", color = colors.ink, fontSize = 14.5.sp, maxLines = 1)
+            }
+            KitStatus(error ?: tab?.status.orEmpty(), Modifier.weight(1f), danger = error != null)
             if (tab != null && tab.original == null) {
-                TextButton(onClick = { browser.workspace(WorkspaceAction.RequestImage(page.id)) }) {
-                    Text("Download original")
-                }
+                TextButton(onClick = { browser.workspace(WorkspaceAction.RequestImage(page.id)) }) { Text("Download original") }
             }
-        }
-        if (tab != null) PageMenuToggleRow("Keep offline", tab.keep) {
-            browser.workspace(WorkspaceAction.KeepImage(page.id, !tab.keep))
         }
     }
+}
+
+/** A picture that two fingers or a double tap bring closer. */
+@Composable
+private fun Zoomable(bitmap: Bitmap, label: String) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var room by remember { mutableStateOf(IntSize.Zero) }
+    val scope = rememberCoroutineScope()
+
+    fun place(nextZoom: Float, next: Offset) {
+        val fit = minOf(room.width / bitmap.width.toFloat(), room.height / bitmap.height.toFloat())
+        fun limit(picture: Int, room: Int) = ((picture * fit * nextZoom - room) / 2).coerceAtLeast(0f)
+        val across = limit(bitmap.width, room.width)
+        val down = limit(bitmap.height, room.height)
+        zoom = nextZoom
+        offset = Offset(next.x.coerceIn(-across, across), next.y.coerceIn(-down, down))
+    }
+    Image(
+        remember(bitmap) { bitmap.asImageBitmap() }, label,
+        Modifier.fillMaxSize().onSizeChanged {
+            room = it
+            place(zoom, offset)
+        }.pointerInput(bitmap) {
+            detectTransformGestures { centroid, pan, scale, _ ->
+                val next = (zoom * scale).coerceIn(1f, 6f)
+                val from = centroid - Offset(size.width / 2f, size.height / 2f)
+                place(next, from + pan - (from - offset) * (next / zoom))
+            }
+        }.pointerInput(bitmap) {
+            detectTapGestures(onDoubleTap = { at ->
+                val start = zoom
+                val from = offset
+                val target = if (start > 1f) 1f else 2.5f
+                val to = if (target == 1f) Offset.Zero else (Offset(size.width / 2f, size.height / 2f) - at) * (target - 1f)
+                scope.launch {
+                    animate(0f, 1f, animationSpec = tween(220, easing = Settle)) { value, _ ->
+                        place(start + (target - start) * value, from + (to - from) * value)
+                    }
+                }
+            })
+        }.graphicsLayer {
+            scaleX = zoom
+            scaleY = zoom
+            translationX = offset.x
+            translationY = offset.y
+        },
+        contentScale = ContentScale.Fit,
+    )
 }
 
 @Composable
@@ -224,27 +294,18 @@ internal fun ImagePreferences(browser: BrowserController, revision: ULong) {
         browser.readWorkspace { imageSettings() }.onSuccess { settings = it; error = null }
             .onFailure { error = it.message ?: "Could not load image settings." }
     }
-    Text("Images", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Text(
+        "Images", Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp), style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    error?.let { Text(it, Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.error) }
     val current = settings ?: return
     PageMenuToggleRow(
         "Upload original images", current.uploadOriginals, "When off, only previews upload with your trees.",
     ) { browser.workspace(WorkspaceAction.SetImageSettings(current.copy(uploadOriginals = !current.uploadOriginals))) }
-    Text("Download originals", style = MaterialTheme.typography.bodyMedium)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        for ((value, label) in listOf(
-            ImageDownload.ON_DEMAND to "On demand",
-            ImageDownload.WIFI to "Wi-Fi",
-            ImageDownload.ALWAYS to "Always",
-        )) {
-            TextButton(
-                onClick = { browser.workspace(WorkspaceAction.SetImageSettings(current.copy(download = value))) },
-                enabled = value != current.download,
-            ) {
-                if (value == current.download) Mark(Glyph.Check, 16.dp, MaterialTheme.colorScheme.primary)
-                Text(label)
-            }
-        }
-    }
-    TextButton(onClick = { browser.workspace(WorkspaceAction.ClearImageCache) }) { Text("Clear image cache") }
+    Text("Download original images", Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.titleSmall)
+    ChoiceRow(
+        listOf(ImageDownload.ON_DEMAND to "On demand", ImageDownload.WIFI to "Wi-Fi", ImageDownload.ALWAYS to "Always"), current.download,
+    ) { browser.workspace(WorkspaceAction.SetImageSettings(current.copy(download = it))) }
+    PageMenuRow("Clear image cache", enabled = true, onClick = { browser.workspace(WorkspaceAction.ClearImageCache) })
 }

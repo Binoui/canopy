@@ -1,21 +1,24 @@
 package dev.binoui.canopy
 
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -24,18 +27,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import uniffi.canopy_android.AddressScope
 import uniffi.canopy_android.BrowserInput
@@ -91,12 +100,14 @@ internal fun noteLinks(text: String): List<String> = webLink.findAll(text)
     .map { it.value.trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}') }
     .distinct().toList()
 
+/** A note to write in, which saves itself. */
 @Composable
-internal fun NoteTab(browser: BrowserController, page: PageId, tree: TreeId, revision: ULong) {
+internal fun NoteTab(chrome: Chrome, page: PageId, tree: TreeId, revision: ULong) {
+    val browser = chrome.browser
     val draft = remember(browser, page) { browser.noteDraft(page) }
     var reviewing by remember { mutableStateOf<List<NoteVersion>?>(null) }
-    var showHistory by remember(page) { mutableStateOf(false) }
-    var retry by remember { mutableStateOf(0) }
+    var showHistory by remember { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
     LaunchedEffect(revision, retry) {
         browser.readWorkspace { noteVersions(page) }
             .onSuccess(draft::refresh)
@@ -109,96 +120,72 @@ internal fun NoteTab(browser: BrowserController, page: PageId, tree: TreeId, rev
             browser.saveNote(draft)
         }
     }
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 40.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val again = { if (draft.dirty) browser.saveNote(draft) else retry++ }
+    if (draft.versions.isEmpty()) {
+        Column(
+            Modifier.fillMaxSize().background(palette.bg).padding(24.dp), Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            Alignment.CenterHorizontally,
         ) {
             val error = draft.error
-            if (error != null) {
-                Text(error, Modifier.weight(1f), color = colors.error, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { if (draft.dirty) browser.saveNote(draft) else retry++ }) { Text("Retry") }
-            } else if (draft.versions.isNotEmpty()) {
-                Text(
-                    if (draft.dirty || draft.pending) "Saving…" else "Saved on this device",
-                    Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
-                )
-                TextButton(enabled = !draft.dirty && !draft.pending, onClick = { showHistory = true }) {
-                    Text("History")
-                }
-                if (draft.versions.size > 1) {
-                    TextButton(enabled = !draft.dirty && !draft.pending, onClick = { reviewing = draft.versions }) {
-                        Text("Review ${draft.versions.size} versions")
-                    }
+            if (error == null) CircularProgressIndicator() else {
+                Text(error, color = palette.text, fontSize = 15.sp)
+                TextButton(onClick = { again() }) { Text("Try again") }
+            }
+        }
+        return
+    }
+    val colors = palette
+    val context = LocalContext.current
+    Column(Modifier.fillMaxSize().background(colors.bg)) {
+        // Its colours are set once, so another theme gets another editor.
+        val paper = remember(draft, colors) {
+            NotePaper(context, NoteEditor(context, colors) { text ->
+                draft.text = text
+                draft.error = null
+            })
+        }
+        key(paper) { AndroidView({ paper }, Modifier.weight(1f).fillMaxWidth()) { it.editor.show(draft.text) } }
+        LaunchedEffect(paper) { if (draft.text.isEmpty()) paper.editor.type() }
+        val links = remember(draft.text) { noteLinks(draft.text) }
+        if (links.isNotEmpty()) Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+        ) {
+            links.forEach { link ->
+                NoteLink(link) {
+                    browser.saveNote(draft)
+                    browser.send(BrowserInput.Pick(OmniboxPick.Navigate(link, AddressScope.Branch(tree, page))))
                 }
             }
         }
-        if (draft.versions.isEmpty()) {
-            if (draft.error == null) CircularProgressIndicator()
-            return@Column
-        }
-        val focus = remember { FocusRequester() }
-        LaunchedEffect(page) { if (draft.text.isEmpty()) focus.requestFocus() }
-        BasicTextField(
-            value = draft.text,
-            onValueChange = { draft.text = it; draft.error = null },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-            cursorBrush = SolidColor(colors.primary),
-            modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Note text" },
-            decorationBox = { field ->
-                Box {
-                    if (draft.text.isEmpty()) Text("Write a note", color = colors.onSurfaceVariant)
-                    field()
+        val quiet = !draft.dirty && !draft.pending
+        Kit {
+            MarkButton(Glyph.AddTask, "Add checklist item", paper.editor::addTask, area = BarButtonArea, tint = colors.ink)
+            MarkButton(
+                Glyph.Image, "Add image", { chrome.pickImage(AddressScope.Branch(tree, page)) }, area = BarButtonArea, tint = colors.ink,
+            )
+            MarkButton(
+                Glyph.History, "Edits on this device", { showHistory = true }, area = BarButtonArea, size = 21.dp, tint = colors.ink,
+                enabled = quiet,
+            )
+            val error = draft.error
+            when {
+                error != null -> {
+                    KitStatus(error, Modifier.weight(1f), danger = true)
+                    TextButton(onClick = { again() }) { Text("Retry") }
                 }
-            },
-        )
-        val links = remember(draft.text) { noteLinks(draft.text) }
-        if (links.isNotEmpty()) {
-            LazyRow {
-                items(links, key = { it }) { link ->
-                    TextButton(onClick = {
-                        browser.saveNote(draft)
-                        browser.send(BrowserInput.Pick(OmniboxPick.Navigate(link, AddressScope.Branch(tree, page))))
-                    }) {
-                        Mark(Glyph.Outward, 16.dp, colors.primary)
-                        Text(link, Modifier.widthIn(max = 240.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                draft.versions.size > 1 -> {
+                    KitStatus(if (quiet) "" else "Saving…", Modifier.weight(1f))
+                    TextButton(onClick = { reviewing = draft.versions }, enabled = quiet) { Text("Review ${draft.versions.size} versions") }
                 }
+                else -> KitStatus(if (quiet) "Saved" else "Saving…", Modifier.weight(1f))
             }
         }
     }
-    if (showHistory) {
-        var history by remember(page) { mutableStateOf<List<String>?>(null) }
-        LaunchedEffect(page) {
-            browser.readWorkspace { noteHistory(page) }.onSuccess { history = it }
-                .onFailure {
-                    draft.error = it.message ?: "Could not read the edit history."
-                    showHistory = false
-                }
-        }
-        AlertDialog(
-            onDismissRequest = { showHistory = false },
-            title = { Text("Edits on this device") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    val entries = history
-                    if (entries == null) CircularProgressIndicator()
-                    else if (entries.isEmpty()) Text("No previous edits.")
-                    else entries.forEach { text ->
-                        Text(text.ifEmpty { "Empty note" }, style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = {
-                            draft.text = text
-                            draft.error = null
-                            browser.saveNote(draft)
-                            showHistory = false
-                        }) { Text("Restore this edit") }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showHistory = false }) { Text("Close") } },
-        )
+    if (showHistory) NoteEdits(browser, page, { showHistory = false }) { text ->
+        draft.text = text
+        draft.error = null
+        browser.saveNote(draft)
+        showHistory = false
     }
     reviewing?.let { versions ->
         ReviewVersions(versions, dismiss = { reviewing = null }) { merged ->
@@ -207,6 +194,68 @@ internal fun NoteTab(browser: BrowserController, page: PageId, tree: TreeId, rev
             reviewing = null
         }
     }
+}
+
+internal val KitHeight = 49.dp
+
+/** What can be done with a note or an image, below it. */
+@Composable
+internal fun Kit(content: @Composable RowScope.() -> Unit) {
+    val colors = palette
+    Row(
+        Modifier.fillMaxWidth().height(KitHeight).background(colors.chrome).drawBehind {
+            val line = 1.dp.toPx()
+            drawLine(colors.line, Offset(0f, line / 2), Offset(size.width, line / 2), line)
+        }.padding(start = 6.dp, top = 1.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, content = content,
+    )
+}
+
+@Composable
+internal fun KitStatus(text: String, modifier: Modifier = Modifier, danger: Boolean = false) = Text(
+    text, modifier.padding(horizontal = 12.dp), color = if (danger) palette.danger else palette.muted, fontSize = 13.5.sp,
+    lineHeight = 17.sp, textAlign = TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis,
+)
+
+@Composable
+private fun NoteLink(link: String, open: () -> Unit) {
+    Row(
+        Modifier.height(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = open).padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Mark(Glyph.Outward, 18.dp, palette.ink)
+        Text(
+            link.substringAfter("://").removePrefix("www.").trimEnd('/'), Modifier.widthIn(max = 240.dp), color = palette.ink,
+            fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun NoteEdits(browser: BrowserController, page: PageId, dismiss: () -> Unit, restore: (String) -> Unit) {
+    var read by remember { mutableStateOf<Result<List<String>>?>(null) }
+    LaunchedEffect(page) { read = browser.readWorkspace { noteHistory(page) } }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Edits on this device") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                val edits = read?.getOrNull()
+                when {
+                    read == null -> Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { CircularProgressIndicator() }
+                    edits == null -> Text(read?.exceptionOrNull()?.message ?: "Could not read the edits.")
+                    edits.isEmpty() -> Text("No earlier edits.")
+                    else -> edits.forEachIndexed { index, text ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(bottom = 12.dp), color = palette.line)
+                        Text(text.ifBlank { "Empty note" }, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = { restore(text) }, Modifier.align(Alignment.End)) { Text("Restore") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
+    )
 }
 
 @Composable
