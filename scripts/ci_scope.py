@@ -1,4 +1,4 @@
-"""Select independent PR checks. Unknown or shared inputs keep both jobs."""
+"""Select PR checks. Unknown or shared inputs keep all checks."""
 
 from pathlib import PurePosixPath
 import subprocess
@@ -6,20 +6,25 @@ import sys
 
 
 def checks(paths):
-    android = server = False
+    android = "skip"
+    server = False
     for path in paths:
         if PurePosixPath(path).name in {"Cargo.toml", "Cargo.lock", "build.rs"}:
-            return True, True
+            return "native", True
         if path in {"README.md", "AGENTS.md", "desktop/README.md"} or path.startswith(
             ("desktop/src/", "desktop/cef/", "desktop/check-", "docs/", "site/", "helpers/")
         ):
             continue
-        if path.startswith(("src/", "tests/", "android/app/src/")):
-            android = True
+        if path.startswith(("android/app/src/main/java/", "android/app/src/main/res/",
+                            "android/app/src/test/java/")):
+            if android == "skip":
+                android = "jvm"
+        elif path.startswith(("src/", "tests/", "android/app/src/")):
+            android = "native"
         elif path.startswith(("server/src/", "server/tests/")):
             server = True
         else:
-            return True, True
+            return "native", True
     return android, server
 
 
@@ -33,5 +38,5 @@ if __name__ == "__main__":
     if diff.returncode == 0 and diff.stdout:
         paths = diff.stdout.decode(errors="surrogateescape").split("\0")[:-1]
         android, server = checks(paths)
-        print(f"android={str(android).lower()}")
+        print(f"android={android}")
         print(f"server={str(server).lower()}")

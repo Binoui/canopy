@@ -59,6 +59,15 @@ class VerifierTests(unittest.TestCase):
         self.assertNotEqual(denied.returncode, 0)
         self.assertIn("symlink", denied.stderr)
 
+    def test_android_native_check_preserves_jvm_test_options(self):
+        executable(self.root / "android/gradlew", 'printf "%s\\n" "${@:4}"')
+        for options, tasks in [([], []), (["--jni"], [":app:buildCanopyLibraries"])]:
+            result = subprocess.check_output(
+                [ANDROID, "test", *options, "--tests", "*Example", "--rerun"],
+                cwd=self.root, env=self.env, text=True)
+            self.assertEqual(result.splitlines(),
+                             [":app:testDebugUnitTest", "--tests", "*Example", "--rerun", *tasks])
+
     def test_android_cleanup_leaves_sibling_job_running(self):
         executable(self.home / ".local/share/android-build/jdk-21/bin/java", "exit 0")
         executable(self.home / "Android/Sdk/platform-tools/adb", """

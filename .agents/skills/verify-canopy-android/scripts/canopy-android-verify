@@ -110,16 +110,17 @@ gradle() {
 }
 
 cmd_test() {
-  local args=()
+  local args=() native=()
   while (( $# )); do
     case $1 in
       --tests) [[ $# -ge 2 && $2 != -* ]] || die "--tests needs a pattern"
         args+=("$1" "$2"); shift 2 ;;
+      --jni) native=(:app:buildCanopyLibraries); shift ;;
       --rerun) args+=("$1"); shift ;;
-      *) die "usage: test [--tests PATTERN] [--rerun]" ;;
+      *) die "usage: test [--jni] [--tests PATTERN] [--rerun]" ;;
     esac
   done
-  gradle :app:testDebugUnitTest "${args[@]}"
+  gradle :app:testDebugUnitTest "${args[@]}" "${native[@]}"
 }
 
 cmd_build() {

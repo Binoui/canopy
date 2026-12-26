@@ -108,15 +108,19 @@ jobs:
 
   android-unit:
     needs: site
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.site.outputs.android != 'false') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.site.outputs.android != 'skip') }}
     name: Android unit tests
+    env:
+      # Run native checks if classification is unavailable or the APK is being built.
+      BUILD_NATIVE: ${{ github.event_name == 'push' || needs.site.outputs.android != 'jvm' }}
     outputs:
       unsigned: ${{ steps.unsigned.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          # Only push builds derive the APK version from the full commit count.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
 
       - uses: actions/setup-java@v4
@@ -127,13 +131,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: ${{ env.BUILD_NATIVE == 'true' && 'aarch64-linux-android,x86_64-linux-android' || '' }}
 
       - uses: Swatinem/rust-cache@v2
 
       - uses: taiki-e/install-action@cargo-binstall
+        if: env.BUILD_NATIVE == 'true'
 
       - name: Install cargo-ndk
+        if: env.BUILD_NATIVE == 'true'
         run: cargo binstall --no-confirm cargo-ndk
 
       - name: Install Android SDK components
@@ -141,13 +147,22 @@ jobs:
           set -euo pipefail
           sdkmanager="$(command -v sdkmanager || find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f | head -n 1)"
           yes | "${sdkmanager}" --licenses >/dev/null || true
-          "${sdkmanager}" "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/29.0.14206865" >> "${GITHUB_ENV}"
+          packages=("platforms;android-36" "build-tools;36.1.0")
+          if [[ $BUILD_NATIVE == true ]]; then
+            packages+=("ndk;29.0.14206865")
+            echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/29.0.14206865" >> "${GITHUB_ENV}"
+          fi
+          "${sdkmanager}" "${packages[@]}"
 
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Run Android unit tests
-        run: .agents/skills/verify-canopy-android/scripts/canopy-android-verify test
+        run: |
+          args=()
+          if [[ $GITHUB_EVENT_NAME == pull_request && $BUILD_NATIVE == true ]]; then
+            args+=(--jni)
+          fi
+          .agents/skills/verify-canopy-android/scripts/canopy-android-verify test "${args[@]}"
 
       - name: Build unsigned Android release
         if: github.event_name == 'push'
