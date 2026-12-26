@@ -577,11 +577,6 @@ impl MobileBrowser {
         }
         Ok(pump)
     }
-
-    pub fn elsewhere(&self) -> Result<Vec<ElsewhereGroup>, BrowserError> {
-        let mut views = self.lock()?;
-        Ok(views.elsewhere()?.into_iter().map(Into::into).collect())
-    }
 }
 
 impl SyncRequest {

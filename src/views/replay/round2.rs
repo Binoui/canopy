@@ -474,7 +474,7 @@ fn reopening_a_hidden_tree_shows_the_page_its_view_reached() {
     phone.request(first, B, false);
     phone.load(first, B);
     let events = phone.event_pages();
-    assert_eq!(phone.views.trees().unwrap()[0].resting.url, url(B));
+    assert_eq!(phone.views.open_tabs("").unwrap()[0].rest, phone.id(B));
 
     let open = phone.send(Input::OpenTree {
         tree: TreeId(phone.id(A)),

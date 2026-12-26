@@ -433,8 +433,9 @@ mod tests {
                 })
                 .unwrap();
         }
-        let rows = browser.outline(Some(tree), String::new()).unwrap();
-        assert_eq!(rows[1].parent.as_ref(), Some(&root));
+        let map = browser.flow().unwrap().unwrap();
+        let child = map.cards.iter().find(|card| card.here).unwrap();
+        assert_eq!(child.parent.as_ref(), Some(&root));
         let back = browser
             .send(BrowserInput::Back {
                 view: *view,

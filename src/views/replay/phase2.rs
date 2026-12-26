@@ -749,8 +749,11 @@ fn incoming_plants_new_tree_emits_enter_page_and_rejects_non_web_urls_on_both_pa
         phone.ack();
         commit_page(&mut phone, *second, B, 2, 102);
 
-        let trees = phone.views.trees().unwrap();
-        assert_eq!(trees.len(), 2, "incoming link plants a separate tree");
+        assert_eq!(
+            phone.trees().len(),
+            2,
+            "incoming link plants a separate tree"
+        );
         assert_eq!(phone.showing().page.as_ref().unwrap().url, url(B));
         assert_ne!(phone.showing().page.as_ref().unwrap().id, page_a);
 
@@ -1068,7 +1071,7 @@ fn offer_image_opens_child_or_new_tree_ignores_later_and_gates_on_active_documen
         assert_eq!((*view, load_url, *shown), (*second, &url(IMG2), *second));
         phone.ack();
         commit_page(&mut phone, *second, IMG2, 3, 103);
-        assert_eq!(phone.views.trees().unwrap().len(), 2);
+        assert_eq!(phone.trees().len(), 2);
 
         let hidden = phone.send(Input::OfferImage {
             from: img_doc,
@@ -1103,16 +1106,12 @@ fn start_and_tree_switcher_keep_twenty_destinations_separate_on_both_paths() {
         phone.send(Input::Pick(pick));
         let key = phone.ack()[0].0;
         commit_page(&mut phone, key, B, 21, 121);
-        let results = phone.views.outline(None, "tree-19").unwrap();
+        let results = phone.views.open_tabs("tree-19").unwrap();
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].tree, tree);
-        assert_eq!(phone.views.trees().unwrap().len(), 20);
+        assert_eq!(results[0].tree.id, tree);
+        assert_eq!(results[0].rows.len(), 1);
         assert_eq!(phone.frame.as_ref().unwrap().open_trees, 20);
         assert_eq!(phone.showing().pages, 2);
-        let recent = phone.views.start().unwrap().recent;
-        assert_eq!(recent.len(), 3);
-        assert_eq!(recent[0].id, results[0].page.id);
-        assert_eq!(recent[1].url, url("https://example.org/tree-18"));
         assert!(phone.back().chrome.contains(&ChromeEffect::AtTreeStart));
     }
 }

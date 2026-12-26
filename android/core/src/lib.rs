@@ -100,34 +100,6 @@ impl MobileBrowser {
         Ok(views.send(input)?.into())
     }
 
-    pub fn outline(
-        &self,
-        tree: Option<TreeId>,
-        query: String,
-    ) -> Result<Vec<OutlinePage>, BrowserError> {
-        let pages = self
-            .lock()?
-            .outline(tree.map(TreeId::parse).transpose()?, &query)?;
-        Ok(pages
-            .into_iter()
-            .map(|row| OutlinePage {
-                tree: row.tree.into(),
-                page: row.page.into(),
-                parent: row.parent.map(Into::into),
-                pinned: row.pinned,
-                waiting: row.waiting,
-                trail: row.trail,
-            })
-            .collect())
-    }
-
-    /// The open trees in tab order. Read them when showing the list of trees and again
-    /// whenever `Frame.revision` moves.
-    pub fn trees(&self) -> Result<Vec<TreeCard>, BrowserError> {
-        let mut views = self.lock()?;
-        Ok(views.trees()?.into_iter().map(TreeCard::from).collect())
-    }
-
     /// Recorded downloads, newest first.
     pub fn downloads(&self) -> Result<Vec<DownloadEntry>, BrowserError> {
         let views = self.lock()?;
@@ -683,25 +655,6 @@ pub struct TreeBadge {
 pub struct NextUp {
     pub page: PageBadge,
     pub waiting: u32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
-pub struct OutlinePage {
-    pub tree: TreeId,
-    pub page: PageBadge,
-    pub parent: Option<PageId>,
-    pub pinned: bool,
-    pub waiting: bool,
-    pub trail: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
-pub struct TreeCard {
-    pub tree: TreeBadge,
-    pub resting: PageBadge,
-    pub pages: u32,
-    pub waiting: u32,
-    pub here: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -1478,26 +1431,6 @@ impl From<views::NextUp> for NextUp {
     }
 }
 
-impl From<views::TreeCard> for TreeCard {
-    fn from(
-        views::TreeCard {
-            tree,
-            resting,
-            pages,
-            waiting,
-            here,
-        }: views::TreeCard,
-    ) -> Self {
-        Self {
-            tree: tree.into(),
-            resting: resting.into(),
-            pages: u32::try_from(pages).unwrap_or(u32::MAX),
-            waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
-            here,
-        }
-    }
-}
-
 impl From<views::DownloadEntry> for DownloadEntry {
     fn from(
         views::DownloadEntry {
@@ -1987,7 +1920,6 @@ mod tests {
         let [ChromeEffect::Undoable { undo }] = &settled.chrome[..] else {
             panic!("expected undoable settle: {:?}", settled.chrome);
         };
-        assert!(browser.trees().unwrap().is_empty());
         assert!(browser.tabs("").is_empty());
         assert_eq!(browser.queue().unwrap(), None);
 
@@ -2013,7 +1945,6 @@ mod tests {
         assert!(undone
             .chrome
             .contains(&ChromeEffect::Reading { page: page.clone() }));
-        assert_eq!(browser.trees().unwrap().len(), 1);
         assert_eq!(browser.tabs(""), tabs);
 
         let resettled = browser
@@ -2036,7 +1967,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(after_forget, Update::default());
-        assert!(browser.trees().unwrap().is_empty());
+        assert!(browser.tabs("").is_empty());
 
         let reopened = browser
             .send(BrowserInput::OpenTree {
@@ -2047,7 +1978,7 @@ mod tests {
         assert!(reopened
             .chrome
             .contains(&ChromeEffect::Reading { page: page.clone() }));
-        assert_eq!(browser.trees().unwrap().len(), 1);
+        assert_eq!(browser.tabs("").len(), 1);
     }
 
     #[test]

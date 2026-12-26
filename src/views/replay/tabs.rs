@@ -61,10 +61,7 @@ fn map_reopens_history_once_even_after_failure_retry_and_a_link_to_an_open_ances
         let edited = phone.type_address(SPA, AddressScope::ThisTree);
         commit_page(&mut phone, edited, SPA, 7, 107);
         assert_eq!(phone.tab_ids(), [child, phone.id(SPA)]);
-        assert_eq!(
-            phone.views.outline(Some(TreeId(root)), "").unwrap().len(),
-            3
-        );
+        assert_eq!(phone.showing().pages, 3);
     }
 }
 
@@ -273,7 +270,7 @@ fn a_restart_before_the_neighbor_load_commits_never_reopens_a_closed_page() {
     let mut phone = phone.restart();
     assert_eq!(phone.tab_ids(), [root]);
     finish_open(&mut phone, FIXTURE, 1);
-    assert_eq!(phone.views.trees().unwrap()[0].resting.id, root);
+    assert_eq!(phone.views.open_tabs("").unwrap()[0].rest, root);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::browser::ledger::Applied;
+use crate::{browser::ledger::Applied, views::sync::device_map};
 
 use super::*;
 
@@ -81,14 +81,13 @@ fn applied_removed_retires_shown_view_forgets_pages_bumps_revision_and_lands_on_
         .engine
         .contains(&EngineEffect::ForgetPages(vec![page_id])));
     let frame = update.frame.expect("apply_sync publishes a new frame");
-    assert_eq!(frame.open_tabs, 0);
+    assert_eq!((frame.open_trees, frame.open_tabs), (0, 0));
     assert!(phone.views.open_tabs("").unwrap().is_empty());
     assert!(frame.revision > rev_before);
     assert!(
         frame.showing.is_none(),
         "lands cleanly on Start when no open current page remains"
     );
-    assert!(phone.views.trees().unwrap().is_empty());
 }
 
 #[test]
@@ -279,32 +278,24 @@ fn elsewhere_groups_by_device_and_continue_here_claims_tree_to_local_tabs() {
     mark_tree_elsewhere(&mut phone, TreeId(bonsai_id), desktop);
     mark_tree_elsewhere(&mut phone, TreeId(example_id), laptop);
 
-    let start = phone.views.start().unwrap();
-    let bonsai = start
-        .continuations
-        .iter()
-        .find(|c| c.tree.id == TreeId(bonsai_id))
-        .unwrap();
-    assert_eq!(bonsai.device.as_deref(), Some("Workstation"));
-    assert_eq!(bonsai.resume.id, bonsai_id);
-    assert_eq!(bonsai.related[0].id, cutting_id);
+    let bonsai = |phone: &mut Phone| {
+        let devices = device_map(&phone.views.browser).unwrap();
+        let cards = continuations(&phone.views.all_forest().unwrap(), &devices, 0);
+        let card = cards.into_iter().find(|c| c.tree.id == TreeId(bonsai_id));
+        card.unwrap()
+    };
+    let card = bonsai(&mut phone);
+    assert_eq!(card.device.as_deref(), Some("Workstation"));
+    assert_eq!(card.resume.id, bonsai_id);
+    assert_eq!(card.related[0].id, cutting_id);
     phone.send(Input::TreeAct {
         tree: TreeId(bonsai_id),
         act: TreeAct::Note {
             text: "Check soil moisture".into(),
         },
     });
-    let start = phone.views.start().unwrap();
-    assert_eq!(
-        start
-            .continuations
-            .iter()
-            .find(|c| c.tree.id == TreeId(bonsai_id))
-            .unwrap()
-            .note
-            .as_deref(),
-        Some("Check soil moisture")
-    );
+    let note = bonsai(&mut phone).note;
+    assert_eq!(note.as_deref(), Some("Check soil moisture"));
     let results = phone
         .views
         .omnibox(OmniboxQuery {
@@ -319,7 +310,7 @@ fn elsewhere_groups_by_device_and_continue_here_claims_tree_to_local_tabs() {
         .any(|r| r.pick == OmniboxPick::Tree(TreeId(bonsai_id))));
 
     // Neither previewing nor annotating moves a tree to this device.
-    let groups = phone.views.elsewhere().unwrap();
+    let groups = phone.views.start().unwrap().elsewhere;
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].device_name, "Workstation");
     assert_eq!(groups[0].device_kind, Some(DeviceKind::Desktop));
@@ -345,9 +336,9 @@ fn elsewhere_groups_by_device_and_continue_here_claims_tree_to_local_tabs() {
     // Continue here claims the tree via Move::Continue and opens its resting page.
     let cont = phone.send(Input::ContinueTree(TreeId(bonsai_id)));
     assert!(cont.chrome.contains(&ChromeEffect::Reading(bonsai_id)));
-    let local_trees = phone.views.trees().unwrap();
-    assert!(local_trees.iter().any(|t| t.tree.id == TreeId(bonsai_id)));
-    assert_eq!(phone.views.elsewhere().unwrap().len(), 1);
+    let local = phone.views.open_tabs("").unwrap();
+    assert!(local.iter().any(|t| t.tree.id == TreeId(bonsai_id)));
+    assert_eq!(phone.views.start().unwrap().elsewhere.len(), 1);
 
     // Direct page opening of a waiting page from another elsewhere tree claims and opens that page.
     let v3 = phone.type_address(BONSAI_MOBILE, AddressScope::NewTree);
@@ -388,7 +379,7 @@ fn elsewhere_groups_by_device_and_continue_here_claims_tree_to_local_tabs() {
 }
 
 #[test]
-fn shelf_cards_in_library_and_start_expose_open_on_device_name() {
+fn saved_trees_name_the_device_they_are_open_on() {
     let mut phone = Phone::new();
     let desktop = DeviceId(ulid::Ulid::new());
     register_device(
@@ -437,12 +428,6 @@ fn shelf_cards_in_library_and_start_expose_open_on_device_name() {
     assert_eq!(example_row.open_on, None);
 
     let start = phone.views.start().unwrap();
-    let bonsai_card = start
-        .shelf
-        .iter()
-        .find(|c| c.tree.id == TreeId(bonsai_id))
-        .unwrap();
-    assert_eq!(bonsai_card.open_on.as_deref(), Some("Padman"));
     assert_eq!(start.elsewhere.len(), 1);
     assert_eq!(start.elsewhere[0].device_name, "Padman");
     assert!(start.elsewhere[0].trees[0].saved);
@@ -609,13 +594,13 @@ fn views_with_sync_pulls_elsewhere_continues_here_and_retires_remote_delete() {
             phone.views.sync_status()
         );
         let _ = phone.views.sync_pump().unwrap();
-        if !phone.views.elsewhere().unwrap().is_empty() {
+        if !phone.views.start().unwrap().elsewhere.is_empty() {
             break;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
 
-    let groups = phone.views.elsewhere().unwrap();
+    let groups = phone.views.start().unwrap().elsewhere;
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].device_name, "Desktop Box");
     assert_eq!(groups[0].trees[0].tree.id, TreeId(root_id));

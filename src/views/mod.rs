@@ -34,7 +34,6 @@ mod lifecycle;
 mod listener;
 mod maps;
 mod memory;
-mod outline;
 mod pane;
 mod sync;
 mod tabs;
@@ -77,7 +76,7 @@ pub use crate::suggest::SuggestionKey;
 pub use continuation::{continuations, Continuation};
 pub use discovery::{
     BookmarkRow, BookmarkSection, BookmarksList, Omnibox, OmniboxGroup, OmniboxIcon, OmniboxPick,
-    OmniboxQuery, OmniboxRow, OmniboxSection, ShelfCard, Start, SuggestionCard, SuggestionKeep,
+    OmniboxQuery, OmniboxRow, OmniboxSection, Start, SuggestionCard, SuggestionKeep,
     SuggestionKind,
 };
 pub use library::{
@@ -88,7 +87,6 @@ pub use lifecycle::{
 };
 pub use maps::SessionMap;
 pub use memory::{CaptureId, CaptureTicket, SavedCapture, SavedCaptureSummary, SavedTextView};
-pub use outline::OutlinePage;
 pub use pane::{PaneAction, PaneEntry, PaneSession};
 #[cfg(feature = "sync")]
 pub use sync::SyncPump;
@@ -610,18 +608,6 @@ pub struct NextUp {
     pub waiting: usize,
 }
 
-/// One open tree in the list of all trees.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TreeCard {
-    pub tree: TreeBadge,
-    /// The page the tree opens on.
-    pub resting: PageBadge,
-    pub pages: usize,
-    pub waiting: usize,
-    /// The page on screen belongs to this tree.
-    pub here: bool,
-}
-
 /// Why an input was not carried out. A stale input is not an error: it changes nothing.
 #[derive(Debug)]
 pub enum Error {
@@ -841,32 +827,6 @@ impl Views {
 
     pub fn search_engine(&self) -> &SearchEngine {
         self.search_engine.get()
-    }
-
-    /// The open trees in tab order. The host reads them when it shows its list of trees
-    /// and again whenever `Frame.revision` moves.
-    pub fn trees(&mut self) -> Result<Vec<TreeCard>, Error> {
-        let forest = self.forest()?;
-        let reading = self
-            .shown
-            .and_then(|key| self.views.get(&key))
-            .and_then(View::page);
-        let here = reading.and_then(|page| forest.tree_of(page));
-        Ok(forest
-            .tabs()
-            .iter()
-            .map(|tree| TreeCard {
-                tree: tree_badge(&forest, tree, reading),
-                resting: badge(
-                    forest
-                        .visit(self.tree_target(&forest, tree))
-                        .expect("a page of an open tree"),
-                ),
-                pages: forest.drawn_pages(tree.id),
-                waiting: forest.tree_waiting(tree.id),
-                here: here == Some(tree.id),
-            })
-            .collect())
     }
 
     /// Recorded downloads, newest first, with a live check for whether each file is still on disk.

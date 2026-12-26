@@ -791,11 +791,21 @@ fn start_screen_shelf_bookmarks_undo_and_frozen_suggestions() {
     assert_eq!(searched.sections[0].heading, None);
     assert_eq!(searched.sections[0].rows[0].id, work_bm);
 
+    let shelf = |phone: &mut Phone| {
+        let query = LibraryQuery {
+            place: LibraryPlace::Shelf,
+            text: String::new(),
+            limit: 10,
+        };
+        let mut shelf = phone.views.library_at(query, NOW).unwrap()();
+        shelf.sections.remove(0).rows
+    };
+    let saved = shelf(&mut phone);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].tree.id, docs_tree);
+    assert_eq!((saved[0].pages, saved[0].waiting), (2, 1));
+
     let start = phone.views.start_at(NOW).unwrap();
-    assert_eq!(start.shelf.len(), 1);
-    assert_eq!(start.shelf[0].tree.id, docs_tree);
-    assert_eq!(start.shelf[0].pages, 2);
-    assert_eq!(start.shelf[0].waiting, 1);
     assert_eq!(start.bookmarks.len(), 2);
     assert_eq!(start.suggestions.len(), 3);
 
@@ -852,9 +862,9 @@ fn start_screen_shelf_bookmarks_undo_and_frozen_suggestions() {
 
     let shelve_update = phone.send(Input::KeepSuggestion(tree_card.keep.clone()));
     let shelve_token = undo_token(&shelve_update);
-    assert_eq!(phone.views.start_at(NOW).unwrap().shelf.len(), 2);
+    assert_eq!(shelf(&mut phone).len(), 2);
     phone.send(Input::Undo(shelve_token));
-    assert_eq!(phone.views.start_at(NOW).unwrap().shelf.len(), 1);
+    assert_eq!(shelf(&mut phone).len(), 1);
 
     phone.send(Input::DeclineSuggestion(tree_card.key.clone()));
     assert!(phone.views.start_at(NOW).unwrap().suggestions.is_empty());

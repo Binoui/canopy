@@ -10,24 +10,19 @@ use crate::{
         Placed, TreeId, UpdateBookmarkResult, Visit, VisitId,
     },
     days::{self, Civil},
-    forest::{
-        find::{sites_line, TreeText},
-        waiting::Waiting,
-        Dot, ForestProjection,
-    },
+    forest::{waiting::Waiting, Dot, ForestProjection},
     naming,
     palette::{web_results, DefaultRow},
     suggest::{self, Inputs as SuggestInputs, Suggestion, SuggestionKey},
 };
 
 use super::{
-    library::saved_when,
     lifecycle::{self, TreeAct},
     memory::{capture_when, CaptureId},
-    sync::{device_map, device_name, elsewhere_groups, ElsewhereGroup},
+    sync::{device_map, elsewhere_groups, ElsewhereGroup},
     tree_badge,
     view::PathContinuation,
-    AddressScope, ChromeEffect, Error, TreeBadge, Update, Views,
+    AddressScope, ChromeEffect, Error, Update, Views,
 };
 
 const GROUP_LIMIT: usize = 8;
@@ -110,16 +105,6 @@ pub struct Omnibox {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ShelfCard {
-    pub tree: TreeBadge,
-    pub pages: usize,
-    pub waiting: usize,
-    pub sites: String,
-    pub when: String,
-    pub open_on: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BookmarkRow {
     pub id: BookmarkId,
     pub title: String,
@@ -173,10 +158,6 @@ pub struct SuggestionCard {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Start {
-    pub continuations: Vec<super::Continuation>,
-    pub recent: Vec<super::PageBadge>,
-    pub pins: Vec<super::PageBadge>,
-    pub shelf: Vec<ShelfCard>,
     pub elsewhere: Vec<ElsewhereGroup>,
     pub bookmarks: Vec<BookmarkRow>,
     pub suggestions: Vec<SuggestionCard>,
@@ -419,31 +400,6 @@ impl Views {
     pub(crate) fn start_at(&mut self, now_ms: i64) -> Result<Start, Error> {
         let all = self.all_forest()?;
         let devices = device_map(&self.browser)?;
-        let today = Civil::at(now_ms, &self.zone);
-        let shelf = all
-            .shelf()
-            .into_iter()
-            .map(|summary| {
-                let text = TreeText::new(&all, summary);
-                let sites = sites_line(text.hosts(), 2);
-                let (stamp, open_on) = match summary.place {
-                    Place::Shelf { saved_at, open_on } => (
-                        saved_at,
-                        open_on.map(|device| device_name(&devices, device)),
-                    ),
-                    _ => (0, None),
-                };
-                let at = Civil::at(stamp, &self.zone);
-                ShelfCard {
-                    tree: tree_badge(&all, summary, None),
-                    pages: summary.page_count,
-                    waiting: summary.dot_count,
-                    sites,
-                    when: saved_when(&at, &today),
-                    open_on,
-                }
-            })
-            .collect();
         let elsewhere = elsewhere_groups(&all, &devices);
 
         let raw_bookmarks = self.browser.bookmarks()?;
@@ -456,26 +412,7 @@ impl Views {
             .filter_map(|s| suggestion_card(&all, s))
             .collect();
 
-        let recent = self
-            .browser
-            .recent_addresses(&all, 3)?
-            .into_iter()
-            .filter_map(|id| all.visit(id).map(super::badge))
-            .collect();
-        let pins = if let Some(tree) = self.shown_page().and_then(|(_, id)| all.tree_of(id)) {
-            self.outline(Some(tree), "")?
-                .into_iter()
-                .filter(|p| p.pinned)
-                .map(|p| p.page)
-                .collect()
-        } else {
-            Vec::new()
-        };
         Ok(Start {
-            continuations: super::continuations(&all, &devices, now_ms),
-            recent,
-            pins,
-            shelf,
             elsewhere,
             bookmarks,
             suggestions,
