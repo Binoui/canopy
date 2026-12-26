@@ -83,6 +83,8 @@ jobs:
           trust: true
 
   rust-sync-server:
+    needs: site
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.site.outputs.server != 'false') }}
     name: Rust sync server
     runs-on: ubuntu-24.04
     steps:
@@ -105,6 +107,8 @@ jobs:
         run: cargo test --manifest-path server/Cargo.toml --locked
 
   android-unit:
+    needs: site
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.site.outputs.android != 'false') }}
     name: Android unit tests
     outputs:
       unsigned: ${{ steps.unsigned.outputs.artifact-id }}
@@ -233,8 +237,21 @@ jobs:
   site:
     name: Static site
     runs-on: ubuntu-24.04
+    outputs:
+      android: ${{ steps.scope.outputs.android }}
+      server: ${{ steps.scope.outputs.server }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Select affected PR checks
+        if: github.event_name == 'pull_request'
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_scope.py "$BASE" >> "$GITHUB_OUTPUT"
 
       - name: Build and verify site
         run: bash site/build.sh
