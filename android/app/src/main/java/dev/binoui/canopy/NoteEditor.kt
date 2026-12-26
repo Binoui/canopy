@@ -51,6 +51,12 @@ internal fun CharSequence.task(start: Int): Boolean? {
     }
 }
 
+/** Where a new task goes and what to insert: on the empty line at [at], or else below the line written there. */
+internal fun CharSequence.newTask(at: Int): Pair<Int, String> {
+    val end = lineEnd(at)
+    return if (end > 0 && lineStart(at) == end) end to NEW_TASK else end to "\n$NEW_TASK"
+}
+
 /**
  * A note's plain text, with its first line as a title and its tasks as boxes to tick. It is a
  * platform editor because that can draw a box in place of the characters that stand for it.
@@ -172,19 +178,11 @@ internal class NoteEditor(context: Context, colors: Palette, private val changed
         setSelection(at.coerceIn(0, next.length))
     }
 
-    /** Puts a task on the line with the cursor, or below it, or at the end of the note. */
+    /** Adds a task at the cursor, or at the end of a note nobody is typing in. */
     fun addTask() {
-        val at = if (isFocused) selectionEnd else length()
-        val start = text.lineStart(at)
-        val end = text.lineEnd(at)
-        val fits = start > 0 && text.task(start) == null && (isFocused || start == end)
-        if (fits) {
-            text.insert(start, NEW_TASK)
-            setSelection(at + MARK)
-        } else {
-            text.insert(end, "\n$NEW_TASK")
-            setSelection(end + 1 + MARK)
-        }
+        val (at, task) = text.newTask(if (isFocused) selectionEnd else length())
+        text.insert(at, task)
+        setSelection(at + task.length)
         type()
     }
 
