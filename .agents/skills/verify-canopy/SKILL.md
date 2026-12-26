@@ -96,7 +96,7 @@ After a successful manual launch, run `$V cleanup` with that session's `CANOPY_R
 - For core and GPUI, run `cargo fmt --check && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings`. For core changes, also run `cargo test --locked -p canopy --lib`.
 - For scripts that source `desktop/check-profile.sh`, set `CANOPY_PROFILE=release` to test an optimized build with a private Secret Service keyring. Debug uses a private file store by default.
 - For real desktop input, run the relevant `desktop/check-*` script from the map, for example `desktop/check-session-tabs` or `desktop/check-tree`. These scripts own their private runs. Use `desktop/check-continuity` for profile continuity.
-- For GTK, `.agents/skills/verify-canopy/scripts/check.sh` runs formatting, clippy, unit tests, GTK GUI smoke suites under Xvfb and a clean-worktree check. Append `"$PWD" tab_preview_smoke` for one suite. Compare a failure with the base commit and retry an isolated timeout once. GTK smoke tests do not exercise CEF.
+- For GTK, `.agents/skills/verify-canopy/scripts/check.sh` runs formatting, clippy, unit tests, GTK GUI smoke suites under Xvfb and a clean-worktree check. Append `"$PWD" tab_preview_smoke` for one suite or list several names. Cargo builds the selected binaries together. Two suites run concurrently with separate displays and runtime folders. Set `CANOPY_SMOKE_JOBS=1` to serialize them or choose up to eight workers. Compare a failure with the base commit and retry an isolated timeout once. GTK smoke tests do not exercise CEF.
 
 ## Isolation
 
