@@ -769,7 +769,13 @@ mod tests {
             {
                 BIG_FREED.fetch_add(1, Ordering::SeqCst);
                 let slice = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
-                let nonzero = slice.iter().filter(|b| **b != 0).count();
+                // Compare zeroed pages in bulk, keeping an exact count on failure.
+                const ZERO: [u8; 4096] = [0; 4096];
+                let nonzero = slice
+                    .chunks(ZERO.len())
+                    .filter(|chunk| *chunk != &ZERO[..chunk.len()])
+                    .map(|chunk| chunk.iter().filter(|b| **b != 0).count())
+                    .sum();
                 BIG_FREED_NONZERO.fetch_add(nonzero, Ordering::SeqCst);
             }
             unsafe { System.dealloc(ptr, layout) }

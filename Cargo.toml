@@ -140,6 +140,10 @@ debug = 1
 [profile.dev.package."*"]
 debug = 0
 
+# Sync tests exercise the production Argon2id parameters on every sign-in.
+[profile.test.package.argon2]
+opt-level = 3
+
 [[test]]
 name = "profile_smoke"
 path = "tests/profile_smoke.rs"
