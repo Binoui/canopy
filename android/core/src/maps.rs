@@ -1,116 +1,67 @@
 use canopy::{forest::Dot, map, views};
 
-use super::{BrowserError, MobileBrowser, PageId, TreeId};
+use super::{BrowserError, MobileBrowser, PageId, TabKind, TreeId};
 
 #[uniffi::export]
 impl MobileBrowser {
     /// The map of the tree on screen, or of its whole session.
-    pub fn flow(&self, room: MapRoom) -> Result<Option<FlowMap>, BrowserError> {
-        let layout = self.lock()?.flow(room.into())?;
-        Ok(layout().map(Into::into))
+    pub fn flow(&self) -> Result<Option<FlowMap>, BrowserError> {
+        // Only the scale depends on the room, and the phone picks its own.
+        let room = map::Room {
+            width: 1.0,
+            height: 1.0,
+        };
+        let layout = self.lock()?.flow(room)?;
+        let Some(views::SessionMap { session, map, tabs }) = layout() else {
+            return Ok(None);
+        };
+        let views = self.lock()?;
+        let cards = map.cards.into_iter().map(|card| {
+            let mut card = FlowCard::new(tabs.contains(&card.visit), card);
+            match card.kind {
+                TabKind::Web => {}
+                TabKind::Note => {
+                    let versions = views.note_versions(card.visit.clone().parse()?)?;
+                    card.excerpt = versions.first().and_then(|note| excerpt(&note.text));
+                }
+                TabKind::Image => {
+                    let image = views.image_tab(card.visit.clone().parse()?)?;
+                    let picture = image.preview.or(image.original);
+                    card.picture = picture.map(|p| p.to_string_lossy().into_owned());
+                }
+            }
+            Ok(card)
+        });
+        Ok(Some(FlowMap {
+            tree: map.tree.into(),
+            session,
+            cards: cards.collect::<Result<_, BrowserError>>()?,
+        }))
     }
 }
 
-#[derive(uniffi::Record)]
-pub struct MapRoom {
-    pub width: f64,
-    pub height: f64,
-}
-
-impl From<MapRoom> for map::Room {
-    fn from(MapRoom { width, height }: MapRoom) -> Self {
-        Self { width, height }
+/// What a note says first below its title.
+fn excerpt(text: &str) -> Option<String> {
+    let lines = text.trim_start().lines().skip(1).map(|line| {
+        let line = line.trim();
+        ["- [ ]", "- [x]", "- [X]"]
+            .iter()
+            .find_map(|task| line.strip_prefix(task))
+            .map_or(line, str::trim_start)
+    });
+    let shown: Vec<_> = lines.filter(|line| !line.is_empty()).take(3).collect();
+    if shown.is_empty() {
+        return None;
     }
-}
-
-#[derive(uniffi::Record)]
-pub struct MapPoint {
-    pub x: f64,
-    pub y: f64,
-}
-
-impl From<map::Point> for MapPoint {
-    fn from(map::Point { x, y }: map::Point) -> Self {
-        Self { x, y }
-    }
-}
-
-#[derive(uniffi::Record)]
-pub struct MapRect {
-    pub origin: MapPoint,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl From<map::Rect> for MapRect {
-    fn from(
-        map::Rect {
-            origin,
-            width,
-            height,
-        }: map::Rect,
-    ) -> Self {
-        Self {
-            origin: origin.into(),
-            width,
-            height,
-        }
-    }
-}
-
-#[derive(uniffi::Enum)]
-pub enum MapDot {
-    Queued { since: i64 },
-    Kept { since: i64 },
-}
-
-impl From<Dot> for MapDot {
-    fn from(dot: Dot) -> Self {
-        match dot {
-            Dot::Queued { since } => Self::Queued { since },
-            Dot::Kept { since } => Self::Kept { since },
-        }
-    }
+    Some(shown.join("\n").chars().take(120).collect())
 }
 
 #[derive(uniffi::Record)]
 pub struct FlowMap {
     pub tree: TreeId,
-    pub width: f64,
-    pub height: f64,
-    pub scale: f64,
-    pub origin: MapPoint,
+    /// The name of the session the map shows, if the tree is in one.
+    pub session: Option<String>,
     pub cards: Vec<FlowCard>,
-    pub edges: Vec<FlowEdge>,
-}
-
-impl From<views::SessionMap> for FlowMap {
-    fn from(views::SessionMap { map, tabs }: views::SessionMap) -> Self {
-        let map::FlowMap {
-            tree,
-            width,
-            height,
-            scale,
-            origin,
-            cards,
-            edges,
-        } = map;
-        Self {
-            tree: tree.into(),
-            width,
-            height,
-            scale,
-            origin: origin.into(),
-            cards: cards
-                .into_iter()
-                .map(|card| FlowCard {
-                    open: tabs.contains(&card.visit),
-                    ..card.into()
-                })
-                .collect(),
-            edges: edges.into_iter().map(Into::into).collect(),
-        }
-    }
 }
 
 #[derive(uniffi::Record)]
@@ -120,77 +71,59 @@ pub struct FlowCard {
     /// Whether the page is open as a tab.
     pub open: bool,
     pub parent: Option<PageId>,
-    pub rect: MapRect,
+    /// How many cards lead to this one.
+    pub depth: f64,
+    /// Where it is across the map, with neighbouring cards at least 1 apart.
+    pub row: f64,
     pub label: String,
-    pub kind: super::TabKind,
+    pub kind: TabKind,
     pub icon_site: String,
-    pub dot: Option<MapDot>,
+    pub excerpt: Option<String>,
+    /// The file of an image tab's picture.
+    pub picture: Option<String>,
+    pub waiting: bool,
     pub here: bool,
     pub on_path: bool,
 }
 
-impl From<map::FlowCard> for FlowCard {
-    fn from(
-        map::FlowCard {
-            visit,
-            tree,
-            parent,
-            rect,
-            label,
-            kind,
-            icon_site,
-            dot,
-            here,
-            on_path,
-        }: map::FlowCard,
-    ) -> Self {
+impl FlowCard {
+    fn new(open: bool, card: map::FlowCard) -> Self {
+        let at = card.rect.origin;
         Self {
-            visit: visit.into(),
-            tree: tree.into(),
-            open: false,
-            parent: parent.map(Into::into),
-            rect: rect.into(),
-            label,
-            kind: kind.into(),
-            icon_site,
-            dot: dot.map(Into::into),
-            here,
-            on_path,
+            visit: card.visit.into(),
+            tree: card.tree.into(),
+            open,
+            parent: card.parent.map(Into::into),
+            depth: (at.y - map::TOP_PAD) / map::ROW_STRIDE,
+            row: at.x / map::COLUMN_STRIDE,
+            label: card.label,
+            kind: card.kind.into(),
+            icon_site: card.icon_site,
+            excerpt: None,
+            picture: None,
+            waiting: matches!(card.dot, Some(Dot::Queued { .. })),
+            here: card.here,
+            on_path: card.on_path,
         }
     }
 }
 
-#[derive(uniffi::Record)]
-pub struct FlowEdge {
-    pub from: PageId,
-    pub to: PageId,
-    pub start: MapPoint,
-    pub control_a: MapPoint,
-    pub control_b: MapPoint,
-    pub end: MapPoint,
-    pub on_path: bool,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl From<map::FlowEdge> for FlowEdge {
-    fn from(
-        map::FlowEdge {
-            from,
-            to,
-            start,
-            control_a,
-            control_b,
-            end,
-            on_path,
-        }: map::FlowEdge,
-    ) -> Self {
-        Self {
-            from: from.into(),
-            to: to.into(),
-            start: start.into(),
-            control_a: control_a.into(),
-            control_b: control_b.into(),
-            end: end.into(),
-            on_path,
-        }
+    #[test]
+    fn an_excerpt_is_what_a_note_says_first_below_its_title() {
+        let said = |text| excerpt(text);
+        assert_eq!(said("Shelf sizes"), None);
+        assert_eq!(said("Shelf sizes\n\n"), None);
+        assert_eq!(
+            said("\nShelf sizes\n\n  Two oak shelves.\nMore"),
+            Some("Two oak shelves.\nMore".into())
+        );
+        assert_eq!(
+            said("Shelf sizes\n- [x] Measure\n- [ ]\n- [ ] Paint\nHang\nTidy up"),
+            Some("Measure\nPaint\nHang".into())
+        );
     }
 }

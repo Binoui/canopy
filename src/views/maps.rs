@@ -9,6 +9,8 @@ use super::{Error, Views};
 
 /// The map of a session. `tabs` holds the pages open as tabs: the other cards were visited.
 pub struct SessionMap {
+    /// What the session is called. A tree on its own has none.
+    pub session: Option<String>,
     pub map: FlowMap,
     pub tabs: HashSet<VisitId>,
 }
@@ -27,12 +29,13 @@ impl Views {
         let here = self.shown_page().map(|(_, page)| page);
         let tree = here.and_then(|page| forest.tree_of(page));
         let session = tree.and_then(|tree| self.pane.session(tree));
-        let trees = session.map(|session| session.trees.clone());
+        let session = session.map(|session| (session.title.clone(), session.trees.clone()));
         Ok(move || {
             let tree = tree?;
+            let (session, trees) = session.unzip();
             let trees = trees.unwrap_or_else(|| vec![tree]);
             let map = map::flow_trees(&forest, tree, &trees, here, room);
-            Some(SessionMap { map, tabs })
+            Some(SessionMap { session, map, tabs })
         })
     }
 }

@@ -513,14 +513,15 @@ fn the_map_draws_the_whole_session_with_its_closed_trees() {
         height: 600.0,
     };
     let cards = |phone: &mut Phone| {
-        let SessionMap { map, tabs } = phone.views.flow(room).unwrap()().unwrap();
+        let SessionMap { session, map, tabs } = phone.views.flow(room).unwrap()().unwrap();
         let card = |card: &crate::map::FlowCard| (card.visit, tabs.contains(&card.visit));
-        map.cards.iter().map(card).collect::<Vec<_>>()
+        (session, map.cards.iter().map(card).collect::<Vec<_>>())
     };
-    assert_eq!(cards(&mut phone), [(c.root(), true)]);
+    assert_eq!(cards(&mut phone), (None, vec![(c.root(), true)]));
     phone.send(Input::SelectTab(b.root()));
     for (view, _) in phone.ack() {
         phone.load(view, B);
     }
-    assert_eq!(cards(&mut phone), [(a.root(), false), (b.root(), true)]);
+    let both = vec![(a.root(), false), (b.root(), true)];
+    assert_eq!(cards(&mut phone), (Some("New session".into()), both));
 }

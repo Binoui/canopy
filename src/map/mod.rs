@@ -2,7 +2,7 @@
 
 mod flow;
 
-pub use flow::{flow_trees, FlowCard, FlowEdge, FlowMap};
+pub use flow::{flow_trees, FlowCard, FlowEdge, FlowMap, COLUMN_STRIDE, ROW_STRIDE, TOP_PAD};
 
 /// Measured map viewport below the header and above the bottom controls.
 #[derive(Clone, Copy, Debug, PartialEq)]

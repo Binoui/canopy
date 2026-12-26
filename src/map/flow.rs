@@ -10,9 +10,9 @@ use super::{Point, Rect, Room};
 
 const CARD_WIDTH: f64 = 92.0;
 const CARD_HEIGHT: f64 = 120.0;
-const COLUMN_STRIDE: f64 = CARD_WIDTH + 14.0;
-const ROW_STRIDE: f64 = CARD_HEIGHT + 60.0;
-const TOP_PAD: f64 = 28.0;
+pub const COLUMN_STRIDE: f64 = CARD_WIDTH + 14.0;
+pub const ROW_STRIDE: f64 = CARD_HEIGHT + 60.0;
+pub const TOP_PAD: f64 = 28.0;
 const BOTTOM_PAD: f64 = 24.0;
 const SIDE_PAD: f64 = 12.0;
 
