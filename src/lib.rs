@@ -8,6 +8,7 @@ pub mod download;
 pub mod forest;
 #[cfg(target_os = "linux")]
 pub mod instance;
+pub mod layout;
 #[cfg(any(feature = "desktop", test))]
 pub mod mail;
 pub mod map;

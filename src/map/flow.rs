@@ -32,6 +32,7 @@ pub struct FlowMap {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlowCard {
     pub visit: VisitId,
+    pub tree: TreeId,
     /// The parent card, when the map draws one.
     pub parent: Option<VisitId>,
     pub rect: Rect,
@@ -85,14 +86,8 @@ struct Node {
     on_path: bool,
 }
 
-/// Lays out one open tree in preorder. An absent or closed tree, a tree without
-/// drawable pages, and an unmeasured room each yield an empty map.
-pub fn flow(forest: &ForestProjection, tree: TreeId, here: Option<VisitId>, room: Room) -> FlowMap {
-    flow_trees(forest, tree, &[tree], here, room)
-}
-
-/// Draws open and history trees in the supplied order. Returns an empty map
-/// if the active tree is closed or the room is unmeasured.
+/// Draws open and history trees in the supplied order, each in preorder. Returns an empty
+/// map if the active tree is closed or the room is unmeasured.
 pub fn flow_trees(
     forest: &ForestProjection,
     active: TreeId,
@@ -192,6 +187,7 @@ pub fn flow_trees(
         let visit = forest.visit(node.visit).unwrap();
         let card = FlowCard {
             visit: node.visit,
+            tree: forest.tree_of(node.visit).unwrap(),
             parent: parent.map(|card| card.visit),
             rect,
             label: short_name(forest, node.visit),

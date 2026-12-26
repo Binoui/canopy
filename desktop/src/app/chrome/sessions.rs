@@ -1,9 +1,7 @@
 use super::*;
-use crate::app::{
-    column::Hide,
-    groups::{Entry, Group},
-};
+use crate::app::column::Hide;
 use branches::Routes;
+use canopy::layout::{Entry, Group};
 use gpui::{
     AnimationExt, AnimationPhase, ClickEvent, SpringAnimation, SpringConfig, Transformation,
     radians,

@@ -799,11 +799,11 @@ mod tests {
             "Tools",
         );
         assert_eq!(third.tree.unwrap().id, tree);
-        let groups = browser.open_tabs(String::new()).unwrap();
+        let groups = browser.tabs("");
         assert_eq!(groups.len(), 2);
         let garden = groups.iter().find(|group| group.tree.id == tree).unwrap();
         assert_eq!(garden.rows.len(), 2);
-        let tools = browser.open_tabs("TOOLS".into()).unwrap();
+        let tools = browser.tabs("TOOLS");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].rows.len(), 1);
         assert_eq!(tools[0].rows[0].page.id, third.page.unwrap().id);
@@ -819,7 +819,7 @@ mod tests {
         let browser = open();
         let resume = browser.send(BrowserInput::Resume).unwrap();
         assert_eq!(resume.frame.unwrap().open_tabs, 2);
-        let groups = browser.open_tabs(String::new()).unwrap();
+        let groups = browser.tabs("");
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().all(|group| group.rows.len() == 1));
         assert!(groups.iter().all(|group| group.rows[0].page.id != page));

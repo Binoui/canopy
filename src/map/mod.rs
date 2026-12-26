@@ -1,10 +1,8 @@
-//! Flow and Islands geometry in density-independent pixels.
+//! Map geometry in density-independent pixels.
 
 mod flow;
-mod islands;
 
-pub use flow::{flow, flow_trees, FlowCard, FlowEdge, FlowMap};
-pub use islands::{islands, Island, IslandPage, Islands};
+pub use flow::{flow_trees, FlowCard, FlowEdge, FlowMap};
 
 /// Measured map viewport below the header and above the bottom controls.
 #[derive(Clone, Copy, Debug, PartialEq)]

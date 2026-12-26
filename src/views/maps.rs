@@ -1,49 +1,38 @@
+use std::collections::HashSet;
+
 use crate::{
-    browser::TreeId,
-    forest::resting_visit,
-    map::{self, FlowMap, Islands, Room},
+    browser::VisitId,
+    map::{self, FlowMap, Room},
 };
 
 use super::{Error, Views};
 
+/// The map of a session. `tabs` holds the pages open as tabs: the other cards were visited.
+pub struct SessionMap {
+    pub map: FlowMap,
+    pub tabs: HashSet<VisitId>,
+}
+
 impl Views {
-    /// Captures the shown tree and cached projection for layout outside the driver lock.
-    pub fn flow(&mut self, room: Room) -> Result<impl FnOnce() -> Option<FlowMap> + use<>, Error> {
-        self.flow_projection(room, None)
-    }
-
-    /// Captures a tree picked in Islands even if its resting page has not loaded.
-    pub fn flow_for(
+    /// Captures the tree on screen, or its whole session, for layout outside the driver
+    /// lock. Closed pages and trees keep their cards.
+    pub fn flow(
         &mut self,
         room: Room,
-        tree: TreeId,
-    ) -> Result<impl FnOnce() -> Option<FlowMap> + use<>, Error> {
-        self.flow_projection(room, Some(tree))
-    }
-
-    fn flow_projection(
-        &mut self,
-        room: Room,
-        selected: Option<TreeId>,
-    ) -> Result<impl FnOnce() -> Option<FlowMap> + use<>, Error> {
-        let forest = self.forest()?;
-        let showing = self.shown_page().map(|(_, page)| page);
-        Ok(move || {
-            let (tree, here) = if let Some(tree) = selected {
-                let summary = forest.tree(tree).filter(|tree| tree.place.is_tab())?;
-                (tree, resting_visit(&forest, summary, showing).id)
-            } else {
-                let here = showing?;
-                (forest.tree_of(here)?, here)
-            };
-            Some(map::flow(&forest, tree, Some(here), room))
-        })
-    }
-
-    /// Captures the open trees for layout outside the driver lock.
-    pub fn islands(&mut self, room: Room) -> Result<impl FnOnce() -> Islands + use<>, Error> {
-        let forest = self.forest()?;
+    ) -> Result<impl FnOnce() -> Option<SessionMap> + use<>, Error> {
+        let open = self.arranged()?;
+        let tabs = open.tabs().iter().flat_map(|tree| self.tabs.rows(tree.id));
+        let tabs = tabs.copied().collect();
+        let forest = self.all_forest()?;
         let here = self.shown_page().map(|(_, page)| page);
-        Ok(move || map::islands(&forest, here, room))
+        let tree = here.and_then(|page| forest.tree_of(page));
+        let session = tree.and_then(|tree| self.pane.session(tree));
+        let trees = session.map(|session| session.trees.clone());
+        Ok(move || {
+            let tree = tree?;
+            let trees = trees.unwrap_or_else(|| vec![tree]);
+            let map = map::flow_trees(&forest, tree, &trees, here, room);
+            Some(SessionMap { map, tabs })
+        })
     }
 }

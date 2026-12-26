@@ -10,14 +10,16 @@ use crate::{
 };
 
 use super::{
-    listener::Listener, memory::PendingCapture, Arrival, DocumentKey, EngineHistory, Failure,
-    FailureReason, ViewKey,
+    listener::Listener, memory::PendingCapture, pane::Home, Arrival, DocumentKey, EngineHistory,
+    Failure, FailureReason, ViewKey,
 };
 
 #[derive(Default)]
 pub(super) struct View {
     pub navigation: Navigation,
     pub tab_arrival: Option<(LoadTicket, Arrival)>,
+    /// Where the tree this view starts belongs.
+    pub home: Option<Home>,
     pub path: Path,
     pub screen: Screen,
     /// Counts the documents the engine started in this view.

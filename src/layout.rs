@@ -1,37 +1,41 @@
-use canopy::{
+//! The order and grouping of open trees in the side pane. Each device keeps its own.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
     browser::{Browser, NamedSession, SessionId, TreeId},
     forest::ForestProjection,
 };
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Anchor {
+pub enum Anchor {
     Tree(TreeId),
     Session(TreeId),
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(super) struct Layout(Vec<Entry>);
+pub struct Layout(Vec<Entry>);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub(super) enum Entry {
+pub enum Entry {
     Tree(TreeId),
     Group(Group),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Group {
-    pub(super) id: SessionId,
-    pub(super) title: String,
-    pub(super) trees: Vec<TreeId>,
-    pub(super) folded: bool,
+pub struct Group {
+    pub id: SessionId,
+    pub title: String,
+    pub trees: Vec<TreeId>,
+    pub folded: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) enum LegacyEntry {
+pub enum LegacyEntry {
     Tree(TreeId),
     Group {
         title: String,
@@ -50,11 +54,11 @@ impl Entry {
 }
 
 impl Layout {
-    pub(super) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(super) fn legacy(entries: Vec<LegacyEntry>, forest: &ForestProjection) -> Option<Self> {
+    pub fn legacy(entries: Vec<LegacyEntry>, forest: &ForestProjection) -> Option<Self> {
         let mut layout = Self::default();
         let mut seen = HashSet::new();
         for entry in entries {
@@ -93,7 +97,7 @@ impl Layout {
         })
     }
 
-    pub(super) fn sessions(&self) -> Vec<NamedSession> {
+    pub fn sessions(&self) -> Vec<NamedSession> {
         self.groups()
             .map(|group| NamedSession {
                 id: group.id,
@@ -114,11 +118,7 @@ impl Layout {
             .collect()
     }
 
-    pub(super) fn update_sessions(
-        &self,
-        browser: &mut Browser,
-        next: &Self,
-    ) -> anyhow::Result<bool> {
+    pub fn update_sessions(&self, browser: &mut Browser, next: &Self) -> anyhow::Result<bool> {
         if self.membership() == next.membership() {
             return Ok(false);
         }
@@ -126,7 +126,7 @@ impl Layout {
         Ok(true)
     }
 
-    pub(super) fn apply_sessions(&mut self, sessions: Vec<NamedSession>) -> bool {
+    pub fn apply_sessions(&mut self, sessions: Vec<NamedSession>) -> bool {
         let mut positions = HashMap::new();
         let mut groups = HashMap::new();
         for (index, entry) in self.0.iter().enumerate() {
@@ -194,9 +194,20 @@ impl Layout {
         changed || self.0.len() != before
     }
 
-    pub(super) fn reconcile(&mut self, forest: &ForestProjection) -> bool {
+    pub fn reconcile(&mut self, forest: &ForestProjection) -> bool {
+        self.reconcile_keeping(forest, |_| false)
+    }
+
+    /// Reconciles with a projection of the open trees alone. `keep` tells whether a tree it
+    /// lacks is closed rather than gone, and so holds its place.
+    pub fn reconcile_keeping(
+        &mut self,
+        forest: &ForestProjection,
+        mut keep: impl FnMut(TreeId) -> bool,
+    ) -> bool {
         let mut seen = HashSet::new();
-        let mut changed = self.retain(|id| forest.tree(id).is_some() && seen.insert(id));
+        let mut changed =
+            self.retain(|id| (forest.tree(id).is_some() || keep(id)) && seen.insert(id));
         for tree in forest.tabs() {
             if seen.insert(tree.id) {
                 self.0.push(Entry::Tree(tree.id));
@@ -206,7 +217,7 @@ impl Layout {
         self.pins_first(forest) || changed
     }
 
-    pub(super) fn rows(&self, forest: &ForestProjection) -> Vec<Entry> {
+    pub fn rows(&self, forest: &ForestProjection) -> Vec<Entry> {
         let mut visible = self.clone();
         visible.retain(|id| forest.tree(id).is_some_and(|tree| tree.place.is_tab()));
         visible.pins_first(forest);
@@ -217,11 +228,11 @@ impl Layout {
         let pinned = |&id: &TreeId| forest.tree(id).is_some_and(|tree| tree.place.pinned());
         let mut changed = false;
         for entry in &mut self.0 {
-            if let Entry::Group(group) = entry
-                && !group.trees.is_sorted_by_key(|id| !pinned(id))
-            {
-                group.trees.sort_by_key(|id| !pinned(id));
-                changed = true;
+            if let Entry::Group(group) = entry {
+                if !group.trees.is_sorted_by_key(|id| !pinned(id)) {
+                    group.trees.sort_by_key(|id| !pinned(id));
+                    changed = true;
+                }
             }
         }
         let unpinned = |entry: &Entry| !entry.trees().iter().any(pinned);
@@ -238,7 +249,11 @@ impl Layout {
             .position(|entry| entry.trees().contains(&tree))
     }
 
-    pub(super) fn group(&self, tree: TreeId) -> Option<&Group> {
+    pub fn session(&self, id: SessionId) -> Option<&Group> {
+        self.groups().find(|group| group.id == id)
+    }
+
+    pub fn group(&self, tree: TreeId) -> Option<&Group> {
         match &self.0[self.index(tree)?] {
             Entry::Group(group) => Some(group),
             Entry::Tree(_) => None,
@@ -253,7 +268,7 @@ impl Layout {
         }
     }
 
-    pub(super) fn new_title(&self) -> String {
+    pub fn new_title(&self) -> String {
         let titles: HashSet<_> = self.groups().map(|group| group.title.as_str()).collect();
         let mut title = "New session".to_owned();
         let mut n = 2;
@@ -264,15 +279,16 @@ impl Layout {
         title
     }
 
-    pub(super) fn create(&mut self, trees: &[TreeId], title: String) {
+    pub fn create(&mut self, trees: &[TreeId], title: String) {
         let mut first = None;
         let mut members = Vec::new();
         for (index, entry) in self.0.iter().enumerate() {
-            if let Entry::Tree(id) = entry
-                && trees.contains(id)
-            {
-                first.get_or_insert(index);
-                members.push(*id);
+            match entry {
+                Entry::Tree(id) if trees.contains(id) => {
+                    first.get_or_insert(index);
+                    members.push(*id);
+                }
+                _ => {}
             }
         }
         let Some(first) = first else { return };
@@ -289,35 +305,36 @@ impl Layout {
         );
     }
 
-    pub(super) fn rename(&mut self, member: TreeId, title: String) {
+    pub fn rename(&mut self, member: TreeId, title: String) {
         if let Some(group) = self.group_mut(member) {
             group.title = title;
         }
     }
 
-    pub(super) fn toggle(&mut self, member: TreeId) {
+    pub fn toggle(&mut self, member: TreeId) {
         if let Some(group) = self.group_mut(member) {
             group.folded = !group.folded;
         }
     }
 
-    pub(super) fn reveal(&mut self, member: TreeId) {
+    pub fn reveal(&mut self, member: TreeId) {
         if let Some(group) = self.group_mut(member) {
             group.folded = false;
         }
     }
 
-    pub(super) fn ungroup(&mut self, member: TreeId) {
-        if let Some(index) = self.index(member)
-            && let Entry::Group(group) = &mut self.0[index]
-        {
+    pub fn ungroup(&mut self, member: TreeId) {
+        let Some(index) = self.index(member) else {
+            return;
+        };
+        if let Entry::Group(group) = &mut self.0[index] {
             let trees = std::mem::take(&mut group.trees);
             self.0
                 .splice(index..=index, trees.into_iter().map(Entry::Tree));
         }
     }
 
-    pub(super) fn move_to(&mut self, tree: TreeId, destination: Option<TreeId>) {
+    pub fn move_to(&mut self, tree: TreeId, destination: Option<TreeId>) {
         let Some(source) = self.index(tree) else {
             return;
         };
@@ -348,7 +365,7 @@ impl Layout {
         self.0.remove(source);
     }
 
-    pub(super) fn place(&mut self, tree: TreeId, anchor: Anchor, after: bool) {
+    pub fn place(&mut self, tree: TreeId, anchor: Anchor, after: bool) {
         let target = match anchor {
             Anchor::Tree(id) if id == tree => return,
             Anchor::Session(id) if self.group(id).is_none() => return,
@@ -358,23 +375,38 @@ impl Layout {
             return;
         };
 
-        if let Anchor::Tree(_) = anchor
-            && let Entry::Group(group) = &mut self.0[to]
-        {
-            group.trees.retain(|&id| id != tree);
-            let at = group.trees.iter().position(|&id| id == target).unwrap();
-            group.trees.insert(at + usize::from(after), tree);
-            if from != to {
-                self.remove_from(from, tree);
+        match (anchor, &mut self.0[to]) {
+            (Anchor::Tree(_), Entry::Group(group)) => {
+                group.trees.retain(|&id| id != tree);
+                let at = group.trees.iter().position(|&id| id == target).unwrap();
+                group.trees.insert(at + usize::from(after), tree);
+                if from != to {
+                    self.remove_from(from, tree);
+                }
             }
-        } else {
-            let at = to + usize::from(after);
-            self.0.insert(at, Entry::Tree(tree));
-            self.remove_from(from + usize::from(at <= from), tree);
+            _ => {
+                let at = to + usize::from(after);
+                self.0.insert(at, Entry::Tree(tree));
+                self.remove_from(from + usize::from(at <= from), tree);
+            }
         }
     }
 
-    pub(super) fn join(&mut self, tree: TreeId, target: TreeId) {
+    /// Moves a whole session next to another top-level entry.
+    pub fn place_session(&mut self, member: TreeId, anchor: Anchor, after: bool) {
+        let (Anchor::Tree(target) | Anchor::Session(target)) = anchor;
+        let (Some(from), Some(to)) = (self.index(member), self.index(target)) else {
+            return;
+        };
+        if from == to || !matches!(self.0[from], Entry::Group(_)) {
+            return;
+        }
+        let entry = self.0.remove(from);
+        let to = to - usize::from(from < to);
+        self.0.insert(to + usize::from(after), entry);
+    }
+
+    pub fn join(&mut self, tree: TreeId, target: TreeId) {
         if tree == target || self.index(tree).is_none() || self.index(target).is_none() {
             return;
         }
@@ -391,7 +423,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::{Entry::*, *};
-    use canopy::browser::{ForestScope, Move};
+    use crate::browser::{ForestScope, Move};
     use std::path::Path;
 
     fn start() -> (Browser, ForestProjection, Layout, [TreeId; 4]) {

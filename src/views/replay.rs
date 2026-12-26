@@ -952,7 +952,7 @@ fn back_walks_the_history_slots_then_leaves_the_tree() {
     phone.start(view, a);
     phone.history_go_to(view, 0);
     let update = phone.back();
-    assert_eq!(update.chrome, [ChromeEffect::ShowIslands]);
+    assert_eq!(update.chrome, [ChromeEffect::AtTreeStart]);
     assert!(update.engine.is_empty());
 
     assert_eq!(
@@ -1001,7 +1001,7 @@ fn back_from_a_cold_page_climbs_parents_to_the_tree_boundary() {
     assert_eq!(operation, Operation::LoadUrl(url(a)));
     phone.ack();
     phone.load(view, a);
-    assert_eq!(phone.back().chrome, [ChromeEffect::ShowIslands]);
+    assert_eq!(phone.back().chrome, [ChromeEffect::AtTreeStart]);
 
     assert_eq!(
         phone.rows(),
@@ -2688,6 +2688,7 @@ mod discovery;
 mod lifecycle;
 mod listener;
 mod memory;
+mod pane;
 mod phase2;
 mod round2;
 mod sync;
@@ -2733,6 +2734,7 @@ fn start_page_keeps_new_paths_in_the_tree_and_obeys_the_selected_pin() {
         phone.views.outline(None, "cutting").unwrap()[0].parent,
         Some(root)
     );
+    phone.send(Input::CloseTab(second));
     let stale = phone.views.send(Input::Address {
         scope: AddressScope::Branch {
             tree,

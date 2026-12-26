@@ -205,12 +205,14 @@ fn a_site_name_navigates_home_in_the_requested_scope() {
             tree: TreeId(id),
             parent: None,
         },
+        AddressScope::InSession(SessionId::fresh()),
+        AddressScope::NewSession("Garden".into()),
     ] {
         let results = phone
             .views
             .omnibox(OmniboxQuery {
                 text: "reddit".into(),
-                scope,
+                scope: scope.clone(),
             })
             .unwrap();
         assert_eq!(

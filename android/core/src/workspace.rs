@@ -1,4 +1,4 @@
-use super::{input_error, AddressScope, BrowserError, MobileBrowser, PageId, TreeId, Update};
+use super::{session_id, AddressScope, BrowserError, MobileBrowser, PageId, Update};
 use canopy::{browser, views};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -16,14 +16,6 @@ impl From<browser::TabKind> for TabKind {
             browser::TabKind::Image => Self::Image,
         }
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
-pub struct NamedSession {
-    pub id: String,
-    pub title: String,
-    pub trees: Vec<TreeId>,
-    pub keep_images: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -75,21 +67,6 @@ pub enum WorkspaceAction {
         title: String,
         bytes: Vec<u8>,
     },
-    NewSession {
-        tree: TreeId,
-        title: String,
-    },
-    MoveTree {
-        tree: TreeId,
-        session: Option<String>,
-    },
-    RenameSession {
-        session: String,
-        title: String,
-    },
-    Ungroup {
-        session: String,
-    },
     KeepSessionImages {
         session: String,
         keep: bool,
@@ -113,7 +90,6 @@ pub enum WorkspaceAction {
 impl WorkspaceAction {
     pub(super) fn parse(self) -> Result<views::WorkspaceAction, BrowserError> {
         use views::WorkspaceAction as Action;
-        let session_id = |id: String| id.parse().map_err(|_| input_error("session", &id));
         Ok(match self {
             Self::CreateNote { scope } => Action::CreateNote(scope.parse()?),
             Self::CreateImage {
@@ -125,19 +101,6 @@ impl WorkspaceAction {
                 title,
                 bytes,
             },
-            Self::NewSession { tree, title } => Action::NewSession {
-                tree: tree.parse()?,
-                title,
-            },
-            Self::MoveTree { tree, session } => Action::MoveTree {
-                tree: tree.parse()?,
-                session: session.map(session_id).transpose()?,
-            },
-            Self::RenameSession { session, title } => Action::RenameSession {
-                session: session_id(session)?,
-                title,
-            },
-            Self::Ungroup { session } => Action::Ungroup(session_id(session)?),
             Self::KeepSessionImages { session, keep } => Action::KeepSessionImages {
                 session: session_id(session)?,
                 keep,
@@ -165,21 +128,6 @@ impl WorkspaceAction {
 
 #[uniffi::export]
 impl MobileBrowser {
-    pub fn named_sessions(&self) -> Result<Vec<NamedSession>, BrowserError> {
-        let views = self.lock()?;
-        let pins = views.offline_sessions()?;
-        Ok(views
-            .named_sessions()?
-            .into_iter()
-            .map(|group| NamedSession {
-                id: group.id.to_string(),
-                keep_images: pins.contains(&group.id),
-                title: group.title,
-                trees: group.trees.into_iter().map(Into::into).collect(),
-            })
-            .collect())
-    }
-
     pub fn note_versions(&self, page: PageId) -> Result<Vec<NoteVersion>, BrowserError> {
         Ok(self
             .lock()?
@@ -237,7 +185,10 @@ impl MobileBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BrowserInput, EngineEffect, EngineHistory, Observation, OmniboxPick, Operation};
+    use crate::{
+        BrowserInput, EngineEffect, EngineHistory, Observation, OmniboxPick, Operation, PaneAction,
+        PaneEntry, PaneSession,
+    };
 
     fn new_note(browser: &MobileBrowser, scope: AddressScope) -> crate::Showing {
         let created = browser
@@ -265,39 +216,70 @@ mod tests {
         browser.send(BrowserInput::Resume).unwrap();
         let first = new_note(&browser, AddressScope::NewTree).tree.unwrap().id;
         let second = new_note(&browser, AddressScope::NewTree).tree.unwrap().id;
-        let edit = |action| browser.send(BrowserInput::Workspace { action }).unwrap();
-        edit(WorkspaceAction::NewSession {
+        let edit = |action| browser.send(BrowserInput::Pane { action }).unwrap();
+        let session = || {
+            let entries = browser.pane(String::new()).unwrap();
+            entries.into_iter().find_map(|entry| match entry {
+                PaneEntry::Session { session } => Some(session),
+                PaneEntry::Tree { .. } => None,
+            })
+        };
+        edit(PaneAction::NewSession {
             tree: first.clone(),
+            with: None,
+        });
+        let id = session().unwrap().id;
+        edit(PaneAction::RenameSession {
+            session: id.clone(),
             title: "Journey".into(),
         });
-        let id = browser.named_sessions().unwrap().remove(0).id;
-        edit(WorkspaceAction::MoveTree {
+        edit(PaneAction::MoveTree {
             tree: second.clone(),
             session: Some(id.clone()),
         });
-        assert_eq!(browser.open_tabs("JOURNEY".into()).unwrap().len(), 2);
+        browser
+            .send(BrowserInput::Workspace {
+                action: WorkspaceAction::KeepSessionImages {
+                    session: id.clone(),
+                    keep: true,
+                },
+            })
+            .unwrap();
+        assert!(session().unwrap().keep_images);
+        assert_eq!(browser.tabs("JOURNEY").len(), 2);
         browser
             .send(BrowserInput::TreeAct {
                 tree: first.clone(),
                 act: crate::TreeAct::Settle,
             })
             .unwrap();
-        edit(WorkspaceAction::RenameSession {
-            session: id.clone(),
-            title: "Spring".into(),
-        });
-        let group = browser.named_sessions().unwrap().remove(0);
-        assert_eq!(group.title, "Spring");
-        assert!(group.trees.contains(&first) && group.trees.contains(&second));
-        edit(WorkspaceAction::Ungroup { session: id });
-        assert!(browser.named_sessions().unwrap().is_empty());
+        let trees = |session: PaneSession| {
+            let trees = session.trees.into_iter().map(|group| group.tree.id);
+            trees.collect::<Vec<_>>()
+        };
+        assert_eq!(trees(session().unwrap()), [second.clone()]);
+        browser
+            .send(BrowserInput::OpenTree {
+                tree: first.clone(),
+                page: None,
+            })
+            .unwrap();
+        assert_eq!(trees(session().unwrap()), [first.clone(), second]);
+        browser
+            .send(BrowserInput::TreeAct {
+                tree: first.clone(),
+                act: crate::TreeAct::Settle,
+            })
+            .unwrap();
+        edit(PaneAction::Ungroup { session: id });
+        assert!(session().is_none());
         browser
             .send(BrowserInput::OpenTree {
                 tree: first,
                 page: None,
             })
             .unwrap();
-        assert_eq!(browser.open_tabs(String::new()).unwrap().len(), 2);
+        assert_eq!(browser.tabs("").len(), 2);
     }
 
     #[test]
@@ -329,10 +311,7 @@ mod tests {
         browser
             .save_note(page.clone(), vec![original.clone()], "Offline".into())
             .unwrap();
-        assert_eq!(
-            browser.open_tabs("body".into()).unwrap()[0].rows[0].page.id,
-            page
-        );
+        assert_eq!(browser.tabs("body")[0].rows[0].page.id, page);
         let versions = browser.note_versions(page.clone()).unwrap();
         assert_eq!(versions.len(), 2);
         browser
@@ -365,7 +344,7 @@ mod tests {
         );
         let root = root.page.unwrap().id;
         let child = child.page.unwrap().id;
-        assert_eq!(browser.open_tabs(String::new()).unwrap()[0].rows.len(), 2);
+        assert_eq!(browser.tabs("")[0].rows.len(), 2);
         let closed = browser
             .send(BrowserInput::CloseTab {
                 page: child.clone(),

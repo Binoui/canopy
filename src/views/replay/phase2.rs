@@ -1095,7 +1095,7 @@ fn start_and_tree_switcher_keep_twenty_destinations_separate_on_both_paths() {
             .views
             .omnibox(OmniboxQuery {
                 text: B.into(),
-                scope,
+                scope: scope.clone(),
             })
             .unwrap();
         let pick = row.default_pick.unwrap();
@@ -1113,6 +1113,6 @@ fn start_and_tree_switcher_keep_twenty_destinations_separate_on_both_paths() {
         assert_eq!(recent.len(), 3);
         assert_eq!(recent[0].id, results[0].page.id);
         assert_eq!(recent[1].url, url("https://example.org/tree-18"));
-        assert!(phone.back().chrome.contains(&ChromeEffect::ShowIslands));
+        assert!(phone.back().chrome.contains(&ChromeEffect::AtTreeStart));
     }
 }

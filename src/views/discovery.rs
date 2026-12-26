@@ -198,9 +198,9 @@ impl Views {
         if trimmed.is_empty() {
             return self.empty_omnibox(query, &bookmarks, bookmark_count, now_ms);
         }
-        let effective_scope = match query.scope {
+        let effective_scope = match &query.scope {
             AddressScope::ThisTree if self.shown_page().is_none() => AddressScope::NewTree,
-            scope => scope,
+            scope => scope.clone(),
         };
         let all = self.all_forest()?;
         let visits = self.browser.matching_visits(trimmed, GROUP_LIMIT)?;
@@ -231,7 +231,7 @@ impl Views {
         let bookmark_rows: Vec<OmniboxRow> = matched
             .rows
             .iter()
-            .map(|b| bookmark_omnibox_row(b, effective_scope))
+            .map(|b| bookmark_omnibox_row(b, &effective_scope))
             .collect();
 
         let today = Civil::at(now_ms, &self.zone);
@@ -248,7 +248,10 @@ impl Views {
             engine,
             visits.iter().map(|visit| &visit.url),
             &matched,
-            effective_scope == AddressScope::NewTree,
+            matches!(
+                effective_scope,
+                AddressScope::NewTree | AddressScope::InSession(_) | AddressScope::NewSession(_)
+            ),
         );
         let site_query = web
             .as_ref()
@@ -270,7 +273,7 @@ impl Views {
                         icon: OmniboxIcon::Web,
                         pick: OmniboxPick::Navigate {
                             url,
-                            scope: effective_scope,
+                            scope: effective_scope.clone(),
                         },
                         is_default: false,
                     });
@@ -390,7 +393,7 @@ impl Views {
         let quick_bookmarks: Vec<OmniboxRow> = bookmarks
             .iter()
             .take(GROUP_LIMIT)
-            .map(|b| bookmark_omnibox_row(b, query.scope))
+            .map(|b| bookmark_omnibox_row(b, &query.scope))
             .collect();
         if !quick_bookmarks.is_empty() {
             sections.push(OmniboxSection {
@@ -868,7 +871,7 @@ fn bookmark_row(bookmark: &Bookmark) -> BookmarkRow {
     }
 }
 
-fn bookmark_omnibox_row(bookmark: &Bookmark, scope: AddressScope) -> OmniboxRow {
+fn bookmark_omnibox_row(bookmark: &Bookmark, scope: &AddressScope) -> OmniboxRow {
     let site = naming::site_key(&bookmark.url).to_owned();
     let subtitle = bookmark.folder.clone().unwrap_or_else(|| site.clone());
     OmniboxRow {
@@ -879,13 +882,12 @@ fn bookmark_omnibox_row(bookmark: &Bookmark, scope: AddressScope) -> OmniboxRow 
             site,
             waiting: false,
         },
-        pick: if matches!(scope, AddressScope::Branch { .. }) {
-            OmniboxPick::Navigate {
+        pick: match scope {
+            AddressScope::ThisTree | AddressScope::NewTree => OmniboxPick::Bookmark(bookmark.id),
+            _ => OmniboxPick::Navigate {
                 url: bookmark.url.clone(),
-                scope,
-            }
-        } else {
-            OmniboxPick::Bookmark(bookmark.id)
+                scope: scope.clone(),
+            },
         },
         is_default: false,
     }

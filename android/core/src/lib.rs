@@ -18,6 +18,7 @@ mod discovery;
 mod lifecycle;
 mod maps;
 mod memory;
+mod pane;
 mod profiles;
 mod search;
 mod sync;
@@ -28,6 +29,7 @@ pub use blocking::*;
 pub use discovery::*;
 pub use lifecycle::*;
 pub use memory::*;
+pub use pane::*;
 pub use profiles::*;
 pub use search::*;
 pub use sync::*;
@@ -126,26 +128,6 @@ impl MobileBrowser {
         Ok(views.trees()?.into_iter().map(TreeCard::from).collect())
     }
 
-    pub fn open_tabs(&self, query: String) -> Result<Vec<TabGroup>, BrowserError> {
-        Ok(self
-            .lock()?
-            .open_tabs(&query)?
-            .into_iter()
-            .map(|group| TabGroup {
-                tree: group.tree.into(),
-                rows: group
-                    .rows
-                    .into_iter()
-                    .map(|row| TabRow {
-                        page: row.page.into(),
-                        pinned: row.pinned,
-                        waiting: row.waiting,
-                    })
-                    .collect(),
-            })
-            .collect())
-    }
-
     /// Recorded downloads, newest first.
     pub fn downloads(&self) -> Result<Vec<DownloadEntry>, BrowserError> {
         let views = self.lock()?;
@@ -239,6 +221,12 @@ pub enum AddressScope {
         parent: Option<PageId>,
     },
     NewTree,
+    InSession {
+        session: String,
+    },
+    NewSession {
+        title: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -303,6 +291,9 @@ pub enum EngineFailure {
 pub enum BrowserInput {
     Workspace {
         action: WorkspaceAction,
+    },
+    Pane {
+        action: PaneAction,
     },
     Resume,
     DetachHost,
@@ -590,7 +581,7 @@ pub enum ChromeEffect {
     },
     EnterPage,
     LaterRefused,
-    ShowIslands,
+    AtTreeStart,
     SavedText {
         page: PageId,
         capture: Option<CaptureId>,
@@ -685,19 +676,6 @@ pub struct TreeBadge {
     pub id: TreeId,
     pub name: String,
     pub site: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
-pub struct TabGroup {
-    pub tree: TreeBadge,
-    pub rows: Vec<TabRow>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
-pub struct TabRow {
-    pub page: PageBadge,
-    pub pinned: bool,
-    pub waiting: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -809,6 +787,7 @@ impl BrowserInput {
         let web = |url: &str| Url::parse(url).ok();
         Ok(Some(match self {
             Self::Workspace { action } => views::Input::Workspace(action.parse()?),
+            Self::Pane { action } => views::Input::Pane(action.parse()?),
             Self::Resume => views::Input::Resume,
             Self::DetachHost => views::Input::DetachHost,
             Self::LiveLimit { limit } => views::Input::LiveLimit(limit as usize),
@@ -1168,6 +1147,8 @@ impl AddressScope {
                 tree: tree.parse()?,
                 parent: parent.map(PageId::parse).transpose()?,
             },
+            Self::InSession { session } => views::AddressScope::InSession(session_id(session)?),
+            Self::NewSession { title } => views::AddressScope::NewSession(title),
         })
     }
 }
@@ -1181,6 +1162,10 @@ impl From<views::AddressScope> for AddressScope {
                 tree: tree.into(),
                 parent: parent.map(Into::into),
             },
+            views::AddressScope::InSession(session) => Self::InSession {
+                session: session.to_string(),
+            },
+            views::AddressScope::NewSession(title) => Self::NewSession { title },
         }
     }
 }
@@ -1359,7 +1344,7 @@ impl From<views::ChromeEffect> for ChromeEffect {
             views::ChromeEffect::Reading(page) => Self::Reading { page: page.into() },
             views::ChromeEffect::EnterPage => Self::EnterPage,
             views::ChromeEffect::LaterRefused => Self::LaterRefused,
-            views::ChromeEffect::ShowIslands => Self::ShowIslands,
+            views::ChromeEffect::AtTreeStart => Self::AtTreeStart,
             views::ChromeEffect::SavedText { page, capture } => Self::SavedText {
                 page: page.into(),
                 capture: capture.map(Into::into),
@@ -1735,7 +1720,7 @@ mod tests {
                 },
             })
             .unwrap();
-        assert_eq!(back.chrome, [ChromeEffect::ShowIslands]);
+        assert_eq!(back.chrome, [ChromeEffect::AtTreeStart]);
 
         let reopened = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
         let update = reopened.send(BrowserInput::Resume).unwrap();
@@ -1961,7 +1946,7 @@ mod tests {
         assert!(!queue.rows[0].kept);
         assert_eq!(queue.rows[0].quick, PageAct::Dismiss);
         assert_eq!(queued.frame.unwrap().open_tabs, 2);
-        let tabs = browser.open_tabs(String::new()).unwrap();
+        let tabs = browser.tabs("");
         let waiting = tabs[0].rows.iter().find(|row| row.waiting).unwrap();
         assert_eq!(waiting.page.id, queue.rows[0].page.id);
 
@@ -2000,7 +1985,7 @@ mod tests {
             panic!("expected undoable settle: {:?}", settled.chrome);
         };
         assert!(browser.trees().unwrap().is_empty());
-        assert!(browser.open_tabs(String::new()).unwrap().is_empty());
+        assert!(browser.tabs("").is_empty());
         assert_eq!(browser.queue().unwrap(), None);
 
         let history = browser
@@ -2026,7 +2011,7 @@ mod tests {
             .chrome
             .contains(&ChromeEffect::Reading { page: page.clone() }));
         assert_eq!(browser.trees().unwrap().len(), 1);
-        assert_eq!(browser.open_tabs(String::new()).unwrap(), tabs);
+        assert_eq!(browser.tabs(""), tabs);
 
         let resettled = browser
             .send(BrowserInput::TreeAct {
@@ -2705,7 +2690,7 @@ mod review {
                 },
             })
             .unwrap();
-        assert_eq!(empty.chrome, [ChromeEffect::ShowIslands]);
+        assert_eq!(empty.chrome, [ChromeEffect::AtTreeStart]);
     }
 }
 

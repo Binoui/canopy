@@ -35,6 +35,7 @@ mod listener;
 mod maps;
 mod memory;
 mod outline;
+mod pane;
 mod sync;
 mod tabs;
 mod view;
@@ -55,12 +56,14 @@ use crate::{
     address::{self, web_url, Destination, SearchEngine, SearchEngineStore},
     browser::{
         policy::{self, BackFrom, BackTarget, StartupPage},
-        tab_kind, Browser, ForestScope, LinkPlan, LoadTicket, Navigation, NavigationTarget, Sound,
-        SourceContext, Step as BrowserStep, TabKind, TreeId, Visibility, Visit, VisitId,
+        tab_kind, Browser, ForestScope, LinkPlan, LoadTicket, Navigation, NavigationTarget,
+        SessionId, Sound, SourceContext, Step as BrowserStep, TabKind, TreeId, Visibility, Visit,
+        VisitId,
     },
     forest::{self, waiting::Waiting, ForestProjection, TreeSummary},
     naming,
 };
+use pane::Pane;
 use tabs::{Arrival, Tabs};
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
@@ -83,8 +86,10 @@ pub use library::{
 pub use lifecycle::{
     ActionSheet, PageAct, PageChoice, Subject, TreeAct, TreeChoice, Undo, UndoToken,
 };
+pub use maps::SessionMap;
 pub use memory::{CaptureId, CaptureTicket, SavedCapture, SavedCaptureSummary, SavedTextView};
 pub use outline::OutlinePage;
+pub use pane::{PaneAction, PaneEntry, PaneSession};
 #[cfg(feature = "sync")]
 pub use sync::SyncPump;
 pub use sync::{DeviceId, DeviceKind, ElsewhereGroup, ElsewhereTree};
@@ -136,16 +141,20 @@ impl EngineHistory {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AddressScope {
     /// A child of the page on screen. With no page on screen, a new tree.
     ThisTree,
-    /// Start a separate path unless a page or pin was explicitly chosen.
+    /// Start a separate path unless a page or tab was explicitly chosen.
     Branch {
         tree: TreeId,
         parent: Option<VisitId>,
     },
     NewTree,
+    /// A new tree in a session.
+    InSession(SessionId),
+    /// A new tree in a session of its own. An empty title picks one.
+    NewSession(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -204,6 +213,7 @@ pub struct Failure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Input {
     Workspace(WorkspaceAction),
+    Pane(PaneAction),
     /// The host is ready to show pages: at launch, and after it attached again.
     Resume,
     /// The host destroyed every web view. Nothing is shown until [`Input::Resume`].
@@ -468,8 +478,8 @@ pub enum ChromeEffect {
     EnterPage,
     /// Later was refused: the page that offered the link changed or is loading another.
     LaterRefused,
-    /// Back has nothing left in this tree: zoom out to all trees.
-    ShowIslands,
+    /// Back has nothing left in this tree.
+    AtTreeStart,
     /// Open the offline saved-text reader for `page` (optionally selecting `capture`).
     SavedText {
         page: VisitId,
@@ -742,6 +752,7 @@ struct PageFacts {
 pub struct Views {
     browser: Browser,
     tabs: Tabs,
+    pane: Pane,
     views: BTreeMap<ViewKey, View>,
     shown: Option<ViewKey>,
     live_limit: usize,
@@ -781,6 +792,7 @@ impl Views {
         Self {
             browser,
             tabs: Tabs::default(),
+            pane: Pane::default(),
             views: BTreeMap::new(),
             shown: None,
             live_limit: LIVE_LIMIT,
@@ -897,9 +909,10 @@ impl Views {
                 | Input::RememberSelection { .. }
                 | Input::Saved { .. }
                 | Input::RemoveDownload(_)
-        );
+        ) && !matches!(&input, Input::Pane(action) if action.is_local());
         match input {
             Input::Workspace(action) => self.workspace(action, &mut update)?,
+            Input::Pane(action) => self.arrange(action, &mut update)?,
             Input::Resume => self.resume(&mut update)?,
             Input::DetachHost => {
                 self.views.clear();
@@ -1000,7 +1013,15 @@ impl Views {
 
     fn publish(&mut self, mut update: Update) -> Result<Update, Error> {
         let frame = self.frame_now()?;
+        let forest = self.forest()?;
+        if let Some(tree) = self
+            .shown
+            .and_then(|key| view_tree(&self.views[&key], &forest))
+        {
+            self.pane.show(tree);
+        }
         self.tabs.save(&mut update);
+        self.pane.save(&mut update);
         if self.frame.as_ref() != Some(&frame) {
             self.frame = Some(frame.clone());
             update.frame = Some(frame);
@@ -1049,18 +1070,16 @@ impl Views {
         self.navigate_address(url, scope, update)
     }
 
-    fn navigation_target(&mut self, scope: AddressScope) -> Result<NavigationTarget, Error> {
+    fn navigation_target(&mut self, scope: &AddressScope) -> Result<NavigationTarget, Error> {
         match (scope, self.shown_page()) {
-            (AddressScope::Branch { tree, parent }, shown) => {
+            (&AddressScope::Branch { tree, parent }, shown) => {
                 let forest = self.forest()?;
-                let here = shown.map(|(_, id)| id);
                 if !forest.tree(tree).is_some_and(|tree| tree.place.is_tab())
                     || parent.is_some_and(|id| {
-                        here.and_then(|id| forest.tree_of(id)) != Some(tree)
-                            || forest.tree_of(id) != Some(tree)
-                            || !forest.is_drawn(id)
-                            || (Some(id) != here
-                                && forest.standing(id) != Some(crate::browser::Standing::Pinned))
+                        let offered = shown.is_some_and(|(_, here)| here == id)
+                            || self.tabs.rows(tree).contains(&id)
+                            || forest.standing(id) == Some(crate::browser::Standing::Pinned);
+                        !offered || forest.tree_of(id) != Some(tree) || !forest.is_drawn(id)
                     })
                 {
                     return Err(Error::Gone(
@@ -1080,8 +1099,8 @@ impl Views {
         scope: AddressScope,
         update: &mut Update,
     ) -> Result<(), Error> {
-        let target = self.navigation_target(scope)?;
-        let (reuse, arrival) = match (scope, self.shown_page()) {
+        let target = self.navigation_target(&scope)?;
+        let (reuse, arrival) = match (&scope, self.shown_page()) {
             (AddressScope::ThisTree, Some((view, page))) if !self.views[&view].is_native() => {
                 (Some(view), Arrival::Replace(page))
             }
@@ -1090,6 +1109,7 @@ impl Views {
         let key = self.load(reuse, arrival, update, |browser, navigation| {
             browser.navigate(navigation, url, target)
         })?;
+        self.views.get_mut(&key).expect("loaded").home = scope.home();
         self.show(key, update);
         update.chrome.push(ChromeEffect::EnterPage);
         Ok(())
@@ -1212,7 +1232,7 @@ impl Views {
                 .expect("a warm view has a page");
             self.browser
                 .select_document(&view.navigation, &document, step)?;
-            self.tabs.arrive(&forest, page, arrival);
+            self.arrive(&forest, page, arrival);
             self.touch();
             self.show(key, update);
             return Ok(());
@@ -1287,12 +1307,12 @@ impl Views {
                 view.failure = None;
             }
             if view.page().is_none() {
-                update.chrome.push(ChromeEffect::ShowIslands);
+                update.chrome.push(ChromeEffect::AtTreeStart);
             }
             return Ok(());
         }
         let Some(page) = view.page() else {
-            update.chrome.push(ChromeEffect::ShowIslands);
+            update.chrome.push(ChromeEffect::AtTreeStart);
             return Ok(());
         };
         let under_error_page = view.screen.failed().and(view.slots.earlier_entry_of(page));
@@ -1363,7 +1383,7 @@ impl Views {
                 let attempt = self.views.get_mut(&key).and_then(View::newest_issued);
                 attempt.expect("Back just issued a load").forget_earlier = true;
             }
-            BackTarget::Boundary => update.chrome.push(ChromeEffect::ShowIslands),
+            BackTarget::Boundary => update.chrome.push(ChromeEffect::AtTreeStart),
         }
         Ok(())
     }
@@ -2182,7 +2202,10 @@ impl Views {
             self.touch();
         }
         let forest = self.forest()?;
-        self.tabs.arrive(&forest, page, arrival);
+        self.arrive(&forest, page, arrival);
+        if let Some(home) = self.views.get_mut(&key).and_then(|view| view.home.take()) {
+            self.settle_in(page, home)?;
+        }
         if let Some(cont) = continuation {
             if cont.ticket == ticket && self.shown == Some(key) {
                 self.load(
@@ -2309,6 +2332,15 @@ impl Views {
         }
         update.engine.push(EngineEffect::Retire(key));
         true
+    }
+
+    /// Gives a page its tab. A tab that is new shows, even in a folded tree.
+    fn arrive(&mut self, forest: &ForestProjection, page: VisitId, arrival: Arrival) {
+        if self.tabs.arrive(forest, page, arrival) {
+            let tree = forest.tree_of(page).expect("a tab belongs to a tree");
+            self.pane.unfold(tree);
+            self.pane.reveal(tree);
+        }
     }
 
     /// The shown view and its page, which an error page can cover.
@@ -2460,7 +2492,7 @@ impl Views {
             showing: Some(Showing {
                 view: key,
                 document,
-                page: page.map(badge),
+                page: page.map(|page| self.pane.named(badge(page))),
                 address,
                 tree: tree.map(|tree| tree_badge(&display_forest, tree, page.map(|page| page.id))),
                 next,

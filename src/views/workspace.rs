@@ -1,8 +1,8 @@
 use super::{
-    AddressScope, Arrival, BrowserStep, ChromeEffect, Error, TreeId, Update, View, ViewKey, Views,
+    AddressScope, Arrival, BrowserStep, ChromeEffect, Error, Update, View, ViewKey, Views,
     Visibility, VisitId,
 };
-use crate::browser::{ImageSettings, ImageTab, NamedSession, NoteVersion, SessionId};
+use crate::browser::{ImageSettings, ImageTab, NoteVersion, SessionId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceAction {
@@ -12,19 +12,6 @@ pub enum WorkspaceAction {
         title: String,
         bytes: Vec<u8>,
     },
-    NewSession {
-        tree: TreeId,
-        title: String,
-    },
-    MoveTree {
-        tree: TreeId,
-        session: Option<SessionId>,
-    },
-    RenameSession {
-        session: SessionId,
-        title: String,
-    },
-    Ungroup(SessionId),
     KeepSessionImages {
         session: SessionId,
         keep: bool,
@@ -40,14 +27,6 @@ pub enum WorkspaceAction {
 }
 
 impl Views {
-    pub fn named_sessions(&self) -> Result<Vec<NamedSession>, Error> {
-        Ok(self.browser.named_sessions()?)
-    }
-
-    pub fn offline_sessions(&self) -> Result<std::collections::HashSet<SessionId>, Error> {
-        Ok(self.browser.offline_sessions()?)
-    }
-
     pub fn note_versions(&self, page: VisitId) -> Result<Vec<NoteVersion>, Error> {
         Ok(self.browser.note_versions(page)?)
     }
@@ -89,49 +68,19 @@ impl Views {
         use WorkspaceAction::*;
         match action {
             CreateNote(scope) => {
-                let target = self.navigation_target(scope)?;
+                let target = self.navigation_target(&scope)?;
                 let page = self.browser.create_note(target, "")?;
-                return self.show_created(page, update);
+                return self.show_created(page, scope, update);
             }
             CreateImage {
                 scope,
                 title,
                 bytes,
             } => {
-                let target = self.navigation_target(scope)?;
+                let target = self.navigation_target(&scope)?;
                 let page = self.browser.create_image(target, &title, &bytes)?;
-                return self.show_created(page, update);
+                return self.show_created(page, scope, update);
             }
-            NewSession { tree, title } => self.edit_sessions(|groups| {
-                remove_tree(groups, tree);
-                groups.push(NamedSession {
-                    id: SessionId::fresh(),
-                    title,
-                    trees: vec![tree],
-                });
-                Ok(())
-            })?,
-            MoveTree { tree, session } => self.edit_sessions(|groups| {
-                if groups
-                    .iter()
-                    .any(|g| Some(g.id) == session && g.trees.contains(&tree))
-                {
-                    return Ok(());
-                }
-                remove_tree(groups, tree);
-                if let Some(id) = session {
-                    session_mut(groups, id)?.trees.push(tree);
-                }
-                Ok(())
-            })?,
-            RenameSession { session, title } => self.edit_sessions(|groups| {
-                session_mut(groups, session)?.title = title;
-                Ok(())
-            })?,
-            Ungroup(session) => self.edit_sessions(|groups| {
-                groups.retain(|group| group.id != session);
-                Ok(())
-            })?,
             KeepSessionImages { session, keep } => {
                 self.browser.keep_session_images(session, keep)?
             }
@@ -145,20 +94,22 @@ impl Views {
         Ok(())
     }
 
-    fn edit_sessions(
+    fn show_created(
         &mut self,
-        edit: impl FnOnce(&mut Vec<NamedSession>) -> Result<(), Error>,
+        page: VisitId,
+        scope: AddressScope,
+        update: &mut Update,
     ) -> Result<(), Error> {
-        let before = self.browser.named_sessions()?;
-        let mut after = before.clone();
-        edit(&mut after)?;
-        self.browser.update_sessions(&before, &after)?;
-        Ok(())
-    }
-
-    fn show_created(&mut self, page: VisitId, update: &mut Update) -> Result<(), Error> {
         self.moved_places();
         self.open(page, update)?;
+        let forest = self.forest()?;
+        let from = forest.visit(page).and_then(|page| page.navigation_parent());
+        if let Some(from) = from {
+            self.tabs.place(&forest, page, from, true);
+        }
+        if let Some(home) = scope.home() {
+            self.settle_in(page, home)?;
+        }
         update.chrome.push(ChromeEffect::EnterPage);
         Ok(())
     }
@@ -177,7 +128,7 @@ impl Views {
             .select_native(&mut view.navigation, page, Visibility::Selected)?;
         self.moved_places();
         let forest = self.forest()?;
-        self.tabs.arrive(&forest, page, arrival);
+        self.arrive(&forest, page, arrival);
         let key = if let Some((&key, existing)) =
             self.views.iter().find(|(_, v)| v.page() == Some(page))
         {
@@ -191,22 +142,4 @@ impl Views {
         self.show(key, update);
         Ok(())
     }
-}
-
-fn session_mut(groups: &mut [NamedSession], id: SessionId) -> Result<&mut NamedSession, Error> {
-    groups
-        .iter_mut()
-        .find(|g| g.id == id)
-        .ok_or_else(|| Error::Gone("This session is no longer available.".into()))
-}
-
-fn remove_tree(groups: &mut Vec<NamedSession>, tree: TreeId) {
-    groups.retain_mut(|group| {
-        if group.trees.contains(&tree) {
-            group.trees.retain(|id| *id != tree);
-            !group.trees.is_empty()
-        } else {
-            true
-        }
-    });
 }

@@ -89,19 +89,19 @@ fn branches_target_inactive_sessions_and_search_across_evicted_and_restored_tabs
                 text: BONSAI.into(),
                 scope: AddressScope::Branch {
                     tree,
-                    parent: Some(root)
+                    parent: Some(second)
                 }
             }),
             Err(Error::Gone(_))
         ));
         phone.send(Input::LiveLimit(1));
-        let view = phone.type_address(BONSAI, branch);
+        let view = phone.type_address(BONSAI, branch.clone());
         assert_eq!(phone.tab_ids(), [root, second]);
         let query = phone
             .views
             .omnibox(OmniboxQuery {
                 text: CUTTING.into(),
-                scope: branch,
+                scope: branch.clone(),
             })
             .unwrap();
         assert!(
@@ -206,7 +206,7 @@ fn undo_restores_background_tabs_in_place_even_when_delete_copies_the_visit() {
             parent: None,
         };
         for url in [BONSAI, CUTTING] {
-            let view = phone.type_address(url, scope);
+            let view = phone.type_address(url, scope.clone());
             phone.load(view, url);
         }
         let middle = phone.id(BONSAI);
