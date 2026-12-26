@@ -1,0 +1,4 @@
+[env]
+# The SQLite-heavy core tests contend on shared allocator statistics when
+# libtest starts a worker per logical CPU. An explicit environment value wins.
+RUST_TEST_THREADS = "2"
