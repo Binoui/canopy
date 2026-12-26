@@ -39,6 +39,8 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
+Cargo defaults to two test threads here. The ledger simulations use separate databases but contend on SQLite's process-wide allocation statistics. To vary test concurrency for a local run, set `RUST_TEST_THREADS` or pass `-- --test-threads=N`. This is independent of Cargo build jobs and explicit fuzz shards.
+
 For GPUI run these checks with Xvfb, xdotool, ImageMagick, Python, jq and sqlite3. The scripts use private profiles. The continuity and keyring checks also build GTK. The keyring check uses gnome-keyring-daemon on a private D-Bus session.
 
 ```sh
