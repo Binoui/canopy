@@ -53,6 +53,12 @@ class NativeTabTest {
     }
 
     @Test
+    fun anImageKeepsItsFileNameUnlessThePickerHidIt() {
+        for (name in listOf("Oak shelves.jpg", "IMG_2041.HEIC", "20261226_165512.jpg", "scan")) assertEquals(name, imageName(name))
+        for (name in listOf(null, "", ".png", "44.jpg", "1000012345.webp", "1000012345")) assertEquals("Image", imageName(name))
+    }
+
+    @Test
     fun theDriverDoesNotPrintTheImageOrFilename() {
         val image = WorkspaceAction.CreateImage(AddressScope.NewTree, "private.png", byteArrayOf(91, 87, 30))
         val log = BrowserInput.Workspace(image).replayLine()

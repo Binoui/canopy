@@ -131,11 +131,17 @@ internal fun rememberImagePicker(browser: BrowserController, error: (String) -> 
     }
 }
 
+/** What to call the tab of a picked file. The system's photo picker gives a number in place of the real name. */
+internal fun imageName(file: String?): String =
+    file?.takeUnless { it.substringBeforeLast('.').all(Char::isDigit) } ?: "Image"
+
 private fun ContentResolver.readImage(uri: Uri, destination: AddressScope, title: String? = null): WorkspaceAction.CreateImage {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "Choose an image from a content provider." }
-    val name = title ?: query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(0) else null
-    }
+    val name = title ?: imageName(
+        query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        },
+    )
     val bytes = openInputStream(uri)?.use { input ->
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(64 * 1024)
@@ -147,7 +153,7 @@ private fun ContentResolver.readImage(uri: Uri, destination: AddressScope, title
         }
         output.toByteArray()
     } ?: throw IOException("Could not read the selected image.")
-    return WorkspaceAction.CreateImage(destination, name ?: "Image", bytes)
+    return WorkspaceAction.CreateImage(destination, name, bytes)
 }
 
 /** The image on the clipboard as a tab to make in [destination], or null when there is none. */

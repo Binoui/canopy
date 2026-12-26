@@ -112,20 +112,22 @@ internal fun PageMenuSheet(chrome: Chrome, showing: Showing, loading: Boolean) {
     }
     ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), Arrangement.spacedBy(4.dp)) {
-                val forward = showing.forward
+            val forward = showing.forward
+            if (web || forward != null) Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), Arrangement.spacedBy(4.dp)) {
                 QuickAction(Glyph.Forward, "Forward", enabled = forward != null, click = leave { forward?.let { chrome.act(ViewAct.Forward(it.id)) } })
-                if (loading && web) QuickAction(Glyph.Close, "Stop", click = leave { chrome.act(ViewAct.Stop) })
-                else QuickAction(
-                    Glyph.Reload, "Reload", enabled = web && (page != null || showing.status is Status.Failed),
-                    click = leave { chrome.act(ViewAct.Reload) },
-                )
-                val marked = showing.bookmarked
-                QuickAction(
-                    if (marked) Glyph.Bookmarked else Glyph.Bookmark, if (marked) "Bookmarked" else "Bookmark",
-                    enabled = web && page != null, on = marked, click = leave { chrome.act(ViewAct.SetBookmark(!marked)) },
-                )
-                QuickAction(Glyph.Share, "Share", enabled = web && url.isNotBlank(), click = leave { chrome.share(url) })
+                if (web) {
+                    if (loading) QuickAction(Glyph.Close, "Stop", click = leave { chrome.act(ViewAct.Stop) })
+                    else QuickAction(
+                        Glyph.Reload, "Reload", enabled = page != null || showing.status is Status.Failed,
+                        click = leave { chrome.act(ViewAct.Reload) },
+                    )
+                    val marked = showing.bookmarked
+                    QuickAction(
+                        if (marked) Glyph.Bookmarked else Glyph.Bookmark, if (marked) "Bookmarked" else "Bookmark",
+                        enabled = page != null, on = marked, click = leave { chrome.act(ViewAct.SetBookmark(!marked)) },
+                    )
+                    QuickAction(Glyph.Share, "Share", enabled = url.isNotBlank(), click = leave { chrome.share(url) })
+                }
             }
             Spacer(Modifier.height(6.dp))
             if (tree != null && page != null) {

@@ -379,9 +379,11 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
     val ink = if (item.selected) colors.ink else colors.text
     Box(Modifier.fillMaxWidth().height(item.height.dp).onTile(item.session != null, item.ends)) {
         val base = Modifier.fillMaxWidth().height(PANE_ROW.dp).held(pane, item).clip(RoundedCornerShape(13.dp))
+        val lines = if (linked && !item.folded) Modifier.guides(item, colors, pane::grown) else Modifier
+        val inset = if (item.whole) 38.dp else 55.dp
         if (pane.renaming == item.key) {
-            Row(base, verticalAlignment = Alignment.CenterVertically) {
-                PageMark(chrome.browser.pictures, item, Modifier.padding(start = 12.dp))
+            Row(base.then(lines), verticalAlignment = Alignment.CenterVertically) {
+                PageMark(chrome.browser.pictures, item, Modifier.padding(start = inset))
                 NameField(chrome, item.key, page.displayName, "Page name", FontWeight.Normal) { name ->
                     chrome.browser.arrange(PaneAction.RenameTab(page.id, name))
                 }
@@ -396,7 +398,7 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
                     if (row.waiting) stateDescription = "Not read yet"
                     customActions = listOf(CustomAccessibilityAction("More") { pane.menu = item.key; true })
                 }
-                .then(if (linked && !item.folded) Modifier.guides(item, colors, pane::grown) else Modifier),
+                .then(lines),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (item.whole && linked) {
@@ -408,7 +410,7 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
                     contentAlignment = Alignment.Center,
                 ) { Mark(Glyph.Down, 19.dp, if (item.selected) ink else colors.muted, Modifier.graphicsLayer { rotationZ = turn }) }
             } else {
-                Spacer(Modifier.width(if (item.whole) 38.dp else 55.dp))
+                Spacer(Modifier.width(inset))
             }
             PageMark(chrome.browser.pictures, item)
             if (row.waiting) Box(Modifier.padding(start = 11.dp).size(7.dp).background(colors.waiting, CircleShape))
