@@ -37,7 +37,12 @@ fi
 
 cmake -S cef -B "$out/build" -G Ninja -DCEF_ROOT="$sdk" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang -DCEF_TESTS_USE_X11=OFF >/dev/null
-cmake --build "$out/build" -j 6 >"$out/compile.log" 2>&1 || {
+# Keep the six-job ceiling unless the caller sets a CMake-specific budget.
+jobs=6
+if [[ ${CARGO_BUILD_JOBS:-} =~ ^[1-5]$ ]]; then
+    jobs=$CARGO_BUILD_JOBS
+fi
+cmake --build "$out/build" -j "${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}" >"$out/compile.log" 2>&1 || {
     tail -40 "$out/compile.log" >&2
     exit 1
 }
