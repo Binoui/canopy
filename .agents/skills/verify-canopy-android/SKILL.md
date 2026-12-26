@@ -17,7 +17,7 @@ Repeat the `A=` assignment in each new shell. The app uses Groovy in `android/ap
 
 ## Run unit tests
 
-Run `$A test` without a device. For a single class, use `$A test --tests '*ExampleTest'`. Use `$A test --rerun` to repeat cached tests. Build and test commands select the JDK, SDK and NDK. They use single-use Gradle processes and need no device cleanup.
+Run `$A test` without a device. For a single class, use `$A test --tests '*ExampleTest'`. Use `$A test --rerun` to repeat cached tests. Unit tests generate Kotlin bindings from the host Rust library. Run `$A build` to also compile and check the two Android libraries when changing native code or packaging. Build and test commands select the JDK, SDK and NDK. They use single-use Gradle processes and need no device cleanup.
 
 ## Pick the device
 
