@@ -38,7 +38,7 @@ fi
 
     def test_share_only_matching_clean_success(self):
         self.verify().check_returncode()
-        self.assertIn("Reused", self.verify(cwd=self.other).stdout)
+        self.assertIn("Reused", self.verify(cwd=self.other, CODEX_TOOL_CALL_ID="other").stdout)
         self.verify(RUSTFLAGS="-Copt-level=1").check_returncode()
         self.verify(CI="1").check_returncode()
         (self.root / "dirty").touch()

@@ -33,7 +33,9 @@ def fingerprint(command):
     for parent in (Path.cwd(), *Path.cwd().parents):
         configs.extend([parent / ".cargo/config", parent / ".cargo/config.toml"])
     # Persist only a digest. Build flags, wrappers and test controls are all inputs.
-    env = {k: v for k, v in os.environ.items() if k not in {"PWD", "OLDPWD", "SHLVL", "_"}}
+    volatile = {"PWD", "OLDPWD", "SHLVL", "_", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+                "CODEX_TOOL_CALL_ID", "T3CODE_THREAD_ID", "STARSHIP_SESSION_KEY"}
+    env = {k: v for k, v in os.environ.items() if k not in volatile}
     inputs = [git("rev-parse", "HEAD"), command, platform.uname(), env,
               [p.read_text() for p in configs if p.is_file()],
               subprocess.check_output(["rustc", "-vV"], text=True),
