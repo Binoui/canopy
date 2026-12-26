@@ -9,9 +9,10 @@
 //! - a device that joins now agrees;
 //! - re-merging every item ever uploaded, in any order, changes nothing.
 //!
-//! `CANOPY_FUZZ_CASES` sets the number of cases (default 40, on one thread),
+//! `CANOPY_FUZZ_CASES` sets the number of cases (default 40, up to two processes),
 //! `CANOPY_FUZZ_FIRST` the first seed, and `CANOPY_FUZZ_SEED` replays one. A seed replays the
-//! same choices; page and device ids are random, so not the same ids.
+//! same choices; page and device ids are random, so not the same ids. Set CANOPY_FUZZ_JOBS=1
+//! for serial execution, or choose 2..16 to bound explicitly requested runs.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::Instant;
@@ -588,13 +589,25 @@ fn run_sharded(first: u64, cases: u64, shards: u64) -> (Vec<u64>, String) {
                         .env("CANOPY_FUZZ_SHARD", "1")
                         .env("CANOPY_FUZZ_FIRST", start.to_string())
                         .env("CANOPY_FUZZ_CASES", (end - start).to_string())
-                        .stdout(std::process::Stdio::null())
                         .output()
                         .expect("run a shard");
-                    (
-                        out.status.success(),
-                        String::from_utf8_lossy(&out.stderr).into_owned(),
-                    )
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    if out.status.success()
+                        && stderr
+                            .lines()
+                            .any(|line| line == "convergence shard complete")
+                    {
+                        (true, String::new())
+                    } else {
+                        (
+                            false,
+                            format!(
+                                "shard {start}..{end} exited {}\n{}\n{stderr}",
+                                out.status,
+                                String::from_utf8_lossy(&out.stdout)
+                            ),
+                        )
+                    }
                 })
             })
             .collect();
@@ -629,17 +642,23 @@ fn random_devices_converge() {
         let cases = env_u64("CANOPY_FUZZ_CASES").expect("a shard's cases");
         let failures = run_serial(first, cases);
         assert!(failures.is_empty(), "failing seeds: {failures:?}");
+        eprintln!("convergence shard complete");
         return;
     }
     let started = Instant::now();
-    // A plain `cargo test` runs a share on this thread, beside the timing tests. An asked-for
-    // run takes the machine.
-    let (cases, (failures, report)) = match env_u64("CANOPY_FUZZ_CASES") {
-        Some(cases) => {
-            let shards = std::thread::available_parallelism().map_or(4, |n| n.get().min(16) as u64);
-            (cases, run_sharded(first, cases, shards))
-        }
-        None => (40, (run_serial(first, 40), String::new())),
+    // Keep the 10,000-operation test's continuous RNG stream intact. The independent
+    // convergence seeds can run beside it without sharing its SQLite allocator lock.
+    let requested = env_u64("CANOPY_FUZZ_CASES");
+    let cases = requested.unwrap_or(40);
+    let limit = env_u64("CANOPY_FUZZ_JOBS").unwrap_or(if requested.is_some() { 16 } else { 2 });
+    assert!((1..=16).contains(&limit), "CANOPY_FUZZ_JOBS must be 1..16");
+    let jobs = std::thread::available_parallelism()
+        .map_or(1, |n| n.get() as u64)
+        .min(limit);
+    let (failures, report) = if jobs == 1 || cases < 2 {
+        (run_serial(first, cases), String::new())
+    } else {
+        run_sharded(first, cases, jobs)
     };
     eprintln!(
         "convergence: {cases} cases from seed {first}, {} failed, {:.0} s; failing seeds: {:?}",
