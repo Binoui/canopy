@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Run focused iteration tests for the diff. Keep the integrated gates before handoff."""
+
+import argparse
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import time
+
+TEST = ("cargo", "test", "--locked", "--quiet")
+CORE = TEST + ("-p", "canopy", "--lib")
+GTK = (".agents/skills/verify-canopy/scripts/check.sh", ".")
+ANDROID = (".agents/skills/verify-canopy-android/scripts/canopy-android-verify", "test")
+
+
+def changed(base):
+    def git(*args):
+        return subprocess.check_output(["git", *args])
+
+    start = git("merge-base", "--", base, "HEAD").strip().decode()
+    files = git("diff", "--no-renames", "--name-only", "-z", start, "--")
+    files += git("ls-files", "--others", "--exclude-standard", "-z")
+    return sorted(set(os.fsdecode(path) for path in files.split(b"\0") if path))
+
+
+def plan(files):
+    commands = set()
+    filters = set()
+    suites = set()
+    for path in files:
+        file = Path(path)
+        if path.startswith("docs/") or path in {"README.md", "AGENTS.md", "desktop/README.md"}:
+            continue
+        if file.name in {"Cargo.toml", "Cargo.lock", "build.rs"}:
+            commands.update([TEST + ("--workspace",), CORE])
+        elif path.startswith("android/app/"):
+            commands.add(ANDROID)
+        elif path.startswith("android/core/"):
+            commands.add(TEST + ("-p", "canopy-android"))
+        elif path.startswith("desktop/"):
+            commands.add(TEST + ("-p", "canopy-desktop"))
+        elif path.startswith("server/"):
+            commands.add(TEST + ("-p", "canopy-sync-server"))
+        elif path.startswith("crates/sync-wire/"):
+            commands.add(TEST + ("-p", "canopy-sync-wire"))
+        elif path.startswith("src/"):
+            module = file.parts[1].removesuffix(".rs")
+            if module in {"browser", "forest", "address", "map", "agent", "session", "suggest"}:
+                if module == "browser" and len(file.parts) > 2:
+                    area = file.parts[2].removesuffix(".rs")
+                    if area in {"bookmarks", "history", "ledger", "navigation", "moves"}:
+                        filters.add("bookmark" if area == "bookmarks" else area)
+                        continue
+                filters.add(module + "::")
+            else:
+                commands.update([CORE, CORE + ("--features", "desktop")])
+        elif file.parent == Path("tests") and file.stem.endswith("_smoke") and file.is_file():
+            suites.add(file.stem)
+        elif path.startswith("scripts/") and (path.endswith(".py") or path == "scripts/check-changed"):
+            commands.add(("python3", "-m", "unittest", "discover", "-s", "scripts"))
+        else:
+            commands.update([TEST + ("--workspace",), CORE])
+            if path.startswith("android/"):
+                commands.add(ANDROID)
+            if path.startswith("tests/"):
+                commands.add(GTK)
+    if filters and CORE not in commands:
+        commands.add(CORE + ("--", *sorted(filters)))
+    if suites and GTK not in commands:
+        commands.add(GTK + tuple(sorted(suites)))
+    return sorted(commands)
+
+
+def run(command):
+    print("+", shlex.join(command), flush=True)
+    start = time.monotonic()
+    filtered = command[:len(CORE) + 1] == CORE + ("--",)
+    result = subprocess.run(command, stdout=subprocess.PIPE if filtered else None)
+    if filtered:
+        sys.stdout.buffer.write(result.stdout)
+        sys.stdout.flush()
+    print(f"elapsed {time.monotonic() - start:.2f}s", flush=True)
+    if result.returncode:
+        sys.exit(result.returncode)
+    if filtered and b"running 0 tests" in result.stdout:
+        print("No filter matched, running the entire core library.")
+        run(CORE)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="origin/main", help="compare from the merge base with this ref")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    os.chdir(Path(__file__).resolve().parents[1])
+    for key in ("CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"):
+        os.environ.pop(key, None)
+    files = changed(args.base)
+    commands = plan(files)
+    if not commands:
+        print("Documentation only." if files else "No changes.")
+    for command in commands:
+        if args.dry_run:
+            print(shlex.join(command))
+        else:
+            run(command)
