@@ -234,7 +234,18 @@ focused_input() {
   xdo windowfocus --sync "$id" "$@"
 }
 
-cmd_key() { load; focused_input key --clearmodifiers "$@"; sleep 0.4; }
+# Only skip the post-input pause when the caller checks the resulting state.
+settle_input() {
+  if [[ $cmd != dispatch ]]; then sleep "$1"; fi
+}
+cmd_dispatch() {
+  local action=${1:-}
+  case $action in
+    key|click|type|open) shift; "cmd_$action" "$@" ;;
+    *) die "dispatch requires key, click, type or open" ;;
+  esac
+}
+cmd_key() { load; focused_input key --clearmodifiers "$@"; settle_input 0.4; }
 cmd_keydown() { load; focused_input keydown "$@"; }
 cmd_keyup() { load; focused_input keyup "$@"; }
 cmd_resize() {
@@ -244,14 +255,14 @@ cmd_resize() {
   xdo windowsize --sync "$id" "$1" "$2"
   sleep 0.4
 }
-cmd_type() { load; focused_input type --delay 30 -- "$*"; sleep 0.4; }
+cmd_type() { load; focused_input type --delay 30 -- "$*"; settle_input 0.4; }
 cmd_hover() { load; xdo mousemove --sync "$1" "$2"; sleep "${3:-1.2}"; }
 cmd_click() {
   load
   local button=1
   case ${3:-left} in left) button=1 ;; middle) button=2 ;; right) button=3 ;; *) die "click: button is left, middle or right" ;; esac
   xdo mousemove --sync "$1" "$2" click "$button"
-  sleep 0.8
+  settle_input 0.8
 }
 
 cmd_drag() {
@@ -310,7 +321,7 @@ cmd_open() {
   [ $# -gt 0 ] || die "open ADDRESS..."
   require_forwarding_target
   "${APP_ENV[@]}" CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" "$BIN" --data-dir "$RUN/data" "$@" >>"$RUN/canopy.log" 2>&1
-  sleep 1.5
+  settle_input 1.5
 }
 
 cmd_cli() {
@@ -801,7 +812,7 @@ PY
 cmd=${1:-help}
 shift || true
 case $cmd in
-  run|launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune) "cmd_$cmd" "$@" ;;
+  run|launch|doctor|dispatch|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune) "cmd_$cmd" "$@" ;;
   sync-pair) cmd_sync_pair "$@" ;;
-  *) echo "usage: canopy-verify run|launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
+  *) echo "usage: canopy-verify run|launch|doctor|dispatch|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
 esac

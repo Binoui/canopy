@@ -12,7 +12,9 @@ position() { xdotool search --onlyvisible --name Canopy windowmove --sync 0 0; }
 sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
 expect() {
     for _ in {1..60}; do
-        if [[ $(sql 'SELECT title FROM visits JOIN session ON current_id=id') == "$1" ]]; then
+        if [[ $(sql 'SELECT title FROM visits JOIN session ON current_id=id') == "$1" ]] &&
+            "$V" cli session --json | jq -e --arg title "$1" \
+                '.shown.title == $title and (.shown.loading | not) and .pending == null' >/dev/null; then
             return
         fi
         sleep .15
@@ -28,14 +30,14 @@ tabs() {
     [[ $actual == "$*" ]] || { echo "Expected tabs $*, saw $actual" >&2; exit 1; }
 }
 position
-"$V" open "$("$V" url Start)"
+"$V" dispatch open "$("$V" url Start)"
 expect Start
 root=$(sql 'SELECT current_id FROM session')
-"$V" click 463 276
+"$V" dispatch click 463 276
 expect "Start 1"
 "$V" key alt+Left
 expect Start
-"$V" click 463 302
+"$V" dispatch click 463 302
 expect "Start 2"
 first=$(sql 'SELECT current_id FROM session')
 tabs "$first"
@@ -47,16 +49,16 @@ queued=$(sql "SELECT id FROM visits WHERE parent_id='$first' AND opened_at IS NU
 [[ -n $queued ]]
 tabs "$first" "$queued"
 "$V" shot background window
-"$V" key ctrl+Tab
+"$V" dispatch key ctrl+Tab
 expect "Start 2 3"
 "$V" key alt+Left
 expect "Start 2 3"
 tabs "$first" "$queued"
-"$V" click 463 276
+"$V" dispatch click 463 276
 expect "Start 2 3 1"
 second=$(sql 'SELECT current_id FROM session')
 tabs "$first" "$second"
-"$V" key ctrl+Tab
+"$V" dispatch key ctrl+Tab
 expect "Start 2"
 "$V" key alt+Right
 expect "Start 2"
@@ -68,8 +70,8 @@ tabs "$first" "$second" "$extra"
 "$V" click 110 172 middle
 tabs "$first" "$second"
 "$V" key ctrl+l
-"$V" type "$("$V" url Reading)"
-"$V" key Return
+"$V" dispatch type "$("$V" url Reading)"
+"$V" dispatch key Return
 expect Reading
 first=$(sql 'SELECT current_id FROM session')
 tabs "$first" "$second"
@@ -79,8 +81,8 @@ sessions="$RUN/data/sessions.json"
 trail() { sql 'SELECT id,parent_id,branch_start FROM visits ORDER BY id'; }
 new_tree() {
     "$V" key ctrl+n
-    "$V" type "$("$V" url "$1")"
-    "$V" key Return
+    "$V" dispatch type "$("$V" url "$1")"
+    "$V" dispatch key Return
     expect "$1"
     [[ $(sql 'SELECT parent_id IS NULL AND branch_start=0 FROM visits JOIN session ON current_id=id') == 1 ]]
 }
@@ -106,20 +108,20 @@ undo_move() {
 }
 "$V" resize 1280 800
 "$V" key ctrl+t
-"$V" type "$("$V" url Saved)"
-"$V" key Return
+"$V" dispatch type "$("$V" url Saved)"
+"$V" dispatch key Return
 expect Saved
 saved=$(sql 'SELECT current_id FROM session')
-"$V" key ctrl+w
+"$V" dispatch key ctrl+w
 expect Hotels
 prior=$(branch_state)
 "$V" drag 110 140 110 172
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$queued'") == "$hotel" ]]
 undo_move moved-branch
-"$V" key ctrl+shift+t
+"$V" dispatch key ctrl+shift+t
 expect Saved
 [[ $(sql 'SELECT current_id FROM session') == "$saved" ]]
-"$V" key ctrl+w
+"$V" dispatch key ctrl+w
 expect Hotels
 echo 'PASS Undo restores the nested branch and Ctrl+Shift+T reopens the last closed tab'
 
@@ -145,8 +147,8 @@ echo 'PASS folding, instant grouping and inline rename preserve the selected pag
 
 "$V" click 98 110 right
 "$V" key Down Return
-"$V" type "$("$V" url Flights)"
-"$V" key Return
+"$V" dispatch type "$("$V" url Flights)"
+"$V" dispatch key Return
 expect Flights
 flight=$(sql 'SELECT current_id FROM session')
 [[ $(sql "SELECT parent_id IS NULL FROM visits WHERE id='$flight'") == 1 ]]
@@ -157,20 +159,20 @@ grouped() {
         '.[0].Group.trees == [$a,$b,$c] and .[1].Tree == $d' "$sessions"
 }
 grouped
-"$V" key ctrl+1
+"$V" dispatch key ctrl+1
 expect Reading
 "$V" key ctrl+e 0
 "$V" shot map window
-"$V" type Hotels
-"$V" key Return
+"$V" dispatch type Hotels
+"$V" dispatch key Return
 expect Hotels
 "$V" key ctrl+w
 grouped
-"$V" key ctrl+1
+"$V" dispatch key ctrl+1
 expect Reading
 "$V" key ctrl+e
-"$V" type Hotels
-"$V" key Return
+"$V" dispatch type Hotels
+"$V" dispatch key Return
 expect Hotels
 grouped
 echo 'PASS New tree in session adds a root, Ctrl+N stays standalone and Map reopens a closed member'
@@ -183,9 +185,6 @@ jq -e '.[0].Group.folded' "$sessions"
 "$V" doctor
 position
 expect Hotels
-ready() { "$V" cli session --json | jq -e '.shown.title == "Hotels" and (.shown.loading | not) and .pending == null' >/dev/null; }
-for _ in {1..60}; do ready && break; sleep .15; done
-ready
 grouped
 jq -e --arg tree "$root" '.folded == [$tree]' "$sidebar"
 jq -e '.[0].Group.folded' "$sessions"
@@ -215,14 +214,14 @@ echo 'PASS folds survive restart and moving, renaming and ungrouping preserve ta
 "$V" key Return
 jq -e --arg tree "$hotel" '.[1].Group | .title == "Weekend" and .trees == [$tree]' "$sessions"
 "$V" click 110 208
-"$V" type "$("$V" url Ferry)"
-"$V" key Return
+"$V" dispatch type "$("$V" url Ferry)"
+"$V" dispatch key Return
 expect Ferry
 ferry=$(sql 'SELECT current_id FROM session')
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$ferry' AND branch_start=1") == "$hotel" ]]
 "$V" key ctrl+n
 "$V" type "$("$V" url Rail)"
-"$V" key ctrl+t Return
+"$V" dispatch key ctrl+t Return
 expect Rail
 rail=$(sql 'SELECT current_id FROM session')
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$rail' AND branch_start=1") == "$hotel" ]]
@@ -269,8 +268,8 @@ expect Rail
 "$V" drag 110 208 110 293
 "$V" shot transferred window
 "$V" click 188 176
-"$V" type "$("$V" url Boat)"
-"$V" key Return
+"$V" dispatch type "$("$V" url Boat)"
+"$V" dispatch key Return
 expect Boat
 [[ $(sql 'SELECT parent_id FROM visits JOIN session ON current_id=id WHERE branch_start=1') == "$hotel" ]]
 echo 'PASS a branch moves into another tree, an edge drop inserts it and the plus targets an inactive tree'
@@ -278,14 +277,14 @@ echo 'PASS a branch moves into another tree, an edge drop inserts it and the plu
 "$V" click 110 510 right
 "$V" key Down Down Return
 "$V" shot new-session window
-"$V" type "$("$V" url Mountain)"
-"$V" key Return
+"$V" dispatch type "$("$V" url Mountain)"
+"$V" dispatch key Return
 expect Mountain
 mountain=$(sql 'SELECT current_id FROM session')
 jq -e --arg m "$mountain" '.[-1].Group.trees == [$m]' "$sessions"
 "$V" click 110 510 right
 "$V" key Down Down Return
-"$V" click 110 277
+"$V" dispatch click 110 277
 expect Flights
 [[ $(sql "SELECT count(*) FROM visits WHERE title='Flights' AND parent_id IS NULL") == 2 ]]
 jq -e '.[-1].Group.title != .[-2].Group.title' "$sessions"
