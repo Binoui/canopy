@@ -55,12 +55,24 @@ has_window() { xdo search --onlyvisible --name Canopy >/dev/null 2>&1; }
 
 start_app() {
   "${APP_ENV[@]}" CANOPY_SYNC_SECRET_STORE=file CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" \
-    "$BIN" --data-dir "$RUN/data" "$@" >>"$RUN/canopy.log" 2>&1 &
+    "$BIN" --data-dir "$RUN/data" >>"$RUN/canopy.log" 2>&1 &
   local pid=$!
   echo "$pid" >"$RUN/canopy.pid"
   remember_pid "$pid" || die "Canopy exited on start. See $EVIDENCE/canopy.log"
   wait_for "the Canopy window" 60 app_window "$pid"
-  sleep 2
+  if [[ ${1:-} == empty-profile ]]; then
+    # The first GPUI window has no site to load. A session reply confirms that
+    # its event loop accepts commands, including Ctrl+Q before seeding.
+    wait_for "the private session" 30 session_ready "$pid"
+  else
+    sleep 2
+  fi
+}
+
+session_ready() {
+  owned_pid "$1" || die "Canopy exited before its session was ready. See $EVIDENCE/canopy.log"
+  [[ -S $RUN/data/instance.sock ]] &&
+    "${APP_ENV[@]}" "$BIN" --data-dir "$RUN/data" session --json >/dev/null 2>&1
 }
 
 app_window() {
@@ -151,7 +163,11 @@ cmd_launch() {
   done >"$RUN/run.env"
 
   private_environment
-  start_app
+  if [[ $name == canopy && -z $bin ]]; then
+    start_app empty-profile
+  else
+    start_app
+  fi
   if [ "$seed" = stress ]; then
     quit_app
     python3 -I "$SKILL/fixtures/seed.py" "$RUN/data/forest.sqlite3" "$PORT" >"$RUN/seed.log" 2>&1 \
@@ -329,7 +345,13 @@ cleanup_run() {
   for pid in "$(app_pid)" "$SERVER_PID" "$XVFB_PID"; do
     owned_pid "$pid" && kill "$pid" 2>/dev/null || true
   done
-  if [[ -n $XVFB_PID ]]; then sleep 1; fi
+  # Give survivors the same grace period. Most runs have already exited.
+  for _ in {1..20}; do
+    if ! owned_pid "$XVFB_PID" && ! owned_pid "$SERVER_PID" && ! owned_pid "$(app_pid)"; then
+      break
+    fi
+    sleep .05
+  done
   for pid in "$(app_pid)" "$SERVER_PID" "$XVFB_PID"; do
     owned_pid "$pid" && kill -9 "$pid" 2>/dev/null || true
   done
