@@ -153,6 +153,7 @@ class PageControlsTest {
             view = view,
             document = doc,
             page = null,
+            opening = null,
             address = "https://example.org/",
             tree = null,
             status = Status.Ready,
@@ -181,6 +182,7 @@ class PageControlsTest {
             view = view,
             document = DocumentKey(view, pageId, 1uL),
             page = badge,
+            opening = null,
             address = "https://example.org/",
             tree = null,
             status = Status.Ready,
@@ -206,5 +208,42 @@ class PageControlsTest {
             "Selection · Today at 10:20",
             savedCaptureChipLabel(SavedCaptureSummary(CaptureId(2L), CaptureKind.SELECTION, "Today at 10:20", 2L)),
         )
+    }
+
+    @Test
+    fun aPageOnItsWayIsWhereTheReaderStandsUntilItFails() {
+        val from = PageBadge(TabKind.WEB, PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV"), "Example", "https://example.org/", "example.org")
+        val to = PageId("01ARZ3NDEKTSV4RRFFQ69G5FAW")
+        val url = "https://example.org/next"
+        val base = Showing(
+            view = ViewKey(1uL),
+            document = null,
+            page = from,
+            opening = null,
+            address = null,
+            tree = null,
+            status = Status.Ready,
+            next = null,
+            pinned = false,
+            canCloseBranch = false,
+            pages = 1u,
+            bookmarked = false,
+            forward = null,
+            desktop = false,
+            siteBlocking = null,
+            hasSavedText = false,
+        )
+        assertEquals(from.id, base.here)
+        assertTrue(base.standsAt(from.id))
+
+        val opening = base.copy(opening = to, status = Status.Loading(url))
+        assertEquals(to, opening.here)
+        assertTrue(opening.standsAt(to))
+        assertFalse(opening.standsAt(from.id))
+
+        val failed = opening.copy(status = Status.Failed(Failure(url, FailureReason.CannotConnect)))
+        assertEquals(to, failed.here)
+        assertFalse(failed.standsAt(to))
+        assertFalse((null as Showing?).standsAt(to))
     }
 }

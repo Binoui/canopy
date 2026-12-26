@@ -525,3 +525,34 @@ fn the_map_draws_the_whole_session_with_its_closed_trees() {
     let both = vec![(a.root(), false), (b.root(), true)];
     assert_eq!(cards(&mut phone), (Some("New session".into()), both));
 }
+
+#[test]
+fn the_reader_stands_at_a_page_that_has_not_loaded_yet() {
+    let (phone, [.., c]) = garden();
+    let mut phone = phone.restart();
+    let [(view, _)] = phone.ack()[..] else {
+        panic!("one page comes back");
+    };
+    let stands = |phone: &mut Phone| {
+        let room = crate::map::Room {
+            width: 400.0,
+            height: 600.0,
+        };
+        let map = phone.views.flow(room).unwrap()().unwrap().map;
+        let here = map.cards.iter().find(|card| card.here);
+        assert_eq!(here.map(|card| card.visit), Some(c.root()));
+        let showing = phone.showing();
+        assert_eq!(showing.tree.as_ref().map(|tree| tree.id), Some(c));
+        (showing.page.as_ref().map(|page| page.id), showing.opening)
+    };
+    assert_eq!(stands(&mut phone), (None, Some(c.root())));
+    phone.start(view, C);
+    phone.fail(view, C);
+    phone.history_push(view, C);
+    assert!(matches!(phone.showing().status, Status::Failed(_)));
+    assert_eq!(stands(&mut phone), (None, Some(c.root())));
+    phone.send(Input::Retry { view, url: url(C) });
+    phone.ack();
+    phone.load(view, C);
+    assert_eq!(stands(&mut phone), (Some(c.root()), None));
+}

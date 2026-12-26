@@ -61,6 +61,12 @@ internal sealed interface ChromeSheet {
 /** What stands beside the pane. */
 internal enum class Place { Page, Map, History, NewPage }
 
+/** Where the reader is: at the page on its way, or else at the one that is shown. */
+internal val Showing.here: PageId? get() = opening ?: page?.id
+
+/** Whether [page] is there already, or on its way. One that failed can be tried again. */
+internal fun Showing?.standsAt(page: PageId) = this != null && here == page && status !is Status.Failed
+
 /** A page that is on its way, and what was there before it. */
 internal data class OpeningPage(val target: PageId, val from: Showing?)
 
@@ -194,7 +200,7 @@ internal class Chrome(
         if (moving) return
         toPage()
         closePane()
-        if (showing?.page?.id != page) browser.send(BrowserInput.SelectTab(page))
+        if (!showing.standsAt(page)) browser.send(BrowserInput.SelectTab(page))
     }
 
     fun showHistory() {
@@ -266,7 +272,7 @@ internal class Chrome(
     fun open(card: FlowCard) {
         goTo(ZoomLevel.Page, card.visit) {
             val showing = showing
-            if (showing?.page?.id == card.visit) return@goTo
+            if (showing.standsAt(card.visit)) return@goTo
             opening = OpeningPage(card.visit, showing)
             browser.send(if (card.open) BrowserInput.OpenPage(card.visit) else BrowserInput.OpenTree(card.tree, card.visit))
         }

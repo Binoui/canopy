@@ -72,7 +72,7 @@ internal fun TopBar(chrome: Chrome, modifier: Modifier = Modifier, content: @Com
 }
 
 @Composable
-internal fun RowScope.BarTitle(title: String, detail: String? = null) {
+internal fun RowScope.BarTitle(title: String, detail: String? = null) = LimitText(if (detail == null) 2f else 1.4f) {
     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
         Text(
             title, Modifier.semantics { heading() }, color = palette.text, fontSize = 17.sp, lineHeight = 21.sp,

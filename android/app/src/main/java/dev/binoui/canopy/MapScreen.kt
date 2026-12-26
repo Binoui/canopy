@@ -66,6 +66,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -269,8 +270,15 @@ private suspend fun PointerInputScope.moveMap(
     if (moving) glide(speed.calculateVelocity())
 }
 
+/** How many lines of a note fit under its title on a card, with text at [scale]. */
+internal fun noteLines(scale: Float, closed: Boolean): Int {
+    val room = CARD_HEIGHT - 2 * 9 - 18 * scale - 4 - if (closed) 16 * scale + 4 else 0f
+    return (room / (16 * scale)).toInt().coerceIn(1, 3)
+}
+
+/** A card keeps its size, so its text stops growing with the system's at some point. */
 @Composable
-private fun MapCard(card: FlowCard, pictures: MapPictures, modifier: Modifier, open: () -> Unit, actions: () -> Unit) {
+private fun MapCard(card: FlowCard, pictures: MapPictures, modifier: Modifier, open: () -> Unit, actions: () -> Unit) = LimitText(1.5f) {
     val colors = palette
     val shape = RoundedCornerShape(14.dp)
     val ink = if (card.here) colors.ink else if (card.open) colors.text else colors.muted
@@ -312,9 +320,12 @@ private fun MapCard(card: FlowCard, pictures: MapPictures, modifier: Modifier, o
             }
             TabKind.NOTE -> Column(Modifier.fillMaxSize().padding(horizontal = 11.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Title(Glyph.Note)
+                val says = card.excerpt.orEmpty()
                 Text(
-                    card.excerpt.orEmpty(), Modifier.weight(1f), color = soft, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
+                    says, Modifier.weight(1f), color = soft, fontSize = 12.sp, lineHeight = 16.sp,
+                    maxLines = noteLines(LocalDensity.current.fontScale, !card.open),
+                    // A list that goes on needs no dots, which would eat the end of the last item shown.
+                    overflow = if ('\n' in says) TextOverflow.Clip else TextOverflow.Ellipsis,
                 )
                 if (!card.open) Text("Closed", color = soft, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1)
             }

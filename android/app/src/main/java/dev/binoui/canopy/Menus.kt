@@ -71,14 +71,14 @@ internal fun MenuRow(
     start: @Composable () -> Unit,
 ) {
     Row(
-        modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
+        modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         start()
         Text(
             label, Modifier.weight(1f), color = palette.text.copy(alpha = if (enabled) 1f else .38f), fontSize = 15.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         end()
     }

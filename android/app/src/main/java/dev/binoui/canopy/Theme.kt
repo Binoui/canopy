@@ -13,7 +13,9 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 
 /** The desktop's colours, from desktop/src/app/chrome/theme.rs, and a few the phone adds. */
@@ -133,6 +135,14 @@ internal fun CanopyTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalPalette provides if (darkTheme) Dark else Light) {
         MaterialTheme(if (darkTheme) DarkScheme else LightScheme, typography = Type, content = content)
     }
+}
+
+/** Shows text at up to [most] times its size, for a box that cannot grow with it. */
+@Composable
+internal fun LimitText(most: Float, content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val limited = if (density.fontScale > most) Density(density.density, most) else density
+    CompositionLocalProvider(LocalDensity provides limited, content = content)
 }
 
 /** Starts at once and settles softly, for anything that slides into place. */

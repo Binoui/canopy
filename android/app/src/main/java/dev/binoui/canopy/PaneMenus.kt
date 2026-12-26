@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -120,7 +121,7 @@ internal fun AccountButton(chrome: Chrome) {
                     },
                     enabled = available,
                     end = { if (profile.id == current.id) Mark(Glyph.Check, 20.dp, palette.green) },
-                ) { ProfileAvatar(profile, 24.dp) }
+                ) { Box(Modifier.size(20.dp), Alignment.Center) { Box(Modifier.requiredSize(24.dp)) { ProfileAvatar(profile, 24.dp) } } }
             }
             MenuItem(Glyph.Person, "Manage profiles") { dismiss(); host.showPicker() }
             MenuLine()

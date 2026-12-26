@@ -67,4 +67,12 @@ class MapPlacementTest {
         val other = large.moved(large.home, Offset.Zero, Offset(-1e6f, -1e6f), 1f)
         near(Offset(large.room.width - large.plane.width, large.room.height - large.plane.height), other.pan)
     }
+
+    @Test
+    fun aNoteShowsAsManyLinesAsItsCardHolds() {
+        assertEquals(3, noteLines(1f, closed = false))
+        assertEquals(2, noteLines(1f, closed = true))
+        assertEquals(2, noteLines(1.5f, closed = false))
+        assertEquals(1, noteLines(1.5f, closed = true))
+    }
 }

@@ -26,7 +26,7 @@ impl Views {
         let tabs = open.tabs().iter().flat_map(|tree| self.tabs.rows(tree.id));
         let tabs = tabs.copied().collect();
         let forest = self.all_forest()?;
-        let here = self.shown_page().map(|(_, page)| page);
+        let here = self.shown_place();
         let tree = here.and_then(|page| forest.tree_of(page));
         let session = tree.and_then(|tree| self.pane.session(tree));
         let session = session.map(|session| (session.title.clone(), session.trees.clone()));

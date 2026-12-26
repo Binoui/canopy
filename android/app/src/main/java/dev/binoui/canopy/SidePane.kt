@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -130,14 +132,14 @@ internal class Lift(val item: PaneItem, private val lifted: Lifted, at: Offset) 
 private val ButtonArea = DpSize(44.dp, 48.dp)
 private val RowButtonArea = DpSize(38.dp, 48.dp)
 
-/** Every open page, in its session and under its tree. */
+/** Every open page, in its session and under its tree. A [short] pane keeps more of its height for them. */
 @Composable
-internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean) {
+internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short: Boolean) {
     val pane = chrome.pane
     val found by chrome.browser.pane.collectAsState()
     val finding = found?.query?.isNotBlank() == true
     val draft = chrome.start?.takeIf { docked && it.mode != StartMode.Edit }
-    val page = showing?.page?.id?.takeIf { draft == null }
+    val page = showing?.here?.takeIf { draft == null }
     val items = remember(found, page, showing?.tree?.id, draft) {
         found?.let { paneItems(it.entries, page, showing?.tree?.id, finding, draft) }
     }
@@ -191,7 +193,7 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean) {
                 else -> PaneRows(chrome, items, layout, sessions = sessions)
             }
         }
-        if (!pane.typing) PaneFooter(chrome, chrome.place(showing).takeIf { docked }, canMap = showing?.tree != null)
+        if (!pane.typing) PaneFooter(chrome, chrome.place(showing).takeIf { docked }, showing?.tree != null, short)
     }
 }
 
@@ -232,28 +234,30 @@ private fun FindPage(chrome: Chrome) {
 
 /** Ways to somewhere else. [place] is what already stands beside the pane. */
 @Composable
-private fun PaneFooter(chrome: Chrome, place: Place?, canMap: Boolean) {
+private fun PaneFooter(chrome: Chrome, place: Place?, canMap: Boolean, short: Boolean) {
     val colors = palette
+    val map = { if (place == Place.Map) chrome.goTo(ZoomLevel.Page) else chrome.showMap() }
+    val history = { if (place == Place.History) chrome.history = false else chrome.showHistory() }
     HorizontalDivider(color = colors.line)
-    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.padding(horizontal = 8.dp, vertical = if (short) 4.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FooterButton(Glyph.Plus, "New tree", colors.ink, true) { chrome.begin(StartRequest(StartMode.Tree)) }
-            FooterButton(Glyph.Folder, "New session", colors.text, true) { chrome.begin(StartRequest(StartMode.Session)) }
+            FooterButton(Glyph.Plus.takeUnless { short }, "New tree", colors.ink, true) { chrome.begin(StartRequest(StartMode.Tree)) }
+            FooterButton(Glyph.Folder.takeUnless { short }, "New session", colors.text, true) { chrome.begin(StartRequest(StartMode.Session)) }
+            if (short) {
+                MarkButton(Glyph.Forest, "Map", map, area = ButtonArea, enabled = canMap)
+                MarkButton(Glyph.History, "History", history, area = ButtonArea)
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FooterButton(Glyph.Forest, "Map", colors.muted, false, enabled = canMap, on = place == Place.Map) {
-                if (place == Place.Map) chrome.goTo(ZoomLevel.Page) else chrome.showMap()
-            }
-            FooterButton(Glyph.History, "History", colors.muted, false, on = place == Place.History) {
-                if (place == Place.History) chrome.history = false else chrome.showHistory()
-            }
+        if (!short) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FooterButton(Glyph.Forest, "Map", colors.muted, false, enabled = canMap, on = place == Place.Map, click = map)
+            FooterButton(Glyph.History, "History", colors.muted, false, on = place == Place.History, click = history)
         }
     }
 }
 
 @Composable
 private fun RowScope.FooterButton(
-    glyph: Glyph,
+    glyph: Glyph?,
     label: String,
     ink: Color,
     strong: Boolean,
@@ -262,20 +266,25 @@ private fun RowScope.FooterButton(
     click: () -> Unit,
 ) {
     val colors = palette
+    val density = LocalDensity.current
     val tint = if (on) colors.ink else ink
     val fade = if (enabled) 1f else .38f
     Row(
         Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(14.dp))
             .background(if (on) colors.active else if (strong) colors.tile else Color.Transparent)
-            .clickable(enabled = enabled, role = Role.Button, onClick = click).semantics { selected = on },
+            .clickable(enabled = enabled, role = Role.Button, onClick = click).semantics { selected = on }.padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Mark(glyph, 20.dp, (if (strong) colors.green else tint).copy(alpha = fade))
-        Text(
-            label, color = tint.copy(alpha = fade), fontSize = if (strong) 15.sp else 14.sp,
-            fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal, maxLines = 1,
-        )
+        if (glyph != null) Mark(glyph, 20.dp, (if (strong) colors.green else tint).copy(alpha = fade))
+        val size = if (strong) 15.sp else 14.sp
+        // A fitted size outlives a change of the system's text size, so that starts the text over.
+        key(density.fontScale) {
+            Text(
+                label, color = tint.copy(alpha = fade), fontSize = size, autoSize = TextAutoSize.StepBased(with(density) { 12.dp.toSp() }, size, .5.sp),
+                fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal, maxLines = 1,
+            )
+        }
     }
 }
 

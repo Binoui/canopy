@@ -560,6 +560,9 @@ pub struct Showing {
     pub document: Option<DocumentKey>,
     /// The page the view committed. `None` while a new view loads its first page.
     pub page: Option<PageBadge>,
+    /// The page on its way, when it already has its place in the tree. An error page shown
+    /// instead of it does not change where the reader stands.
+    pub opening: Option<VisitId>,
     /// The engine's current address inside the committed document, including same-document changes.
     pub address: Option<Url>,
     pub tree: Option<TreeBadge>,
@@ -2349,6 +2352,12 @@ impl Views {
         Some((view, self.views.get(&view)?.page()?))
     }
 
+    /// Where the reader stands in the forest: at the page on its way, or else at the one shown.
+    fn shown_place(&self) -> Option<VisitId> {
+        let view = self.views.get(&self.shown?)?;
+        view.pending_restore().or_else(|| view.page())
+    }
+
     fn active_document(&self, document: DocumentKey) -> bool {
         self.shown == Some(document.view) && self.shows(document)
     }
@@ -2421,7 +2430,9 @@ impl Views {
         };
         let view = &self.views[&key];
         let view_page = view.page();
-        let display_forest = if view_page.is_some_and(|p| forest.visit(p).is_none()) {
+        let opening = view.pending_restore();
+        let place = view_page.or(opening);
+        let display_forest = if place.is_some_and(|p| forest.visit(p).is_none()) {
             self.all_forest()?
         } else {
             forest.clone()
@@ -2444,8 +2455,8 @@ impl Views {
         };
         let desktop = view.desktop;
         let page = view_page.and_then(|page| display_forest.visit(page));
-        let tree = page
-            .and_then(|page| display_forest.tree_of(page.id))
+        let tree = place
+            .and_then(|page| display_forest.tree_of(page))
             .and_then(|tree| display_forest.tree(tree));
         let next = page.and_then(|page| {
             let waiting = Waiting::of_at(&display_forest, page.id);
@@ -2493,6 +2504,7 @@ impl Views {
                 view: key,
                 document,
                 page: page.map(|page| self.pane.named(badge(page))),
+                opening,
                 address,
                 tree: tree.map(|tree| tree_badge(&display_forest, tree, page.map(|page| page.id))),
                 next,

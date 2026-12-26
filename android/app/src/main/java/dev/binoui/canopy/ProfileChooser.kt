@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -56,6 +58,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import uniffi.canopy_android.LocalProfile
 import uniffi.canopy_android.ThemeMode
 
@@ -66,10 +70,12 @@ internal fun ProfileAvatar(profile: LocalProfile, size: Dp) {
         Modifier.size(size).background(color, CircleShape).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
+        val density = LocalDensity.current
         Text(
             profile.name.take(profile.name.offsetByCodePoints(0, 1)).uppercase(),
             color = if (color.luminance() > 0.18f) Color.Black else Color.White,
-            fontSize = with(LocalDensity.current) { (size * .48f).toSp() },
+            fontSize = with(density) { (size * .48f).toSp() },
+            lineHeight = with(density) { (size * .8f).toSp() },
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -82,12 +88,21 @@ internal val LocalProfileHost = staticCompositionLocalOf<ProfileHost> { error("M
 internal fun ProfileChooser(host: ProfileHost) {
     val screen = host.screen
     val theme = screen.browser?.frame?.collectAsState()?.value?.theme ?: ThemeMode.SYSTEM
-    CanopyTheme(Appearance.dark(theme, isSystemInDarkTheme())) {
+    val dark = Appearance.dark(theme, isSystemInDarkTheme())
+    CanopyTheme(dark) {
         if (screen.browser != null) {
             Dialog(
                 onDismissRequest = host::dismissPicker,
-                properties = DialogProperties(usePlatformDefaultWidth = false),
+                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
             ) {
+                val view = LocalView.current
+                SideEffect {
+                    val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+                    WindowCompat.getInsetsController(window, view).apply {
+                        isAppearanceLightStatusBars = !dark
+                        isAppearanceLightNavigationBars = !dark
+                    }
+                }
                 Box(
                     Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLow).safeDrawingPadding(),
                     contentAlignment = Alignment.Center,

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -144,10 +147,12 @@ private fun Shell(chrome: Chrome, frame: Frame?, theme: ThemeMode, pages: PullTo
             chrome.docked = docked
             if (docked) chrome.slide.reset()
         }
-        val wide = if (docked) 280.dp else minOf(room.width - 50.dp, 332.dp)
+        // A camera at the side of the window takes nothing from what is in the pane.
+        val camera = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues().calculateStartPadding(LocalLayoutDirection.current)
+        val wide = if (docked) 280.dp + camera else minOf(room.width - 50.dp, 332.dp + camera)
         PaneHost(
             chrome.slide, wide, docked, chrome.paneHidden, chrome::closePane,
-            pane = { SidePane(chrome, showing, docked) },
+            pane = { SidePane(chrome, showing, docked, short = room.height < 480.dp) },
         ) {
             val sides = if (docked && !chrome.paneHidden) WindowInsetsSides.End else WindowInsetsSides.Horizontal
             // What is typed in the pane has nothing to do with the page.
@@ -234,8 +239,8 @@ private fun Effects(chrome: Chrome, frame: Frame?) {
     val showing = frame?.showing
     val error by browser.error.collectAsState()
     val passwords by browser.passwords.state.collectAsState()
-    LaunchedEffect(frame?.revision, showing?.page?.id, pane.finding) { if (frame != null) browser.readPane(pane.finding.orEmpty()) }
-    LaunchedEffect(frame?.revision, showing?.page?.id) { if (showing?.tree != null) browser.readMap() }
+    LaunchedEffect(frame?.revision, showing?.here, pane.finding) { if (frame != null) browser.readPane(pane.finding.orEmpty()) }
+    LaunchedEffect(frame?.revision, showing?.here) { if (showing?.tree != null) browser.readMap() }
     LaunchedEffect(showing?.tree?.id) {
         chrome.mapView = null
         if (showing?.tree == null && !chrome.moving) chrome.level = ZoomLevel.Page
