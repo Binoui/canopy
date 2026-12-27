@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+open_window "$url/dropdowns"
+expect Dropdowns
+options() {
+    "$V" shot "$1" window >/dev/null
+    python3 - "$EVIDENCE/$1.png" "$2" <<'PY'
+from PIL import Image
+import sys
+
+pixels = Image.open(sys.argv[1]).convert("RGB")
+visible = pixels.tobytes().count(bytes((128,255,128))) > 1000
+if visible != (sys.argv[2] == "open"):
+    sys.exit(f"FAIL {sys.argv[1]} expected {sys.argv[2]}")
+PY
+}
+"$V" click 390 125
+options list open
+"$V" key Escape
+options escape closed
+"$V" click 400 125
+options reopened open
+"$V" click 600 400
+options outside closed
+echo 'PASS Escape and click outside close the list'
+"$V" click 390 125
+"$V" click 390 185
+expect Pear
+"$V" click 390 125
+"$V" key Down Return
+expect Plum
+"$V" click 390 774
+options bottom open
+"$V" key Escape
+"$V" click 390 310
+"$V" click 520 320
+options popup open
+"$V" key Down Return
+expect Pear
+close_window

@@ -568,6 +568,22 @@ document.onclick = event => {
             self.end_headers()
             self.wfile.write(b"[Adblock Plus 2.0]\n/canopy-tracker.js$script\n")
             return
+        if self.path == "/dropdowns":
+            return self.page("Dropdowns", """
+<style>
+select {position:fixed;left:40px;width:210px;height:44px;font:20px sans-serif}
+option {background:#80ff80;color:black}
+button {position:fixed;left:30px;top:230px}
+</style>
+<select style="top:60px"><option>Apple</option><option>Pear</option><option>Plum</option></select>
+<button onclick="window.open('/dropdowns','sign-in','width=420,height=360')">Sign in</button>
+<script>
+const picker = document.querySelector('select');
+const lower = picker.cloneNode(true);
+lower.style = 'bottom:4px';
+document.body.append(lower);
+onchange = e => (window.opener || window).document.title = e.target.value;
+</script>""")
         if self.path == "/upload":
             return self.page("Upload", """
 <button style="position:fixed;inset:0" onclick="picker.click()">Open video</button>

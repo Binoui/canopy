@@ -1,4 +1,5 @@
 use super::*;
+use canopy_desktop::page::FrameKind;
 use std::time::{Duration, Instant};
 
 const HOLD: Duration = Duration::from_millis(150);
@@ -142,7 +143,62 @@ impl Surfaces {
 }
 
 impl Shell {
+    fn widget_owner(&self) -> Option<u32> {
+        self.popup
+            .as_ref()
+            .map(|p| p.document)
+            .or_else(|| self.page_input())
+    }
+
+    pub(super) fn widget_view(&self, document: u32, target: (u32, u32)) -> Option<gpui::Div> {
+        let frame = self
+            .widget
+            .as_ref()
+            .filter(|f| f.document == Some(document))?;
+        let FrameKind::Widget {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } = frame.kind
+        else {
+            return None;
+        };
+        let horizontal = |value: f32| gpui::relative(value / target.0 as f32);
+        let vertical = |value: f32| gpui::relative(value / target.1 as f32);
+        Some(
+            div()
+                .absolute()
+                .left(horizontal(x as f32))
+                .top(vertical(y as f32))
+                .w(horizontal(width as f32))
+                .h(vertical(height as f32))
+                .child(page_image(frame, ObjectFit::Fill)),
+        )
+    }
+
+    pub(super) fn end_widget(&mut self, document: u32, id: u32, cx: &mut App) {
+        // Events can overtake paints in the frame queue.
+        self.ended_widget = self.ended_widget.max(id);
+        if let Some(frame) = self.widget.take_if(|f| {
+            f.document == Some(document)
+                && matches!(f.kind, FrameKind::Widget { id: current, .. } if current <= id)
+        }) {
+            cx.drop_image(frame.image, None);
+        }
+    }
+
     pub(super) fn prune_surfaces(&mut self, cx: &mut Context<Self>) {
+        if let Some(Update {
+            document: Some(doc),
+            kind: FrameKind::Widget { id, .. },
+            ..
+        }) = &self.widget
+            && self.widget_owner() != Some(*doc)
+        {
+            self.end_widget(*doc, *id, cx);
+        }
         let visible = [self.document, self.panes.other.doc, self.reference_doc()];
         self.surfaces.prune(
             visible,
@@ -159,17 +215,23 @@ impl Shell {
     }
 
     pub(super) fn paint(&mut self, frame: Update, cx: &mut Context<Self>) {
-        let old = if frame.popup {
-            self.popup_frame.replace(frame)
-        } else if let Some(doc) = frame.document {
-            let known = self.viewing(doc) || self.live_pages.iter().any(|p| p.document == doc);
-            let old = self.surfaces.paint(frame, known);
-            if old.is_none() {
-                self.prune_surfaces(cx);
+        let Some(doc) = frame.document else { return };
+        let old = match frame.kind {
+            FrameKind::Widget { id, .. } => {
+                if id <= self.ended_widget || self.widget_owner() != Some(doc) {
+                    return cx.drop_image(frame.image, None);
+                }
+                self.widget.replace(frame)
             }
-            old
-        } else {
-            return;
+            FrameKind::Popup => self.popup_frame.replace(frame),
+            FrameKind::Page => {
+                let known = self.viewing(doc) || self.live_pages.iter().any(|p| p.document == doc);
+                let old = self.surfaces.paint(frame, known);
+                if old.is_none() {
+                    self.prune_surfaces(cx);
+                }
+                old
+            }
         };
         if let Some(old) = old {
             cx.drop_image(old.image, None);
@@ -223,7 +285,7 @@ mod tests {
             source: Source::CefPaint,
             origin: None,
             document: Some(doc),
-            popup: false,
+            kind: FrameKind::Page,
             read_us: 0,
             started_us: 0,
         }

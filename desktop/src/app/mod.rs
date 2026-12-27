@@ -221,6 +221,8 @@ impl Shell {
                 mode: Mode::Read,
                 surfaces: surfaces::Surfaces::default(),
                 popup_frame: None,
+                widget: None,
+                ended_widget: 0,
                 popup: None,
                 requested: (0, 0),
                 tools: chrome::reading::Tools::default(),
@@ -475,6 +477,8 @@ struct Shell {
     page: recovery::Connection,
     surfaces: surfaces::Surfaces,
     popup_frame: Option<Update>,
+    widget: Option<Update>,
+    ended_widget: u32,
     popup: Option<chrome::popup::Popup>,
     requested: (u32, u32),
     tools: chrome::reading::Tools,
@@ -1661,6 +1665,10 @@ impl Shell {
                 self.copy_selection(document, request, revision, text, cx);
                 return Ok(());
             }
+            Event::WidgetEnd { document, id } => {
+                self.end_widget(document, id, cx);
+                return Ok(());
+            }
             Event::Popup {
                 document,
                 url,
@@ -2127,6 +2135,9 @@ impl Shell {
         }
         if ctrl && shift && !alt && key == "p" && !self.is_detached(window) {
             return self.show_profiles(window, cx);
+        }
+        if key == "escape" && !ctrl && !alt && self.widget.is_some() {
+            return self.page_key(event, window, cx);
         }
         if self.fullscreen_in(window).is_some() {
             if self.menu_key(key, ctrl || alt, cx) {

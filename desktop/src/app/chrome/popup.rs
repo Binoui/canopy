@@ -104,10 +104,13 @@ impl Shell {
             .as_ref()
             .filter(|f| f.document == Some(p.document));
         let content = div()
+            .relative()
+            .overflow_hidden()
             .w(px(w))
             .h(px(h))
             .when(frame.is_some() && p.hand, |view| view.cursor_pointer())
             .children(frame.map(|f| page_image(f, ObjectFit::Fill)))
+            .children(self.widget_view(p.document, target))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {

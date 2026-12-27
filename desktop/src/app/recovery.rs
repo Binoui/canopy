@@ -275,6 +275,10 @@ impl Shell {
         self.background.helper_lost();
         self.apply_mute();
         self.surfaces.clear(cx);
+        if let Some(frame) = self.widget.take() {
+            cx.drop_image(frame.image, None);
+        }
+        self.ended_widget = 0;
         self.recovery_error(if restart {
             "Chromium stopped. Press Ctrl+R to load the page again."
         } else {

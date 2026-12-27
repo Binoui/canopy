@@ -233,11 +233,25 @@ class Page final : public CefClient,
         return true;
     }
 
+    void OnPopupShow(CefRefPtr<CefBrowser>, bool show) override {
+        EndWidget();
+        const int document = popup_document_ ? popup_document_ : navigation_.document();
+        if (show && document && !closing_) {
+            static int next_id = 0;
+            widget_document_ = document;
+            widget_id_ = ++next_id;
+        }
+    }
+
+    void OnPopupSize(CefRefPtr<CefBrowser>, const CefRect &rect) override {
+        widget_rect_ = rect;
+    }
+
     void OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &, const void *bgra, int width,
                  int height) override {
         if (!CanPaint(type) || !ValidFrame(width, height))
             return;
-        if (!PaintHeader(width, height, false) ||
+        if (!PaintHeader(type, width, height, false) ||
             fwrite(bgra, size_t(width) * height * 4, 1, stdout) != 1 || fflush(stdout)) {
             Close();
         }
@@ -256,7 +270,7 @@ class Page final : public CefClient,
         if (!ValidFrame(rect.width, rect.height) || size.width <= 0 || size.height <= 0 ||
             rect.x < 0 || rect.y < 0 || rect.x > size.width - rect.width || rect.y > size.height - rect.height)
             return;
-        if (!PaintHeader(rect.width, rect.height, true) || fflush(stdout) || !session_.gpu->Paint(info, rect)) {
+        if (!PaintHeader(type, rect.width, rect.height, true) || fflush(stdout) || !session_.gpu->Paint(info, rect)) {
             fprintf(stderr, "CEF GPU frame transfer failed\n");
             session_.failed = true;
             session_.Close();
@@ -361,6 +375,7 @@ class Page final : public CefClient,
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
         if (frame->IsMain() && mode_ == Mode::Popup && !closing_) {
+            EndWidget();
             keyboard_ = {};
             popup_document_ = Navigation::next_document();
             logins_->reset();
@@ -763,6 +778,7 @@ class Page final : public CefClient,
     void Close() {
         if (!closing_ && browser_) {
             closing_ = true;
+            EndWidget();
             files_.cancel();
             if (downloads_)
                 downloads_->active = false;
@@ -863,6 +879,7 @@ class Page final : public CefClient,
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
                                 std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            EndWidget();
             files_.cancel();
             LeaveFullscreen();
             keyboard_ = {};
@@ -1003,22 +1020,41 @@ class Page final : public CefClient,
         navigation_.freeze(browser_, freeze, token);
     }
 
+    void EndWidget() {
+        if (!widget_id_)
+            return;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "widgetend");
+        event->SetInt("document", widget_document_);
+        event->SetInt("id", std::exchange(widget_id_, 0));
+        SendEvent(event);
+        widget_rect_ = {};
+    }
+
     bool CanPaint(PaintElementType type) const {
-        return type == PET_VIEW && !closing_ && (mode_ != Mode::Browser || Visible()) &&
+        if (type == PET_POPUP && (!widget_id_ || widget_rect_.IsEmpty()))
+            return false;
+        return !closing_ && (mode_ != Mode::Browser || Visible()) &&
                !(popup_ && popup_->popup_document_) && (mode_ != Mode::Popup || popup_document_);
     }
 
-    bool PaintHeader(int width, int height, bool accelerated) const {
+    bool PaintHeader(PaintElementType type, int width, int height, bool accelerated) const {
         using namespace std::chrono;
         const uint64_t stamp = duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
         static_assert(std::endian::native == std::endian::little);
         const uint32_t document = popup_document_ ? popup_document_ : navigation_.document();
-        const uint32_t kind = mode_ == Mode::Sites ? 5 : popup_document_ ? 6 : document ? 7 : 2;
+        const uint32_t kind = type == PET_POPUP ? 8 : mode_ == Mode::Sites ? 5 : popup_document_ ? 6 : document ? 7 : 2;
         const uint32_t header[] = {uint32_t(width), uint32_t(height), kind | (accelerated ? 0x100u : 0u), document};
+        if (!fwrite(header, sizeof header, 1, stdout) || !fwrite(&stamp, sizeof stamp, 1, stdout))
+            return false;
+        if (type == PET_POPUP) {
+            const auto &r = widget_rect_;
+            const int32_t widget[] = {widget_id_, r.x, r.y, r.width, r.height};
+            return fwrite(widget, sizeof widget, 1, stdout) == 1;
+        }
         const uint16_t length = origin_.size();
-        return fwrite(header, sizeof header, 1, stdout) == 1 && fwrite(&stamp, sizeof stamp, 1, stdout) == 1 &&
-               (mode_ != Mode::Sites || (fwrite(&length, sizeof length, 1, stdout) == 1 &&
-                                         fwrite(origin_.data(), 1, length, stdout) == length));
+        return mode_ != Mode::Sites || (fwrite(&length, sizeof length, 1, stdout) == 1 &&
+                                       fwrite(origin_.data(), 1, length, stdout) == length);
     }
 
     void RefreshNavigation() {
@@ -1058,6 +1094,7 @@ class Page final : public CefClient,
     }
 
     void Blur() {
+        EndWidget();
         files_.cancel();
         auto host = browser_->GetHost();
         ReleaseAuxiliaryButtons(*host);
@@ -1105,6 +1142,7 @@ class Page final : public CefClient,
     }
 
     void DocumentChanged(int previous) {
+        EndWidget();
         files_.cancel();
         LeaveFullscreen();
         keyboard_ = {};
@@ -1154,6 +1192,8 @@ class Page final : public CefClient,
     int picture_document_ = 0;
     int provisional_document_ = 0;
     int popup_document_ = 0;
+    int widget_id_ = 0, widget_document_ = 0;
+    CefRect widget_rect_;
     bool logins_enabled_ = false;
     bool finding_ = false;
     CefMouseEvent mouse_;
