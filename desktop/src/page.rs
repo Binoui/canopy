@@ -114,6 +114,15 @@ impl HistorySnapshot {
 }
 
 #[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt { default: String },
+    Leave { reload: bool },
+}
+
+#[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
     Text {
@@ -170,6 +179,18 @@ pub enum Event {
     Cursor {
         document: u32,
         hand: bool,
+    },
+    Dialog {
+        document: u32,
+        id: u32,
+        origin: String,
+        message: String,
+        #[serde(flatten)]
+        kind: DialogKind,
+    },
+    DialogEnd {
+        document: u32,
+        id: u32,
     },
     WidgetEnd {
         document: u32,

@@ -10,6 +10,7 @@
 
 #include "audio.h"
 #include "blocking.h"
+#include "dialogs.h"
 #include "downloads.h"
 #include "favicon.h"
 #include "gpu.h"
@@ -127,6 +128,7 @@ class Session final : public CefBaseRefCounted {
 
 class Page final : public CefClient,
                    public CefDialogHandler,
+                   public CefJSDialogHandler,
                    public CefDownloadHandler,
                    public CefFocusHandler,
                    public CefRenderHandler,
@@ -184,6 +186,37 @@ class Page final : public CefClient,
     bool OnSetFocus(CefRefPtr<CefBrowser>, FocusSource) override {
         return !AcceptsInput();
     }
+
+    CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
+
+    bool OnJSDialog(CefRefPtr<CefBrowser>, const CefString &origin, JSDialogType type, const CefString &message,
+                    const CefString &initial, CefRefPtr<CefJSDialogCallback> callback, bool &suppress) override {
+        const int doc = popup_document_ ? popup_document_ : navigation_.document();
+        if (!doc || closing_ || unseen_ || dialogs_.pending()) {
+            suppress = true;
+            return false;
+        }
+        LeaveFullscreen();
+        const char *kind = type == JSDIALOGTYPE_ALERT ? "alert" : type == JSDIALOGTYPE_CONFIRM ? "confirm" : "prompt";
+        dialogs_.open(doc, callback, kind, origin, message, initial);
+        return true;
+    }
+
+    bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser>, const CefString &, bool reload,
+                              CefRefPtr<CefJSDialogCallback> callback) override {
+        const int doc = popup_document_ ? popup_document_ : navigation_.document();
+        if (!doc || closing_ || unseen_) {
+            callback->Continue(true, {});
+            return true;
+        }
+        LeaveFullscreen();
+        dialogs_.cancel();
+        dialogs_.open(doc, callback, "leave", {}, {}, {}, reload || navigation_.reloading(),
+                      navigation_.pending_request());
+        return true;
+    }
+
+    void OnResetDialogState(CefRefPtr<CefBrowser>) override { dialogs_.cancel(); }
 
     CefRefPtr<CefDialogHandler> GetDialogHandler() override { return this; }
 
@@ -375,6 +408,7 @@ class Page final : public CefClient,
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
         if (frame->IsMain() && mode_ == Mode::Popup && !closing_) {
+            dialogs_.cancel();
             EndWidget();
             keyboard_ = {};
             popup_document_ = Navigation::next_document();
@@ -690,6 +724,7 @@ class Page final : public CefClient,
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+        dialogs_.cancel();
         files_.cancel();
         if (blocker_)
             CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
@@ -727,6 +762,7 @@ class Page final : public CefClient,
         if (closing_)
             return;
         LeaveFullscreen();
+        dialogs_.cancel();
         fprintf(stderr, "CEF renderer terminated (%d) %s\n", code, reason.ToString().c_str());
         if (mode_ != Mode::Browser) {
             if (mode_ != Mode::Popup)
@@ -757,6 +793,7 @@ class Page final : public CefClient,
     }
 
     void Retire() {
+        dialogs_.cancel();
         LeaveFullscreen();
         if (closing_ || !browser_ || !downloads_->finish_before_close())
             return Close();
@@ -778,6 +815,7 @@ class Page final : public CefClient,
     void Close() {
         if (!closing_ && browser_) {
             closing_ = true;
+            dialogs_.cancel();
             EndWidget();
             files_.cancel();
             if (downloads_)
@@ -879,6 +917,7 @@ class Page final : public CefClient,
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
                                 std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            dialogs_.cancel();
             EndWidget();
             files_.cancel();
             LeaveFullscreen();
@@ -1012,8 +1051,8 @@ class Page final : public CefClient,
     void Freeze(bool freeze, int token = 0) {
         if (!browser_ || closing_)
             return;
-        if (freeze && (Visible() || downloads_->pending() || navigation_.traversing() || browser_->IsLoading() ||
-                       (audio_ && audio_->playing()))) {
+        if (freeze && (Visible() || dialogs_.pending() || downloads_->pending() || navigation_.traversing() ||
+                       browser_->IsLoading() || (audio_ && audio_->playing()))) {
             navigation_.notify("awake", token);
             return;
         }
@@ -1142,6 +1181,7 @@ class Page final : public CefClient,
     }
 
     void DocumentChanged(int previous) {
+        dialogs_.cancel();
         EndWidget();
         files_.cancel();
         LeaveFullscreen();
@@ -1173,6 +1213,7 @@ class Page final : public CefClient,
     const CefRefPtr<Blocker> blocker_;
     const CefRefPtr<Audio> audio_;
     Navigation navigation_;
+    Dialogs dialogs_;
     FileChooser files_;
     Keyboard keyboard_;
     CefRefPtr<Permissions> permissions_ = new Permissions;
@@ -1380,6 +1421,14 @@ void Session::Input(const std::string &line) {
         CefRefPtr<ImportCookies> job = new ImportCookies(request, flush != 0);
         return job->write(std::string_view(line).substr(offset));
     }
+    if (sscanf(line.c_str(), "dialog %d %d %n", &document, &request, &offset) == 2 && offset > 0) {
+        auto it = parked.find(document);
+        auto page = it == parked.end() ? active : it->second;
+        if (active->popup_ && active->popup_->popup_document_ == document)
+            page = active->popup_;
+        page->dialogs_.reply(document, request, std::string_view(line).substr(offset), page->navigation_);
+        return;
+    }
     if (sscanf(line.c_str(), "files %d %d %n", &document, &request, &offset) == 2) {
         auto page = Focused();
         if (page && page->AcceptsInput() && page->navigation_.document() == document)
@@ -1566,7 +1615,7 @@ void Session::Input(const std::string &line) {
         if (active->navigation_.document() != document)
             return Navigation::reject(request, ERR_FAILED);
         active->restore_y_ = scroll;
-        active->navigation_.load(active->browser_, request, line.substr(offset));
+        active->navigation_.load(active->browser_, request, line.substr(offset), true);
         return;
     }
     const bool unseen = sscanf(line.c_str(), "preload %d %n", &request, &offset) == 1;

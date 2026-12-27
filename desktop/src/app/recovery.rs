@@ -279,6 +279,7 @@ impl Shell {
             cx.drop_image(frame.image, None);
         }
         self.ended_widget = 0;
+        self.dialogs.clear();
         self.recovery_error(if restart {
             "Chromium stopped. Press Ctrl+R to load the page again."
         } else {
