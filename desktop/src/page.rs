@@ -26,13 +26,26 @@ pub enum Source {
     Servo,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameKind {
+    Page,
+    Popup,
+    Widget {
+        id: u32,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
+}
+
 pub struct Update {
     pub image: Arc<RenderImage>,
     pub size: (u32, u32),
     pub source: Source,
     pub origin: Option<String>,
     pub document: Option<u32>,
-    pub popup: bool,
+    pub kind: FrameKind,
     pub read_us: u32,
     pub started_us: u64,
 }
@@ -157,6 +170,10 @@ pub enum Event {
     Cursor {
         document: u32,
         hand: bool,
+    },
+    WidgetEnd {
+        document: u32,
+        id: u32,
     },
     ChooseFiles {
         document: u32,
@@ -348,14 +365,14 @@ impl Record {
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid page event"));
         }
         let kind = word(stream)?;
-        let accelerated = matches!(kind, 0x102 | 0x106 | 0x107);
+        let accelerated = matches!(kind, 0x102 | 0x106..=0x108);
         let kind = if accelerated { kind & !0x100 } else { kind };
         let read_us = word(stream)?;
         let source = match kind {
             0 => Source::WpeShm,
             1 => Source::WpeDmaBuf,
             2 | 5 => Source::CefPaint,
-            6 | 7 if read_us != 0 => Source::CefPaint,
+            6..=8 if read_us != 0 => Source::CefPaint,
             3 | 4 => Source::Servo,
             _ => {
                 return Err(io::Error::new(
@@ -390,6 +407,27 @@ impl Record {
         } else {
             None
         };
+        let frame_kind = match kind {
+            6 => FrameKind::Popup,
+            8 => {
+                let id = word(stream)?;
+                let x = word(stream)? as i32;
+                let y = word(stream)? as i32;
+                let width = word(stream)?;
+                let height = word(stream)?;
+                if id == 0 || width == 0 || height == 0 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid widget"));
+                }
+                FrameKind::Widget {
+                    id,
+                    x,
+                    y,
+                    width,
+                    height,
+                }
+            }
+            _ => FrameKind::Page,
+        };
         let delivery = if accelerated {
             texture(w, h, stream)?
         } else {
@@ -409,9 +447,9 @@ impl Record {
             size: (w, h),
             source,
             origin,
-            document: matches!(kind, 6 | 7).then_some(read_us),
-            popup: kind == 6,
-            read_us: if matches!(kind, 6 | 7) { 0 } else { read_us },
+            document: matches!(kind, 6..=8).then_some(read_us),
+            kind: frame_kind,
+            read_us: if matches!(kind, 6..=8) { 0 } else { read_us },
             started_us: u64::from_le_bytes(stamp),
         }))
     }
@@ -420,20 +458,19 @@ impl Record {
 #[derive(Default)]
 struct PendingFrames(VecDeque<Update>);
 
-const PAGE_AND_POPUP_SLOTS: usize = 3 + 1;
+const FRAME_SLOTS: usize = 3 + 1 + 1;
 
 impl PendingFrames {
     fn push(&mut self, frame: Update) -> bool {
-        if let Some(slot) = self
-            .0
-            .iter_mut()
-            .find(|f| f.document == frame.document && f.popup == frame.popup)
-        {
+        if let Some(slot) = self.0.iter_mut().find(|f| {
+            f.document == frame.document
+                && std::mem::discriminant(&f.kind) == std::mem::discriminant(&frame.kind)
+        }) {
             *slot = frame;
             return false;
         }
         self.0.push_back(frame);
-        if self.0.len() > PAGE_AND_POPUP_SLOTS {
+        if self.0.len() > FRAME_SLOTS {
             self.0.pop_front();
             return false;
         }
@@ -484,7 +521,7 @@ impl Page {
             .stdout(Stdio::piped())
             .spawn()?;
         let mut output = child.stdout.take().unwrap();
-        let (tx, ready) = async_channel::bounded(PAGE_AND_POPUP_SLOTS);
+        let (tx, ready) = async_channel::bounded(FRAME_SLOTS);
         let pending = Arc::new(Mutex::new(PendingFrames::default()));
         let rx = Frames {
             ready,
@@ -676,7 +713,7 @@ mod tests {
         else {
             panic!("missing readback")
         };
-        assert!(fallback.popup);
+        assert_eq!(fallback.kind, FrameKind::Popup);
         assert_eq!(fallback.document, Some(8));
         assert_eq!(fallback.source, Source::CefPaint);
         assert_eq!(fallback.image.as_bytes(0).unwrap(), &[3, 4, 5, 255]);
@@ -696,7 +733,8 @@ mod tests {
             [u32::MAX - 1, u32::MAX, 0x107, 1],
             [1, 1, 6, 0],
             [1, 1, 7, 0],
-            [1, 1, 8, 1],
+            [1, 1, 9, 1],
+            [1, 1, 8, 0],
             [1, 1, 0x107, 0],
             [1, 1, 0x106, 0],
             [1, 1, 0x105, 1],
@@ -707,6 +745,47 @@ mod tests {
             assert!(
                 matches!(Record::read(&mut frame.as_slice()), Err(e) if e.kind() == io::ErrorKind::InvalidData)
             );
+        }
+    }
+
+    #[test]
+    fn widget_bounds_travel_with_pixels_and_textures() {
+        for kind in [8, 0x108] {
+            let bytes = [
+                1u32,
+                1,
+                kind,
+                42,
+                0,
+                0,
+                3,
+                (-5i32) as u32,
+                20,
+                200,
+                80,
+                0xff998877,
+            ]
+            .map(u32::to_le_bytes)
+            .concat();
+            let mut stream = bytes.as_slice();
+            let Record::Frame(frame) =
+                Record::read_with(&mut stream, |_, _, _| Ok(Delivery::Readback)).unwrap()
+            else {
+                panic!("expected widget")
+            };
+            assert_eq!(frame.document, Some(42));
+            assert_eq!(
+                frame.kind,
+                FrameKind::Widget {
+                    id: 3,
+                    x: -5,
+                    y: 20,
+                    width: 200,
+                    height: 80
+                }
+            );
+            assert_eq!(frame.image.as_bytes(0).unwrap(), &[0x77, 0x88, 0x99, 0xff]);
+            assert!(stream.is_empty());
         }
     }
 
@@ -741,7 +820,7 @@ mod tests {
             let Record::Frame(frame) = Record::read(&mut bytes.as_slice()).unwrap() else {
                 panic!("expected popup")
             };
-            assert_eq!(frame.popup, kind == 6);
+            assert_eq!(frame.kind == FrameKind::Popup, kind == 6);
             assert_eq!(frame.document, Some(42));
             assert_eq!(frame.read_us, 0);
         }
