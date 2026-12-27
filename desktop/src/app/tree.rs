@@ -679,11 +679,11 @@ impl Tree {
 }
 
 impl View {
-    pub fn queue(&self, browser: &mut Browser, url: Url) -> Result<()> {
-        if let Some(doc) = self.current() {
-            browser.queue_from_document(&self.navigation, doc, url, "")?;
-        }
-        Ok(())
+    pub fn queue(&self, browser: &mut Browser, url: Url, text: &str) -> Result<Option<VisitId>> {
+        let Some(doc) = self.current() else {
+            return Ok(None);
+        };
+        browser.queue_from_document(&self.navigation, doc, url, text)
     }
 
     pub fn request(
@@ -925,8 +925,37 @@ impl Tree {
         Ok(Some((deleted, landing)))
     }
 
-    pub fn queue(&mut self, url: Url) -> Result<()> {
-        self.view.queue(&mut self.browser, url)
+    pub fn queue(&mut self, url: Url) -> Result<Option<VisitId>> {
+        self.queue_link(url, "")
+    }
+
+    pub fn queue_link(&mut self, url: Url, text: &str) -> Result<Option<VisitId>> {
+        self.view.queue(&mut self.browser, url, text)
+    }
+
+    /// Records where a page nobody has opened yet is now, including its own redirects. It stays
+    /// waiting, and the page being read stays selected.
+    pub fn arrive_unseen(
+        &mut self,
+        visit: VisitId,
+        document: u32,
+        url: Url,
+        snapshot: &HistorySnapshot,
+    ) -> Result<Document> {
+        let mut view = View::default();
+        self.browser.restore(&mut view.navigation, visit)?;
+        view.arrive(
+            &mut self.browser,
+            Visibility::Hidden,
+            Arrival {
+                owner: None,
+                document,
+                target: Some(Target::Load { scroll: 0 }),
+                url,
+                snapshot,
+            },
+        )?;
+        view.navigation.current.context("The page did not arrive.")
     }
 
     pub fn forest(&self) -> Result<ForestProjection> {

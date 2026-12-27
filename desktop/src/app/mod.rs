@@ -1,4 +1,5 @@
 mod address;
+mod background;
 mod blocking;
 mod chrome;
 mod cli;
@@ -171,6 +172,7 @@ impl Shell {
             Shell::watch_live_pages(cx);
             let focus = cx.focus_handle();
             focus.focus(window, cx);
+            let waiting = chrome::waiting::WaitingWindow::load(&dir);
             let mut app = Shell {
                 main_window: window.window_handle(),
                 host,
@@ -225,6 +227,8 @@ impl Shell {
                 menu: None,
                 mute: canopy::browser::MutePolicy::default(),
                 live_pages: Vec::new(),
+                background: background::Background::new(),
+                waiting,
                 next_request: 0,
                 loading: None,
                 document: None,
@@ -476,6 +480,8 @@ struct Shell {
     menu: Option<chrome::menu::Menu>,
     mute: canopy::browser::MutePolicy,
     live_pages: Vec<LivePage>,
+    background: background::Background,
+    waiting: chrome::waiting::WaitingWindow,
     next_request: u32,
     loading: Option<Load>,
     document: Option<u32>,
@@ -643,7 +649,8 @@ impl Shell {
         for i in 0..self.live_pages.len() {
             let page = &self.live_pages[i];
             let doc = page.document;
-            let hidden = !self.viewing(doc) && !page.playing && !self.in_use(doc);
+            let silent = !page.playing || self.unseen(doc).is_some();
+            let hidden = !self.viewing(doc) && silent && !self.in_use(doc);
             check_memory |= hidden;
             let idle = hidden && !self.notifications_enabled(page);
             let state = &mut self.live_pages[i].idle;
@@ -668,9 +675,7 @@ impl Shell {
     }
 
     fn watch_live_pages(cx: &mut Context<Self>) {
-        use canopy::budget::{self, Budget, Droppable};
         use std::time::Duration;
-        let budget = Budget::of_machine().ok();
         let grace = Duration::from_secs(
             std::env::var("CANOPY_FREEZE_AFTER_SECS")
                 .ok()
@@ -680,44 +685,14 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             loop {
                 async_io::Timer::after(std::time::Duration::from_secs(2)).await;
-                let Ok(needed) = this.update(cx, |s, _| s.reconcile_idle(grace)) else {
-                    return;
-                };
-                let Some(budget) = budget.filter(|_| needed) else {
-                    continue;
-                };
-                let Ok(used) = cx.background_spawn(async { budget::measure() }).await else {
-                    continue;
-                };
-                if used <= budget.bytes() {
-                    continue;
-                }
-                let _ = this.update(cx, |s, cx| {
-                    if s.loading.is_some() {
-                        return;
-                    }
-                    let pages = s
-                        .live_pages
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, p)| !s.viewing(p.document) && !s.in_use(p.document))
-                        .map(|(index, p)| Droppable {
-                            page: p.document,
-                            last_shown: index as u64,
-                            never_seen: false,
-                            audible: p.playing,
-                            standing: s
-                                .forest
-                                .standing(p.committed.visit)
-                                .unwrap_or(canopy::browser::Standing::Archived),
-                        })
-                        .collect::<Vec<_>>();
-                    if let Some(document) = budget::next_to_drop(used, budget, &pages) {
-                        s.end_document(document, cx);
-                        s.prune_surfaces(cx);
-                        s.page.send(format!("discard {document}"));
+                let updated = this.update(cx, |s, cx| {
+                    if s.reconcile_idle(grace) | s.wants_memory() {
+                        s.sample_memory(cx);
                     }
                 });
+                if updated.is_err() {
+                    return;
+                }
             }
         })
         .detach();
@@ -782,6 +757,7 @@ impl Shell {
         {
             self.cancel();
         }
+        self.prune_background();
         self.rebuild();
         self.update_results()
     }
@@ -1182,6 +1158,7 @@ impl Shell {
                 }
                 self.loading = Some(
                     self.take_peer_restore()
+                        .or_else(|| self.take_background_load())
                         .unwrap_or_else(|| self.start_load(url, target)),
                 );
                 if let Some(load) = &mut self.loading {
@@ -1360,7 +1337,7 @@ impl Shell {
         {
             page.history.confirmed_get = false;
         }
-        if self.observe_reference(&event, cx) {
+        if self.observe_background(&event, cx)? || self.observe_reference(&event, cx) {
             return Ok(());
         }
         match self.observe_peer(&event, cx) {
@@ -1699,12 +1676,16 @@ impl Shell {
                 self.panes.link = canopy::address::web_url(&url).ok();
                 return Ok(());
             }
-            Event::Queue { document, url }
-                if self.document == Some(document) && self.loading.is_none() =>
-            {
+            Event::Queue {
+                document,
+                url,
+                text,
+            } if self.document == Some(document) && self.loading.is_none() => {
                 if let Ok(url) = canopy::address::web_url(&url) {
-                    self.tree.queue(url)?;
+                    let visit = self.tree.queue_link(url, &text)?;
+                    self.queued(visit, true, cx)?;
                 }
+                return Ok(());
             }
             Event::Menu {
                 document,
@@ -2753,6 +2734,7 @@ impl Render for Shell {
             })
             .child(surface)
             .child(Self::rail_panel(side > 0., cx))
+            .children(self.waiting_window(window, cx))
             .children(self.placement_menu(window, cx))
             .children(self.reading_panel(cx))
             .children(self.popup_view(window, cx))

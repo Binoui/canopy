@@ -18,6 +18,15 @@ Click **New tree** or press **Ctrl+N** to start a fresh tree. Click **+** on a t
 
 Middle-click or **Ctrl+click** a link to open a linked tab in the background. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened.
 
+The page you are reading stays in front, and a small window at the top right lists the tree's waiting pages. It folds after a few seconds into a button with their icons and a count. Point at the button to see the list again:
+
+- Click a page to open it. Rest the pointer on it to see a picture first.
+- Click **Open beside**, or drag the page out of the list, to read it next to the current one.
+- Click **×** to close it.
+- Click the pin to keep the window open.
+
+Canopy loads up to three of these pages at a time, muted, while memory allows. They cannot open dialogs or start downloads until you open them. Links saved with **Read later**, and links left waiting when Canopy last closed, load when you open them.
+
 The arrow on a tab folds its linked tabs. Hover over the folded row to see their titles. Click the title to resume reading. Use **Find** at the top of the sidebar to search by tree, session, or page name.
 
 ### Add a note or an image
@@ -315,7 +324,7 @@ Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu
 
 Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
 
-With `jq` installed, run `desktop/check-session-tabs` to check navigation, background tabs, the launcher, folding, ungrouping and restart. It also checks that Undo restores moved and detached branches and that Ctrl+Shift+T reopens the last closed tab. Run `desktop/check-sessions` to check renaming, reordering tabs, grouping independent trees, hiding tabs, and restoring them after a restart in a private profile. Run `desktop/check-workspace` for the third pane, map, keyboard focus, and Undo. Run `desktop/check-window-map` for input in the uncovered window.
+With `jq` installed, run `desktop/check-session-tabs` to check navigation, background tabs, the launcher, folding, ungrouping and restart. It also checks that Undo restores moved and detached branches and that Ctrl+Shift+T reopens the last closed tab. Run `desktop/check-waiting-window` to check background loading and the window of waiting pages. Run `desktop/check-sessions` to check renaming, reordering tabs, grouping independent trees, hiding tabs, and restoring them after a restart in a private profile. Run `desktop/check-workspace` for the third pane, map, keyboard focus, and Undo. Run `desktop/check-window-map` for input in the uncovered window.
 
 Run `desktop/check-pane-restore` to verify page order, focus, widths and request counts across restarts. It also checks that quitting while a third page is still reopening preserves that pane and its focus.
 

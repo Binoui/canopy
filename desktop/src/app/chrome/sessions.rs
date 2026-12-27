@@ -13,7 +13,7 @@ const ROW_HEIGHT: f32 = 32.;
 const ACTION_WIDTH: f32 = 23.;
 const ACTION_GAP: f32 = 3.;
 
-fn spring(target: impl Into<AnimationPhase>) -> SpringAnimation<AnimationPhase> {
+pub(super) fn spring(target: impl Into<AnimationPhase>) -> SpringAnimation<AnimationPhase> {
     SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(target.into())
 }
 
@@ -601,7 +601,7 @@ impl Shell {
             .child(editor(input, "Use original name", cx))
     }
 
-    fn close_item(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
+    pub(super) fn close_item(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
         self.pending_page = None;
         if matches!(self.mode, Mode::Tab(_) | Mode::Row { .. }) {
             self.mode = Mode::Read;

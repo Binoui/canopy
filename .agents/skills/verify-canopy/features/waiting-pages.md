@@ -1,14 +1,14 @@
 # Background tabs and waiting pages
 
-A queued link appears as another tab with a waiting dot. The current page stays in front until you switch.
+A queued link appears as another tab with a waiting dot, and in the window that hangs from the waiting button at the top right. It loads behind the current page, which stays in front until you switch.
 
 ## Sub-features
 
-Queue a link, switch tabs and mark the page opened.
+Queue a link, switch tabs and mark the page opened. Load the page behind the current one. Preview, open, open beside, drag or close it from the window, and pin the window.
 
 ## How to get to it (user POV)
 
-Middle-click or Ctrl+click a web link, or choose Read later from its menu. Click the new row or use Ctrl+Tab.
+Middle-click or Ctrl+click a web link, or choose Read later from its menu. Click the new row, use Ctrl+Tab, or click it in the window. Point at the waiting button to bring the window back after it folds.
 
 ## Driving it with canopy-verify
 
@@ -20,4 +20,6 @@ Preconditions: GPUI. Start a fresh session with `$V open "$($V url Waiting)"`. W
 
 ## Gotchas
 
-Ctrl+Tab cycles visible tabs. Use a two-tab session to make the destination predictable. For Ctrl+click and closing a background row, run `desktop/check-session-tabs`.
+Ctrl+Tab cycles visible tabs. Use a two-tab session to make the destination predictable. For Ctrl+click and closing a background row, run `desktop/check-session-tabs`. For the window and background loading, run `desktop/check-waiting-window`.
+
+The window folds about four seconds after a link arrives and stays folded if it would cover that link. Read later and pages left waiting by an earlier run stay unloaded until opened.

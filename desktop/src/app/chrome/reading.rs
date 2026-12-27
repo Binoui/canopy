@@ -273,6 +273,11 @@ impl Shell {
         true
     }
 
+    /// Whether the find bar or a message has the corner under the toolbar.
+    pub(super) fn panel_at_top(&self) -> bool {
+        self.tools.find.is_some() || matches!(self.tools.notice, Some(Notice::Message(_)))
+    }
+
     pub(crate) fn reading_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
         if self.mode.overlay()
             && !(matches!(self.mode, Mode::Find(_))

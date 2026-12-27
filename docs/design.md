@@ -559,6 +559,13 @@ title and favicon while preserving NULL opened_at, selection, last visit and the
 arrival log. The existing coalesced chrome refresh reads committed background
 visits into ChromeFrame::loaded; destruction clears the mark without losing metadata.
 
+The GPUI desktop keeps the same admission rules in `desktop/src/app/background.rs`. The CEF
+helper holds the never-seen page: it allows the page's own redirects and icon, refuses
+downloads and dialogs, and sends one picture per document for the preview. Opening a page
+that is still loading takes over that load. The waiting window (`chrome/waiting.rs`) hangs
+from a button that exists only while the current tree has waiting pages. It never takes
+focus, folds after four seconds, and stays folded when it would cover the link just used.
+
 Opening a committed background page selects and shows the same view immediately,
 records its first opening and arrival, unmutes it and stamps last shown. Opening
 before commit transfers the same view to the candidate slot and uses the ordinary

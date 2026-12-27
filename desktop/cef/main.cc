@@ -62,6 +62,15 @@ bool ReferenceInput(std::string_view action) {
            action == "right" || action == "middle";
 }
 
+// Search results put the title in a heading, followed by the site's address.
+constexpr char link_text_script[] = R"js((url => {
+    const links = [...document.querySelectorAll('a:hover'), ...document.links];
+    const link = links.find(a => a.href === url) ?? document.querySelector('a:hover');
+    const lines = [link?.querySelector('h1,h2,h3,h4')?.innerText, link?.innerText,
+                   link?.getAttribute('aria-label'), link?.querySelector('img[alt]')?.alt, link?.title];
+    return lines.flatMap(text => (text ?? '').split('\n')).map(text => text.trim()).find(Boolean)?.slice(0, 200) ?? '';
+}))js";
+
 std::string RestoreScroll(int y) {
     return R"js((target => {
         const cancel = new AbortController();
@@ -332,7 +341,22 @@ class Page final : public CefClient,
     }
 
     void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser, int id, bool ok, const void *data, size_t size) override {
-        navigation_.result(browser, id, ok, data, size);
+        if (id != picture_method_ && !links_.contains(id))
+            return navigation_.result(browser, id, ok, data, size);
+        auto value = ok ? CefParseJSON(data, size, JSON_PARSER_RFC) : nullptr;
+        auto reply = value ? value->GetDictionary() : nullptr;
+        if (id != picture_method_) {
+            auto result = reply ? reply->GetDictionary("result") : nullptr;
+            return SendLink(id, result ? result->GetString("value") : CefString());
+        }
+        picture_method_ = 0;
+        if (!reply || !unseen_ || picture_document_ != navigation_.document())
+            return;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "picture");
+        event->SetInt("document", picture_document_);
+        event->SetString("jpeg", reply->GetString("data"));
+        SendEvent(event);
     }
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
@@ -358,6 +382,8 @@ class Page final : public CefClient,
     }
 
     void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool loading, bool, bool) override {
+        if (!loading)
+            SchedulePicture(400, true);
         if (blocker_ && !loading)
             CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
     }
@@ -424,7 +450,9 @@ class Page final : public CefClient,
         if (mode_ == Mode::Browser) {
             if (session_.transfers.contains(browser->GetIdentifier()))
                 return url != "about:blank";
-            if (closing_ || (!Visible() && !navigation_.traversing() && session_.parked.contains(navigation_.document())) ||
+            // A page nobody has opened yet can still follow its own redirects.
+            if (closing_ ||
+                (!Visible() && !unseen_ && !navigation_.traversing() && session_.parked.contains(navigation_.document())) ||
                 !navigation_.allow(browser, request, redirect))
                 return true;
             files_.cancel();
@@ -447,7 +475,26 @@ class Page final : public CefClient,
         event->SetString("event", "queue");
         event->SetInt("document", navigation_.document());
         event->SetString("url", url);
-        SendEvent(event);
+        auto address = CefValue::Create();
+        address->SetString(url);
+        auto params = CefDictionaryValue::Create();
+        params->SetString("expression", std::string(link_text_script) + "(" +
+                                            CefWriteJSON(address, JSON_WRITER_DEFAULT).ToString() + ")");
+        params->SetBool("returnByValue", true);
+        const int method = browser_->GetHost()->ExecuteDevToolsMethod(0, "Runtime.evaluate", params);
+        if (!method)
+            return SendEvent(event);
+        links_.emplace(method, event);
+        // A busy page can delay its answer. The link matters more than its name.
+        CefPostDelayedTask(TID_UI, base::BindOnce(&Page::SendLink, CefRefPtr<Page>(this), method, CefString()), 150);
+    }
+
+    void SendLink(int method, const CefString &text) {
+        auto link = links_.extract(method);
+        if (!link)
+            return;
+        link.mapped()->SetString("text", text);
+        SendEvent(link.mapped());
     }
 
     bool OnOpenURLFromTab(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, const CefString &url,
@@ -546,7 +593,7 @@ class Page final : public CefClient,
                 break;
             }
         }
-        if (favicon_requested_ && Visible())
+        if (favicon_requested_ && (Visible() || unseen_))
             RequestFavicon();
     }
 
@@ -1019,6 +1066,39 @@ class Page final : public CefClient,
         host->SetFocus(false);
     }
 
+    // The first showing ends the limits on a page loaded behind the one being read.
+    void Seen() {
+        if (!std::exchange(unseen_, false))
+            return;
+        if (audio_)
+            audio_->mute(false);
+    }
+
+    void SchedulePicture(int delay_ms, bool loaded) {
+        if (unseen_ && !closing_ && navigation_.document())
+            CefPostDelayedTask(TID_UI, base::BindOnce(&Page::TakePicture, CefRefPtr<Page>(this), navigation_.document(), loaded),
+                               delay_ms);
+    }
+
+    void TakePicture(int document, bool loaded) {
+        if (!unseen_ || closing_ || !browser_ || picture_method_ || document != navigation_.document() ||
+            (picture_document_ == document && !loaded))
+            return;
+        constexpr double picture_width = 560;
+        auto clip = CefDictionaryValue::Create();
+        clip->SetInt("x", 0);
+        clip->SetInt("y", 0);
+        clip->SetInt("width", viewport_.width);
+        clip->SetInt("height", std::min(viewport_.height, viewport_.width * 9 / 14));
+        clip->SetDouble("scale", std::min(1., picture_width / (viewport_.width * viewport_.DeviceScale())));
+        auto params = CefDictionaryValue::Create();
+        params->SetString("format", "jpeg");
+        params->SetInt("quality", 75);
+        params->SetDictionary("clip", clip);
+        picture_document_ = document;
+        picture_method_ = browser_->GetHost()->ExecuteDevToolsMethod(0, "Page.captureScreenshot", params);
+    }
+
     void LeaveFullscreen(bool will_cause_resize = false) {
         if (browser_ && !closing_ && browser_->GetHost()->IsFullscreen())
             browser_->GetHost()->ExitFullscreen(will_cause_resize);
@@ -1043,6 +1123,10 @@ class Page final : public CefClient,
             audio_->document(document);
         permissions_->document(document);
         logins_->reset();
+        // A screenshot of the previous document may never answer.
+        picture_method_ = 0;
+        // Some pages never stop loading.
+        SchedulePicture(6000, false);
     }
 
     Session &session_;
@@ -1064,6 +1148,10 @@ class Page final : public CefClient,
     CefString favicon_;
     bool favicon_requested_ = false;
     CefRefPtr<Page> opener_, popup_;
+    std::map<int, CefRefPtr<CefDictionaryValue>> links_;
+    bool unseen_ = false;
+    int picture_method_ = 0;
+    int picture_document_ = 0;
     int provisional_document_ = 0;
     int popup_document_ = 0;
     bool logins_enabled_ = false;
@@ -1122,6 +1210,7 @@ void Session::SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page) {
         old->browser_->GetHost()->WasHidden(true);
     }
     if (show) {
+        page->Seen();
         page->Freeze(false);
         auto host = page->browser_->GetHost();
         host->WasHidden(false);
@@ -1157,6 +1246,7 @@ void Session::Reference(int document) {
 }
 
 void Session::Select(CefRefPtr<Page> next, int peer) {
+    next->Seen();
     next->Freeze(false);
     const bool visible = next->Visible();
     native = false;
@@ -1209,7 +1299,11 @@ void Session::ViewInput(std::string_view command, std::string_view args) {
         return active->popup_->Input("resize " + std::string(rest + 1, end));
     auto it = parked.find(document);
     auto page = it == parked.end() ? active : it->second;
-    if (!document || page->navigation_.document() != document || !page->Visible() || !page->browser_ || page->closing_)
+    if (!document || page->navigation_.document() != document || !page->browser_ || page->closing_)
+        return;
+    if (command == "favicon" && page->unseen_)
+        return page->RequestFavicon();
+    if (!page->Visible())
         return;
     if (rest == end) {
         if (command == "refocus" && page == reference && !active->popup_)
@@ -1415,6 +1509,18 @@ void Session::Input(const std::string &line) {
         SendEvent(event);
         return;
     }
+    if (sscanf(line.c_str(), "park %d", &document) == 1) {
+        if (auto page = Take(document); page && page->browser_ && !page->closing_)
+            parked.emplace(page->navigation_.document(), page);
+        return;
+    }
+    if (sscanf(line.c_str(), "claim %d", &request) == 1) {
+        if (auto it = provisional.find(request); it != provisional.end()) {
+            it->second->Seen();
+            it->second->downloads_->active = true;
+        }
+        return;
+    }
     int scroll;
     if (sscanf(line.c_str(), "reload %d %d %d %n", &request, &document, &scroll, &offset) == 3 && request > 0) {
         if (active->navigation_.document() != document)
@@ -1423,8 +1529,13 @@ void Session::Input(const std::string &line) {
         active->navigation_.load(active->browser_, request, line.substr(offset));
         return;
     }
-    if (sscanf(line.c_str(), "open %d %d %n", &request, &scroll, &offset) != 2 || request <= 0)
+    const bool unseen = sscanf(line.c_str(), "preload %d %n", &request, &offset) == 1;
+    if (unseen)
+        scroll = 0;
+    else if (sscanf(line.c_str(), "open %d %d %n", &request, &scroll, &offset) != 2)
         return active->Input(line);
+    if (request <= 0)
+        return;
 
     if (provisional.contains(request))
         return;
@@ -1436,6 +1547,15 @@ void Session::Input(const std::string &line) {
         provisional.erase(request);
         Navigation::reject(request, ERR_FAILED);
         return;
+    }
+    if (unseen) {
+        page->unseen_ = true;
+        page->downloads_->active = false;
+        if (page->audio_)
+            page->audio_->mute(true);
+        page->browser_->GetHost()->WasHidden(true);
+        if (!theme_.empty())
+            page->Input(theme_);
     }
     page->restore_y_ = scroll;
     if (!page->navigation_.load(page->browser_, request, line.substr(offset))) {

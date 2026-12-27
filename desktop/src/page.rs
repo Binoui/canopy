@@ -225,6 +225,12 @@ pub enum Event {
     Queue {
         document: u32,
         url: String,
+        #[serde(default)]
+        text: String,
+    },
+    Picture {
+        document: u32,
+        jpeg: String,
     },
     Selected {
         request: u32,
