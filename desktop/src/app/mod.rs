@@ -192,6 +192,7 @@ impl Shell {
                 agent_writes: canopy::agent::Switch::load(&dir),
                 text_reads: Default::default(),
                 remember_pages,
+                clearing: Default::default(),
                 theme,
                 themes: chrome::Themes::load(&dir),
                 blocking,
@@ -458,6 +459,7 @@ struct Shell {
     agent_writes: canopy::agent::Switch,
     text_reads: session::TextReads,
     remember_pages: bool,
+    clearing: chrome::settings::data::Status,
     tree: Tree,
     replication: replication::Session,
     imports: imports::Imports,
@@ -1395,6 +1397,10 @@ impl Shell {
                 capture,
             } => {
                 self.receive_page_text(document, request, capture);
+                return Ok(());
+            }
+            Event::Cleared { request, success } => {
+                self.cleared(request, success);
                 return Ok(());
             }
             Event::Cookies { request, success } => {

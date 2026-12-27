@@ -10,6 +10,7 @@
 
 #include "audio.h"
 #include "blocking.h"
+#include "browsing_data.h"
 #include "dialogs.h"
 #include "downloads.h"
 #include "favicon.h"
@@ -104,6 +105,7 @@ class Session final : public CefBaseRefCounted {
     std::map<int, CefRefPtr<Page>> provisional;
     std::map<int, CefRefPtr<Page>> parked;
     std::map<int, CefRefPtr<Page>> transfers;
+    CefRefPtr<BrowsingData> clearing;
     int live = 0;
     bool failed = false;
 
@@ -1421,6 +1423,10 @@ void Session::Input(const std::string &line) {
             reference->Input(line);
     }
     int document, request, muted, offset = 0;
+    if (sscanf(line.c_str(), "clear-data %d %n", &request, &offset) == 1 && request > 0) {
+        clearing = new BrowsingData(live, request);
+        return clearing->start(std::string_view(line).substr(offset));
+    }
     int flush;
     if (sscanf(line.c_str(), "cookies %d %d %n", &request, &flush, &offset) == 2 && request > 0) {
         CefRefPtr<ImportCookies> job = new ImportCookies(request, flush != 0);
@@ -1666,6 +1672,8 @@ void Session::Input(const std::string &line) {
 }
 
 void Session::Close() {
+    if (clearing)
+        clearing->finish(false);
     for (auto &[id, page] : std::exchange(provisional, {}))
         page->Close();
     companion = reference = nullptr;

@@ -16,6 +16,7 @@ pub mod naming;
 pub mod palette;
 pub mod profiles;
 pub mod session;
+pub mod site_data;
 pub mod suggest;
 pub mod views;
 

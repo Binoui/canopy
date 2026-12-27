@@ -10,11 +10,16 @@ case "${1:-}" in
 esac
 display=()
 storage=()
+extensions=()
 audio=(--mute-audio)
 if [[ ${1:-} == --canopy || ${1:-} == --import-gtk || ${1:-} == --import-storage ]]; then
     [[ ${CANOPY_WEB_DIR:-} == /* && -d $CANOPY_WEB_DIR && ! -L $CANOPY_WEB_DIR ]] || exit 2
-    if [[ ${1:-} == --canopy ]]; then audio=(); fi
-    storage=(--bind "$CANOPY_WEB_DIR" /tmp/probe/profile)
+    if [[ ${1:-} == --canopy ]]; then
+        audio=()
+        extensions=(--load-extension=/browsing-data)
+        storage+=(--ro-bind "$PWD/cef/browsing-data" /browsing-data)
+    fi
+    storage+=(--bind "$CANOPY_WEB_DIR" /tmp/probe/profile)
     if [[ ${1:-} == --canopy && -n ${CANOPY_INCOMING_DIR:-} ]]; then
         [[ $CANOPY_INCOMING_DIR == /* && -d $CANOPY_INCOMING_DIR && ! -L $CANOPY_INCOMING_DIR ]] || exit 2
         storage+=(--bind "$CANOPY_INCOMING_DIR" /tmp/probe/incoming)
@@ -42,5 +47,5 @@ else
 fi
 exec linux/sandbox "$mode" "${display[@]}" "${storage[@]}" \
     --ro-bind "$PWD/target/cef/runtime" /app \
-    /app/cef-page "$@" "${graphics[@]}" --disable-features="$disabled" --disable-background-networking \
+    /app/cef-page "$@" "${extensions[@]}" "${graphics[@]}" --disable-features="$disabled" --disable-background-networking \
     --disable-component-update --no-first-run --no-default-browser-check "${audio[@]}"

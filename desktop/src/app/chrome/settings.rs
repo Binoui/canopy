@@ -1,3 +1,4 @@
+pub(crate) mod data;
 mod themes;
 
 use super::*;
@@ -13,6 +14,7 @@ use canopy::{
 pub(crate) struct Form {
     focus: Field,
     themes: Option<themes::Editor>,
+    data: Option<data::Data>,
     profiles: Vec<DiscoveredProfile>,
     providers: Vec<(String, ConfiguredProvider)>,
     permissions: Vec<(WebOrigin, SitePermissionEntry)>,
@@ -38,6 +40,7 @@ enum Field {
     Downloads,
     ClearImages,
     Remember,
+    BrowsingData,
     Import(usize),
     Permission(usize),
 }
@@ -64,8 +67,10 @@ enum Choice {
     Download(ImageDownload),
     ClearImages,
     Remember,
+    BrowsingData,
     Import(usize),
     Revoke(usize),
+    Data(data::Action),
 }
 
 impl Shell {
@@ -93,6 +98,7 @@ impl Shell {
         self.mode = Mode::Settings(Box::new(Form {
             focus: Field::Theme,
             themes: None,
+            data: None,
             providers,
             profiles: import::discover_profiles(),
             permissions: self
@@ -173,6 +179,21 @@ impl Shell {
                 self.tree.browser.clear_image_cache()?;
                 self.notice("Cleared cached images.".into());
             }
+            Choice::BrowsingData => {
+                form.focus = Field::BrowsingData;
+                if matches!(self.clearing, data::Status::Finished(_)) {
+                    self.clearing = data::Status::Idle;
+                }
+                let site = self
+                    .tree
+                    .location()
+                    .filter(|_| {
+                        self.document.is_some() && self.loading.is_none() && self.error.is_none()
+                    })
+                    .and_then(WebOrigin::of);
+                form.data = Some(data::Data::new(site));
+            }
+            Choice::Data(action) => self.data_action(action),
             Choice::Remember => {
                 form.focus = Field::Remember;
                 self.tree
@@ -267,6 +288,9 @@ impl Shell {
         {
             return self.theme_key(event, cx);
         }
+        if matches!(&self.mode, Mode::Settings(form) if form.data.is_some()) {
+            return self.data_key(event, cx);
+        }
         if key.key == "escape" {
             return self.dismiss(cx);
         }
@@ -298,6 +322,7 @@ impl Shell {
                 Downloads,
                 ClearImages,
                 Remember,
+                BrowsingData,
             ];
             fields.extend((0..form.profiles.len()).map(Import));
             fields.extend((0..form.permissions.len()).map(Permission));
@@ -360,6 +385,7 @@ impl Shell {
             Manage => Choice::Manage,
             PageWindows => Choice::PageWindows,
             Remember => Choice::Remember,
+            BrowsingData => Choice::BrowsingData,
             AgentWrites if matches!(name, "enter" | "space") => Choice::AgentWrites,
             AgentWrites => return,
             ImageSync if matches!(name, "enter" | "space") => Choice::ImageSync,
@@ -392,6 +418,9 @@ impl Shell {
         let c = colors(cx);
         if let Some(editor) = &form.themes {
             return editor.panel(cx);
+        }
+        if let Some(data) = &form.data {
+            return data.panel(&self.clearing, cx);
         }
         let engine = self.search_engine.get();
         let search_title = match engine {
@@ -625,6 +654,19 @@ impl Shell {
                     "Save page text for search. Turning this off keeps text you already saved.",
                 )),
         );
+        panel = panel.child(
+            form.section(BrowsingData, "Browsing data", cx)
+                .child(choice(
+                    "Clear browsing data…",
+                    false,
+                    Choice::BrowsingData,
+                    cx,
+                ))
+                .child(
+                    c.muted()
+                        .child("Remove cookies, cache, or site storage for one site or all sites."),
+                ),
+        );
         if form.profiles.is_empty() {
             panel = panel.child(
                 frame()
@@ -789,6 +831,9 @@ fn choice(
         })
         .when_some(
             match action {
+                Choice::Data(
+                    data::Action::Cookies | data::Action::Cache | data::Action::Storage,
+                ) if active => Some("task"),
                 Choice::Theme(ThemeMode::Dark) => Some("moon"),
                 Choice::Theme(ThemeMode::Light) => Some("sun"),
                 Choice::Theme(ThemeMode::System) => Some("monitor"),
