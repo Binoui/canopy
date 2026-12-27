@@ -1,0 +1,6 @@
+{
+  "manifest_version": 3,
+  "name": "Canopy browsing data",
+  "version": "1",
+  "permissions": ["browsingData"]
+}

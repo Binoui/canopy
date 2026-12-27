@@ -138,6 +138,10 @@ pub enum Event {
         request: u32,
         text: String,
     },
+    Cleared {
+        request: u32,
+        success: bool,
+    },
     Cookies {
         request: u32,
         success: bool,
