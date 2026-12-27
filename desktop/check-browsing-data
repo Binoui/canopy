@@ -3,9 +3,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 V=$PWD/.agents/skills/verify-canopy/scripts/canopy-verify
 export CANOPY_BLOCKLISTS=""
-CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860)
-export CANOPY_RUN
-trap '"$V" cleanup' EXIT
+if [[ ${1:-} == all ]]; then
+    source desktop/check-profile.sh
+    [[ -n ${secret_pid:-} ]] || private_keyring
+    "$V" start
+else
+    CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860)
+    export CANOPY_RUN
+    trap '"$V" cleanup' EXIT
+fi
 "$V" doctor
 source "$CANOPY_RUN/run.env"
 profile=$RUN/data
@@ -26,21 +32,100 @@ visit() {
 }
 settings() {
     key ctrl+comma
-    key Down Down Down Down Down Down Down Down Down Down Down Down Down Return
+    key Down Down Down Down Down Down Down Down Down Down Down Down Down
+    "$V" shot settings window
+    key Return
 }
 a=127.0.0.1
 b=localhost
 visit "$b" seed 1111111
 visit "$a" seed 1111111
 echo 'PASS two sites with cookies, HttpOnly, HTTP cache, localStorage, IndexedDB, Cache Storage and a worker'
+confirm() {
+    key Tab Return
+    sleep .7
+    "$V" shot "$1" window
+    key Escape Escape
+}
+if [[ ${1:-} == categories ]]; then
+    settings
+    key Down Down space Down space Down Return
+    confirm cookies
+    visit "$a" probe 0011111
+    visit "$b" probe 1111111
+    echo 'PASS cookies only'
+    visit "$a" seed 1111111
+    settings
+    key Down space Down space Down Down Return
+    confirm storage
+    visit "$a" probe 1110000
+    visit "$b" probe 1111111
+    echo 'PASS site storage only'
+    settings
+    key Down space Down Down space Down Return
+    confirm cache
+    visit "$b" probe 1101111
+    visit "$a" probe 1110000
+    echo 'PASS cache only'
+    exit 0
+fi
+if [[ ${1:-} == all ]]; then
+    export DISPLAY="$DISPLAY_NUM"
+    xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+    "$V" resize 1280 800
+    key ctrl+d
+    key ctrl+comma
+    key Down Down Down Down Down Down Return
+    "$V" click 1095 134
+    "$V" type "http://$a:$PORT"
+    key Tab
+    "$V" type tester
+    key Tab
+    "$V" type fixture-secret
+    key Return
+    "$V" shot vault window
+    key Escape Escape
+    for marker in gtk-cookies-imported gtk-storage-imported; do
+        printf 'imported' > "$profile/$marker"
+    done
+    login() { sqlite3 -readonly "$profile/logins.sqlite3" "select count(*) from items where kind='login' and gone_ms is null"; }
+    [[ $(login) == 1 && $(sql 'select count(*) from bookmarks') == 1 ]]
+    kept() {
+        sql "select root_id from tree_state order by root_id; select id,visit_id from visit_events order by id; select id,body from captures order by id; select * from bookmarks"
+    }
+    settings
+    key Right Down Down Down Down Return
+    "$V" shot confirm-all window
+    kept > "$EVIDENCE/before"
+    confirm all
+    kept > "$EVIDENCE/after"
+    cmp "$EVIDENCE/before" "$EVIDENCE/after"
+    grep -q 'Saved article' "$EVIDENCE/after"
+    visit "$a" probe 0000000
+    visit "$b" probe 0000000
+    "$V" quit
+    "$V" start
+    "$V" doctor
+    visit "$a" probe 0000000
+    visit "$b" probe 0000000
+    [[ $(login) == 1 ]]
+    for marker in gtk-cookies-imported gtk-storage-imported; do
+        [[ $(cat "$profile/$marker") == imported ]]
+    done
+    echo 'PASS all sites and restart, keeping trees, history, saved text, bookmarks, logins and import markers'
+    exit 0
+fi
 settings
 "$V" shot browsing-data window
 key Down Down Down Down Return
 "$V" shot confirm window
-key Return
-sleep .7
-"$V" shot result window
-key Escape Escape
+key Return Escape Escape
+visit "$b" probe 1111111
+visit "$a" probe 1111111
+echo 'PASS cancel'
+settings
+key Down Down Down Down Return
+confirm result
 visit "$a" probe 0000000
 visit "$b" probe 1111111
 echo 'PASS clear this site only'
