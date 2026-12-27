@@ -33,11 +33,11 @@ enum Field {
     Autofill,
     Manage,
     PageWindows,
-    Remember,
     AgentWrites,
     ImageSync,
     Downloads,
     ClearImages,
+    Remember,
     Import(usize),
     Permission(usize),
 }
@@ -59,11 +59,11 @@ enum Choice {
     Provider(usize),
     Manage,
     PageWindows,
-    Remember,
     AgentWrites,
     ImageSync,
     Download(ImageDownload),
     ClearImages,
+    Remember,
     Import(usize),
     Revoke(usize),
 }
@@ -293,11 +293,11 @@ impl Shell {
                 Autofill,
                 Manage,
                 PageWindows,
-                Remember,
                 AgentWrites,
                 ImageSync,
                 Downloads,
                 ClearImages,
+                Remember,
             ];
             fields.extend((0..form.profiles.len()).map(Import));
             fields.extend((0..form.permissions.len()).map(Permission));
@@ -563,13 +563,6 @@ impl Shell {
                 )),
         );
         panel = panel.child(
-            form.section(Remember, "Remember pages", cx)
-                .child(toggle(self.remember_pages, Choice::Remember, cx))
-                .child(c.muted().child(
-                    "Save page text for search. Turning this off keeps text you already saved.",
-                )),
-        );
-        panel = panel.child(
             form.section(AgentWrites, "Let agents change trees", cx)
                 .child(toggle(self.agent_writes.on(), Choice::AgentWrites, cx))
                 .child(c.muted().child(
@@ -625,6 +618,13 @@ impl Shell {
                         ),
                 );
         }
+        panel = panel.child(
+            form.section(Remember, "Remember pages", cx)
+                .child(toggle(self.remember_pages, Choice::Remember, cx))
+                .child(c.muted().child(
+                    "Save page text for search. Turning this off keeps text you already saved.",
+                )),
+        );
         if form.profiles.is_empty() {
             panel = panel.child(
                 frame()

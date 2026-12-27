@@ -80,7 +80,7 @@ sleep 3.5
 expect "select count(*) from captures where title='Long'" 1
 echo 'PASS bounded Unicode and unchanged reload'
 key ctrl+comma
-key Down Down Down Down Down Down Down Down
+key Down Down Down Down Down Down Down Down Down Down Down Down
 key Return
 expect 'select capture_enabled from session' 0
 "$V" shot remember-off window
