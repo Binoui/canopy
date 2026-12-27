@@ -3,6 +3,7 @@ mod background;
 mod blocking;
 mod chrome;
 mod cli;
+mod closing;
 mod column;
 mod favorites;
 mod history;
@@ -229,6 +230,7 @@ impl Shell {
                 widget: None,
                 ended_widget: 0,
                 dialogs: Default::default(),
+                closing: Vec::new(),
                 popup: None,
                 requested: (0, 0),
                 tools: chrome::reading::Tools::default(),
@@ -489,6 +491,7 @@ struct Shell {
     widget: Option<Update>,
     ended_widget: u32,
     dialogs: std::collections::HashMap<u32, chrome::dialogs::Dialog>,
+    closing: Vec<closing::Closing>,
     popup: Option<chrome::popup::Popup>,
     requested: (u32, u32),
     tools: chrome::reading::Tools,
@@ -810,14 +813,6 @@ impl Shell {
             }
         }
         Ok(())
-    }
-
-    fn change(&mut self, action: Change, cx: &mut Context<Self>) {
-        self.flush_notes();
-        if let Err(e) = self.apply(action, cx) {
-            self.failure(e.to_string(), cx);
-        }
-        cx.notify();
     }
 
     fn refresh_bookmarks(&mut self) -> Result<()> {
@@ -1711,12 +1706,18 @@ impl Shell {
                     document,
                     chrome::dialogs::Dialog::new(id, &origin, message, kind),
                 );
+                self.show_closing(document, cx);
                 return Ok(());
             }
             Event::DialogEnd { document, id } => {
                 if self.dialogs.get(&document).is_some_and(|d| d.id == id) {
                     self.dialogs.remove(&document);
+                    self.keep_open(document);
                 }
+                return Ok(());
+            }
+            Event::Closable { request } => {
+                self.close_allowed(request, cx);
                 return Ok(());
             }
             Event::WidgetEnd { document, id } => {

@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_FREEZE_AFTER_SECS=2
+visit() { sql "select current_id from session"; }
+branch() {
+    "$V" key ctrl+t
+    "$V" type "$url/$1"
+    "$V" key Return
+    expect "$2"
+}
+write_draft() {
+    branch draft Draft
+    "$V" click 390 125
+    "$V" type "$1"
+    expect "$1"
+}
+same() { [[ $(visit) == "$1" ]] || { echo "FAIL $2" >&2; exit 1; }; echo "PASS $2"; }
+
+open_window "$url/target"
+expect Target
+target=$(visit)
+branch draft Draft
+"$V" key ctrl+w
+expect Target
+echo 'PASS a page nobody edited closes without a warning'
+
+write_draft one
+draft=$(visit)
+"$V" key ctrl+w
+sleep .5
+"$V" shot close window
+"$V" key ctrl+w
+sleep .5
+same "$draft" 'a second Ctrl+W leaves the warning up'
+"$V" key Escape
+"$V" click 390 125
+"$V" key End
+"$V" type x
+expect onex
+echo 'PASS Stay keeps the tab and its text'
+
+"$V" click 130 108
+expect Target
+same "$target" 'the first tab is showing'
+sleep 5
+xdotool mousemove 130 140 click 2
+expect onex
+"$V" shot background window
+"$V" key Return
+expect Target
+same "$target" 'closing an asleep tab shows its warning, then returns'
+"$V" key ctrl+shift+t
+expect Draft
+
+"$V" click 390 125
+"$V" type tree
+expect tree
+draft=$(visit)
+"$V" click 130 108
+expect Target
+"$V" key ctrl+shift+w
+expect tree
+"$V" shot tree window
+"$V" key Escape
+sleep .3
+same "$draft" 'closing a tree shows the draft in its hidden tab, and Stay keeps them'
+"$V" key ctrl+shift+w
+sleep .5
+"$V" key Return
+for _ in {1..40}; do [[ -z $(visit) ]] && break; sleep .1; done
+same '' 'Close closes the tree'
+
+"$V" type "$url/target"
+"$V" key Return
+expect Target
+branch hung Hung
+"$V" click 700 400
+expect Stuck
+"$V" key ctrl+w
+expect Target
+echo 'PASS a page that stopped responding still closes'
+close_window

@@ -593,6 +593,10 @@ onclick="alert('From the frame')">Frame</button>""")
 <input style="position:fixed;top:50px;left:40px" oninput="document.title=this.value">
 <a style="position:fixed;top:180px;left:40px" href="/target">Leave</a>
 <script>onbeforeunload = e => {e.preventDefault();e.returnValue='ignore me'}</script>""")
+        if self.path == "/hung":
+            return self.page("Hung", """
+<button style="position:fixed;inset:0" onclick="document.title='Stuck';setTimeout(()=>{for(;;);},300)">Hang</button>
+<script>onbeforeunload = e => e.preventDefault()</script>""")
         if self.path == "/dropdowns":
             return self.page("Dropdowns", """
 <style>
