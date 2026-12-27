@@ -1,5 +1,5 @@
 use super::*;
-use canopy_desktop::page::DialogKind;
+use canopy_desktop::page::{DialogKind, Leaving};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Focus {
@@ -16,6 +16,7 @@ pub(in crate::app) struct Dialog {
     cancel: Option<&'static str>,
     accept: &'static str,
     focus: Focus,
+    pub(in crate::app) leaving: bool,
 }
 
 impl Dialog {
@@ -32,6 +33,7 @@ impl Dialog {
             cancel: Some("Cancel"),
             accept: "OK",
             focus: Focus::Accept,
+            leaving: matches!(kind, DialogKind::Leave { .. }),
         };
         match kind {
             DialogKind::Alert => dialog.cancel = None,
@@ -40,11 +42,14 @@ impl Dialog {
                 dialog.focus = Focus::Input;
                 dialog.input = Some(Address::selected(default));
             }
-            DialogKind::Leave { reload } => {
-                dialog.title = "Leave this page?".into();
+            DialogKind::Leave { action } => {
+                (dialog.title, dialog.accept) = match action {
+                    Leaving::Leave => ("Leave this page?".into(), "Leave"),
+                    Leaving::Reload => ("Leave this page?".into(), "Reload"),
+                    Leaving::Close => ("Close this page?".into(), "Close"),
+                };
                 dialog.message = "Changes you made may not be saved.".into();
                 dialog.cancel = Some("Stay");
-                dialog.accept = if reload { "Reload" } else { "Leave" };
             }
         }
         dialog
@@ -90,6 +95,9 @@ impl Shell {
             serde_json::json!(input)
         ));
         self.dialogs.remove(&doc);
+        if !accept {
+            self.keep_open(doc);
+        }
     }
 
     pub(in crate::app) fn dialog_key(&mut self, event: &KeyDownEvent, cx: &mut App) -> bool {

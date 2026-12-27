@@ -32,7 +32,7 @@ class Dialogs {
     bool pending() const { return pending_.has_value(); }
 
     void open(int document, CefRefPtr<CefJSDialogCallback> callback, const char *kind, const CefString &origin,
-              const CefString &message, const CefString &initial, bool reload = false, int navigation = 0) {
+              const CefString &message, const CefString &initial, const char *action = "", int navigation = 0) {
         static int next_id = 0;
         pending_ = Request{document, ++next_id, navigation, callback};
         auto event = CefDictionaryValue::Create();
@@ -43,7 +43,7 @@ class Dialogs {
         event->SetString("kind", kind);
         event->SetString("message", bounded(message));
         event->SetString("default", bounded(initial));
-        event->SetBool("reload", reload);
+        event->SetString("action", action);
         SendEvent(event);
     }
 
@@ -58,8 +58,7 @@ class Dialogs {
             if (text && text->GetType() == VTYPE_STRING)
                 return finish(true, bounded(text->GetString()));
         }
-        if (pending_->navigation)
-            navigation.stay(pending_->navigation);
+        navigation.stay(pending_->navigation);
         cancel();
     }
 };

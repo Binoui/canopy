@@ -119,7 +119,15 @@ pub enum DialogKind {
     Alert,
     Confirm,
     Prompt { default: String },
-    Leave { reload: bool },
+    Leave { action: Leaving },
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Leaving {
+    Leave,
+    Reload,
+    Close,
 }
 
 #[derive(Debug, serde::Deserialize, PartialEq)]
@@ -199,6 +207,9 @@ pub enum Event {
         message: String,
         #[serde(flatten)]
         kind: DialogKind,
+    },
+    Closable {
+        request: u32,
     },
     DialogEnd {
         document: u32,

@@ -214,8 +214,10 @@ class Page final : public CefClient,
         }
         LeaveFullscreen();
         dialogs_.cancel();
-        dialogs_.open(doc, callback, "leave", {}, {}, {}, reload || navigation_.reloading(),
-                      navigation_.pending_request());
+        const char *action = navigation_.closing()                 ? "close"
+                             : reload || navigation_.reloading() ? "reload"
+                                                                 : "leave";
+        dialogs_.open(doc, callback, "leave", {}, {}, {}, action, navigation_.pending_request());
         return true;
     }
 
@@ -503,6 +505,8 @@ class Page final : public CefClient,
             return false;
         const auto url = request->GetURL().ToString();
         if (mode_ == Mode::Browser) {
+            if (navigation_.finish_close(url))
+                return true;
             if (session_.transfers.contains(browser->GetIdentifier()))
                 return url != "about:blank";
             // A page nobody has opened yet can still follow its own redirects.
@@ -1438,6 +1442,16 @@ void Session::Input(const std::string &line) {
         if (active->popup_ && active->popup_->popup_document_ == document)
             page = active->popup_;
         page->dialogs_.reply(document, request, std::string_view(line).substr(offset), page->navigation_);
+        return;
+    }
+    if (sscanf(line.c_str(), "ask-close %d %d", &request, &document) == 2) {
+        auto it = parked.find(document);
+        auto page = it == parked.end() ? active : it->second;
+        // A dialog stops the page's scripts, so it could not answer.
+        if (!page->browser_ || page->closing_ || page->navigation_.document() != document || page->dialogs_.pending())
+            return Navigation::closable(request);
+        page->Freeze(false);
+        page->navigation_.ask_close(page->browser_, request);
         return;
     }
     if (sscanf(line.c_str(), "files %d %d %n", &document, &request, &offset) == 2) {

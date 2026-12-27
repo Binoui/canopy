@@ -64,6 +64,8 @@ class Navigation {
     bool submission_ = false;
     std::string requested_get_, committed_get_;
     int published_ = 0;
+    int closing_ = 0;
+    static constexpr const char *close_url_ = "https://close.canopy.invalid/";
 
     static bool web(std::string_view url) { return url.starts_with("https://") || url.starts_with("http://"); }
 
@@ -149,8 +151,36 @@ class Navigation {
     bool reloading() const { return load_ && load_->reload; }
     int pending_request() const { return traversal_ ? traversal_->request : load_ ? load_->request : 0; }
 
+    static void closable(int request) {
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "closable");
+        event->SetInt("request", request);
+        SendEvent(event);
+    }
+
+    // A navigation asks the page about unsaved changes. Canceling it afterwards leaves the page
+    // intact, while TryCloseBrowser would also run its unload handlers.
+    void ask_close(CefRefPtr<CefBrowser> browser, int request) {
+        closing_ = request;
+        browser->GetMainFrame()->LoadURL(close_url_);
+    }
+
+    bool closing() const { return closing_; }
+
+    void allow_close() {
+        if (int request = std::exchange(closing_, 0))
+            closable(request);
+    }
+
+    bool finish_close(const std::string &url) {
+        if (!closing_ || url != close_url_)
+            return false;
+        allow_close();
+        return true;
+    }
+
     void stay(int request) {
-        if (pending_request() != request)
+        if (std::exchange(closing_, 0) || !request || pending_request() != request)
             return;
         traversal_.reset();
         load_.reset();
@@ -216,6 +246,7 @@ class Navigation {
     }
 
     void crashed(int request) {
+        allow_close();
         if (load_)
             request = load_->request;
         if (traversal_)
@@ -237,6 +268,7 @@ class Navigation {
     }
 
     void blank(CefRefPtr<CefBrowser> browser) {
+        allow_close();
         stop(browser);
         document_ = previous_ = published_ = 0;
         lifecycle_method_ = 0;
@@ -288,6 +320,7 @@ class Navigation {
             if (committed_get_ != url)
                 committed_get_.clear();
             document_ = next_document();
+            allow_close();
         }
     }
 
