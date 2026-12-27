@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+V=$PWD/.agents/skills/verify-canopy/scripts/canopy-verify
+export CANOPY_BLOCKLISTS=""
+CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860)
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+profile=$RUN/data
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$profile/forest.sqlite3" "$1"; }
+key() { "$V" key "$@"; }
+visit() {
+    local host=$1 path=$2 want=$3 previous title
+    previous=$(sql 'select current_id from session')
+    "$V" dispatch open "http://$host:$PORT/data/$path"
+    for _ in {1..80}; do
+        title=$(sql "select title from visits join session on current_id=id where id!='$previous'")
+        [[ $title == "$host $want" ]] && return
+        sleep .1
+    done
+    echo "FAIL $path expected $host $want, got $title"
+    "$V" shot failed window
+    exit 1
+}
+settings() {
+    key ctrl+comma
+    key Down Down Down Down Down Down Down Down Down Down Down Down Down Return
+}
+a=127.0.0.1
+b=localhost
+visit "$b" seed 1111111
+visit "$a" seed 1111111
+echo 'PASS two sites with cookies, HttpOnly, HTTP cache, localStorage, IndexedDB, Cache Storage and a worker'
+settings
+"$V" shot browsing-data window
+key Down Down Down Down Return
+"$V" shot confirm window
+key Return
+sleep .7
+"$V" shot result window
+key Escape Escape
+visit "$a" probe 0000000
+visit "$b" probe 1111111
+echo 'PASS clear this site only'

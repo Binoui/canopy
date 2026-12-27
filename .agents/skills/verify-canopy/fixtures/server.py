@@ -68,6 +68,58 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path.startswith('/data/'):
+            action = self.path[6:]
+            if action == 'worker.js':
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/javascript')
+                self.end_headers()
+                self.wfile.write(b'self.addEventListener("install", () => self.skipWaiting())')
+                return
+            if action == 'memo':
+                self.send_response(200)
+                self.send_header('Cache-Control', 'max-age=3600')
+                self.end_headers()
+                self.wfile.write(b'memo')
+                return
+            if action == 'cookies':
+                self.send_response(200)
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(self.headers.get('Cookie', '').encode())
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            if action == 'seed':
+                self.send_header('Set-Cookie', 'secret=yes; HttpOnly; Max-Age=3600; Path=/')
+            self.end_headers()
+            self.wfile.write(b"""<!doctype html><title>Checking</title><p>Saved article</p>
+            <script type="module">
+            if (location.pathname.endsWith('/seed')) {
+                document.cookie = 'plain=yes; Max-Age=3600; Path=/';
+                localStorage.note = 'test';
+                await new Promise((resolve, reject) => {
+                    const open = indexedDB.open('notes', 1);
+                    open.onsuccess = () => { open.result.close(); resolve(); };
+                    open.onerror = reject;
+                });
+                await caches.open('notes');
+                await navigator.serviceWorker.register('worker.js');
+                await navigator.serviceWorker.ready;
+                await (await fetch('memo')).text();
+            }
+            const cookies = await (await fetch('cookies')).text();
+            const cached = await fetch('memo', {mode:'same-origin', cache:'only-if-cached'}).catch(() => null);
+            const state = [
+                document.cookie.includes('plain=yes'), cookies.includes('secret=yes'), !!cached?.ok,
+                !!localStorage.note, (await indexedDB.databases()).some(db => db.name === 'notes'),
+                await caches.has('notes'), !!await navigator.serviceWorker.getRegistration()
+            ].map(Number).join('');
+            document.title = location.hostname + ' ' + state;
+            document.body.append(document.title);
+            </script>""")
+            return
         if self.path.startswith('/slow/'):
             time.sleep(12)
         if self.path == '/favorite.png':
