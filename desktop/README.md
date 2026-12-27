@@ -208,6 +208,12 @@ Only the visible top-level page can request new permissions. Use HTTPS or localh
 
 Switching trees keeps an approved call, location watch or notification active. The toolbar identifies background capture. Reloading or closing the owning page ends its services and clears its temporary grants. Revoking a saved choice in Settings affects all live pages at that origin.
 
+### Clear browsing data
+
+Open **Settings and privacy → Browsing data → Clear browsing data…**. Choose **This site** or **All sites**. Choose cookies, cache, site storage, or any combination. **Clear…** shows what you selected. Choose **Clear data** to confirm or **Cancel** to go back.
+
+Clearing cookies can sign you out of sites that share a domain. Site storage includes offline data and service workers. Your trees, history, saved text, passwords, and bookmarks stay. Open sites can store new data.
+
 ### Website sign-ins
 
 Quit GTK before opening the same profile in GPUI. **Manage passwords** opens the existing vault with its original keyring identity. Unlock the system keyring if prompted. Canopy imports two kinds of WebKit data from the selected directory, including when you use `--data-dir`.
@@ -285,7 +291,7 @@ The two profiles stay separate. To open the earlier GPUI profile when both exist
 
 Only one browser process can use a profile at a time. A detached page shares that process and profile. Chromium keeps its data in a private `web` directory under the same profile. The helper can reach the host network. It has no mount for Canopy’s login vault or tree database. The separate comparison modes still use disposable profiles.
 
-Treat the contents of `web` as sensitive. The Chromium sandbox has no access to the system keyring. Anyone who can read the profile may be able to reuse its cookies. To clear all local website sessions and site storage, quit Canopy fully and move `web` outside the profile. Keep the moved directory private. Canopy will create an empty one next time.
+Treat the contents of `web` as sensitive. The Chromium sandbox has no access to the system keyring. Anyone who can read the profile may be able to reuse its cookies. Use [Clear browsing data](#clear-browsing-data) to remove local website sessions and site storage.
 
 When you switch sessions or open another tab from Canopy, the page stays live. You can return to an unfinished form without reloading the page. A site can keep running scripts while its page is hidden.
 
@@ -360,6 +366,8 @@ Run `desktop/check-gtk-keyring` to import a fixture through the GTK command line
 Run `desktop/check-logins` with the same tools and Python 3 to check sign-in persistence, explicit fill, saving, updating and account selection. It uses a loopback website, synthetic accounts and a private file-backed test vault.
 
 Run `desktop/check-themes` with ImageMagick 7 and Python’s Tk bindings to check live previews, RGB sliders, clipboard exchange, and restart behavior.
+
+Run `desktop/check-page-text` and `desktop/check-page-text panes` to check saved text. Run `desktop/check-browsing-data` to check cancellation and one site. Add `categories` to check each category or `all` to check both sites across a restart. The last check uses a private GNOME keyring.
 
 Run `desktop/check-settings` with the same tools and Python's Tk bindings. It checks theme changes inside Chromium, search preferences, server-side request counts, site exceptions, password editing and persistence across restarts.
 

@@ -250,6 +250,9 @@ impl Shell {
             return;
         }
         self.text_reads.cancel(None);
+        if let chrome::settings::data::Status::Clearing(request) = self.clearing {
+            self.cleared(request, false);
+        }
         self.page.generation += 1;
         let restart = generation == 0;
         let restore = restart && self.active_get().is_some();
