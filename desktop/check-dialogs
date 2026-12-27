@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+open_window "$url/dialogs"
+expect Dialogs
+original=$(sql 'select current_id from session')
+"$V" key Tab
+xdotool keydown Return sleep 1.5 keyup Return
+"$V" shot alert window
+[[ $(state) == Dialogs ]] || { echo 'FAIL alert returned without an answer'; exit 1; }
+"$V" key Return
+expect Answered
+"$V" click 390 190
+"$V" key Return
+expect 'Confirm true'
+"$V" click 400 190
+"$V" key Escape
+expect 'Confirm false'
+"$V" click 390 255
+"$V" shot prompt window
+"$V" type Alex
+"$V" key Return
+expect 'Prompt Alex'
+"$V" click 400 255
+"$V" key Escape
+expect 'Prompt null'
+"$V" click 390 320
+expect Draft
+"$V" click 390 125
+"$V" type draft
+expect draft
+typed=draft
+for action in link back reload; do
+    case "$action" in
+        link) "$V" click 335 235 ;;
+        back) "$V" key alt+Left ;;
+        reload) "$V" key ctrl+r ;;
+    esac
+    "$V" shot "$action" window
+    "$V" key Escape
+    xdotool mousemove 490 125 click 1
+    "$V" key End
+    "$V" type x
+    typed+=x
+    expect "$typed"
+done
+"$V" key ctrl+l
+"$V" type "$url/target"
+"$V" key Return
+expect Target
+"$V" key alt+Left
+expect "$typed"
+"$V" key alt+Left
+"$V" key Return
+[[ $(sql 'select current_id from session') == "$original" ]]
+echo 'PASS Back returns to the original page'
+close_window
