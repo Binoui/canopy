@@ -196,6 +196,7 @@ mod tests {
             playing: false,
             hand: false,
             idle: Default::default(),
+            text: Default::default(),
         })
     }
 

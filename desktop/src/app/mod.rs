@@ -12,6 +12,7 @@ mod launcher;
 mod local;
 mod logins;
 mod map;
+mod page_text;
 mod palette;
 mod panes;
 #[cfg(target_os = "linux")]
@@ -134,6 +135,7 @@ impl Shell {
         let mut tree = Tree::open(&profile.database())?;
         let (replication, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
         let theme = tree.browser.theme_mode()?;
+        let remember_pages = tree.browser.capture_enabled()?;
         let provider = canopy::logins::provider::configured(&dir);
         let (blocking, blocker) = blocking::Blocking::open(&dir);
         let forest = tree.forest()?;
@@ -170,6 +172,7 @@ impl Shell {
             })
             .detach();
             Shell::watch_live_pages(cx);
+            cx.observe_self(Shell::save_page_text).detach();
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             let waiting = chrome::waiting::WaitingWindow::load(&dir);
@@ -188,6 +191,7 @@ impl Shell {
                 search_engine,
                 agent_writes: canopy::agent::Switch::load(&dir),
                 text_reads: Default::default(),
+                remember_pages,
                 theme,
                 themes: chrome::Themes::load(&dir),
                 blocking,
@@ -453,6 +457,7 @@ struct Shell {
     search_engine: SearchEngineStore,
     agent_writes: canopy::agent::Switch,
     text_reads: session::TextReads,
+    remember_pages: bool,
     tree: Tree,
     replication: replication::Session,
     imports: imports::Imports,
@@ -1378,6 +1383,20 @@ impl Shell {
         let mut arrival = None;
         let mut then_form = None;
         match event {
+            Event::Loaded { document } => {
+                if let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document) {
+                    page.text.loaded(std::time::Instant::now());
+                }
+                return Ok(());
+            }
+            Event::PageText {
+                document,
+                request,
+                capture,
+            } => {
+                self.receive_page_text(document, request, capture);
+                return Ok(());
+            }
             Event::Cookies { request, success } => {
                 self.imports.acknowledge(request, success);
                 return Ok(());
@@ -1551,6 +1570,9 @@ impl Shell {
                             self.end_document(document, cx);
                             self.page.send(format!("discard {document}"));
                         } else {
+                            if page.committed.page_url != url {
+                                Self::wake_text(page.text.route(std::time::Instant::now()), cx);
+                            }
                             page.committed.page_url = url;
                             page.history.bind(history, &page.committed);
                         }
@@ -1858,7 +1880,19 @@ impl Shell {
         self.commit_surface(previous, doc, continuing, &page.page_url, cx);
         let playing = previous == doc && owner.as_ref().is_some_and(|p| p.playing);
         let hand = previous == doc && owner.as_ref().is_some_and(|p| p.hand);
-        let mut history = owner.map(|p| p.history).unwrap_or_default();
+        let (mut history, mut text) = owner
+            .map(|p| {
+                let text = if previous == doc {
+                    p.text
+                } else {
+                    Default::default()
+                };
+                (p.history, text)
+            })
+            .unwrap_or_default();
+        if previous == doc && snapshot.is_some() {
+            Self::wake_text(text.route(std::time::Instant::now()), cx);
+        }
         if let Some(snapshot) = snapshot {
             history.bind(snapshot.clone(), &page);
             if history.restrict_to_tree(&self.forest, page.visit) {
@@ -1884,6 +1918,7 @@ impl Shell {
         let site = Self::trusted_site(&page.page_url);
         self.live_pages.push(LivePage {
             history,
+            text,
             document: doc,
             site,
             committed: page,

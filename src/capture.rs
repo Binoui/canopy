@@ -45,7 +45,10 @@ pub enum DomCapture {
 }
 
 pub fn parse_dom_capture(raw_json: &str, kind: CaptureKind) -> Result<DomCapture> {
-    let value: Value = serde_json::from_str(raw_json)?;
+    parse_dom_value(serde_json::from_str(raw_json)?, kind)
+}
+
+pub fn parse_dom_value(value: Value, kind: CaptureKind) -> Result<DomCapture> {
     if value.is_null() {
         return Ok(DomCapture::Empty);
     }

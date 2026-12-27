@@ -21,3 +21,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/capture.js" CAPTURE)
 file(CONFIGURE OUTPUT capture_script.h CONTENT
      [=[constexpr char captureScript[] = R"js(@CAPTURE@)js";]=] @ONLY)
+
+set(CORE "${CMAKE_CURRENT_SOURCE_DIR}/../../src/capture_core.js")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CORE}")
+file(READ "${CORE}" CAPTURE_CORE)
+file(CONFIGURE OUTPUT page_text_script.h CONTENT
+     [=[constexpr char pageTextScript[] = R"js((() => {
+@CAPTURE_CORE@
+return capture(false);
+})())js";]=] @ONLY)

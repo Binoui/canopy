@@ -125,6 +125,14 @@ pub enum DialogKind {
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
+    Loaded {
+        document: u32,
+    },
+    PageText {
+        document: u32,
+        request: u32,
+        capture: serde_json::Value,
+    },
     Text {
         document: u32,
         request: u32,

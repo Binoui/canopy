@@ -33,6 +33,7 @@ enum Field {
     Autofill,
     Manage,
     PageWindows,
+    Remember,
     AgentWrites,
     ImageSync,
     Downloads,
@@ -58,6 +59,7 @@ enum Choice {
     Provider(usize),
     Manage,
     PageWindows,
+    Remember,
     AgentWrites,
     ImageSync,
     Download(ImageDownload),
@@ -171,6 +173,16 @@ impl Shell {
                 self.tree.browser.clear_image_cache()?;
                 self.notice("Cleared cached images.".into());
             }
+            Choice::Remember => {
+                form.focus = Field::Remember;
+                self.tree
+                    .browser
+                    .set_capture_enabled(!self.remember_pages)?;
+                self.remember_pages = !self.remember_pages;
+                for page in &mut self.live_pages {
+                    page.text.cancel();
+                }
+            }
             Choice::AgentWrites => {
                 form.focus = Field::AgentWrites;
                 self.agent_writes.set(!self.agent_writes.on())?;
@@ -281,6 +293,7 @@ impl Shell {
                 Autofill,
                 Manage,
                 PageWindows,
+                Remember,
                 AgentWrites,
                 ImageSync,
                 Downloads,
@@ -346,6 +359,7 @@ impl Shell {
             Autofill => Choice::Provider(form.cursor),
             Manage => Choice::Manage,
             PageWindows => Choice::PageWindows,
+            Remember => Choice::Remember,
             AgentWrites if matches!(name, "enter" | "space") => Choice::AgentWrites,
             AgentWrites => return,
             ImageSync if matches!(name, "enter" | "space") => Choice::ImageSync,
@@ -546,6 +560,13 @@ impl Shell {
                 .child(toggle(self.panes.enabled, Choice::PageWindows, cx))
                 .child(c.muted().child(
                     "Float a page, arrange up to three panes, or open a separate window. Ctrl+E opens the map.",
+                )),
+        );
+        panel = panel.child(
+            form.section(Remember, "Remember pages", cx)
+                .child(toggle(self.remember_pages, Choice::Remember, cx))
+                .child(c.muted().child(
+                    "Save page text for search. Turning this off keeps text you already saved.",
                 )),
         );
         panel = panel.child(
@@ -784,6 +805,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
         match action {
             Choice::Site => "site",
             Choice::PageWindows => "page-windows",
+            Choice::Remember => "remember-pages",
             Choice::AgentWrites => "agent-writes",
             Choice::ImageSync => "image-sync",
             _ => "blocking",
