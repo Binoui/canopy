@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=6144
+mkdir -p "$RUN/files"
+echo "XDG_DOWNLOAD_DIR=\"$RUN/files\"" > "$XDG_CONFIG_HOME/user-dirs.dirs"
+fail() { "$V" shot failed window; echo "$1" >&2; sql 'select title,url,opened_at from visits' >&2; exit 1; }
+until_sql() {
+    for _ in {1..60}; do [[ $(sql "$1") == "$2" ]] && return; sleep .1; done
+    fail "Expected $2 from $1, saw $(sql "$1")"
+}
+waiting() { echo "select title from visits where opened_at is null and parent_id='$links' and url like '%$1'"; }
+# The page behind the window is light, the window is dark and the article is blue.
+brightness() { import -window "$id" -crop "1x1+$1+$2" -depth 8 -format '%[fx:int(255*(r+g+b)/3)]' info:; }
+window_is() {
+    local light
+    for _ in {1..40}; do
+        light=$(brightness 1050 58)
+        [[ $1 == open && $light -lt 80 || $1 == folded && $light -gt 200 ]] && return
+        sleep .1
+    done
+    fail "Expected the window to be $1"
+}
+point() { xdotool mousemove 1100 300 sleep .1 mousemove 1150 21; window_is open; }
+away() { xdotool mousemove 500 600; }
+row() { echo $((109 + 46 * $1)); }
+queue() { xdotool mousemove "${2:-400}" "$1" sleep .12 keydown ctrl click 1 keyup ctrl; }
+
+open_window "$url/waiting"
+expect Links
+links=$(sql 'select current_id from session')
+queue 80
+until_sql "$(waiting /waiting/article)" Article
+window_is open
+"$V" shot dropped window
+expect Links
+sleep 3.6
+window_is folded
+"$V" shot folded window
+until_sql "$(waiting /waiting/article)" Article
+echo 'PASS a link loads behind the page, shows its title, then the window folds'
+
+queue 140
+until_sql "$(waiting /waiting/held-one)" 'First held link'
+queue 200
+until_sql "$(waiting /waiting/landed)" Landed
+queue 260
+sleep .8
+[[ -z $(command ls -A "$RUN/files") ]] || fail 'An unopened link downloaded a file'
+touch "$RUN/port.held-one"
+until_sql "$(waiting /waiting/held-one)" Held-One
+until_sql "$(waiting /file)" Report
+[[ $(sql 'select count(*) from visits where opened_at is null') == 4 ]]
+[[ $(sql 'select current_id from session') == "$links" ]]
+echo 'PASS a slow page keeps the link name, a redirect updates the address and a file waits'
+
+point
+xdotool mousemove 1000 "$(row 3)" sleep .8
+"$V" shot preview window
+[[ $(import -window "$id" -crop 1x1+600+280 -format '%[fx:b>r+0.2]' info:) == 1 ]] || fail 'No picture of the page'
+xdotool mousemove 1000 "$(row 1)" sleep .5
+[[ $(import -window "$id" -crop 1x1+700+200 -format '%[fx:g>b+0.1]' info:) == 1 ]] || fail 'No picture after a redirect'
+xdotool mousemove 1000 "$(row 3)" sleep .5
+until_sql "$(waiting /waiting/article)" Article
+xdotool mousemove 700 280 click 1
+expect 'Article visible'
+[[ $(grep -c '^article$' "$RUN/port.waiting") == 1 ]] || fail 'Opening the page loaded it again'
+away
+sleep .4
+"$V" shot opened window
+echo 'PASS the preview is a picture of the loaded page, and clicking it opens that page without a reload'
+
+xdotool mousemove 1100 300 sleep .1 mousemove 1150 21 sleep .5 mousemove 1000 "$(row 2)" sleep .2
+"$V" shot row-actions window
+xdotool mousemove 1152 "$(row 2)" click 1
+expect Held-One
+sleep .4
+"$V" shot beside window
+"$V" key ctrl+alt+Left
+expect 'Article visible'
+"$V" key ctrl+alt+shift+s
+echo 'PASS Open beside puts a waiting page next to the one being read'
+load "$url/waiting" Links
+links=$(sql 'select current_id from session')
+queue 320
+until_sql "$(waiting /waiting/held-two)" 'Second held link'
+xdotool mousemove 1000 "$(row 0)" sleep .1 click 1
+sleep .3
+touch "$RUN/port.held-two"
+expect Held-Two
+[[ $(grep -c '^held-two$' "$RUN/port.waiting") == 1 ]] || fail 'Opening a page that was loading started again'
+echo 'PASS opening a page that is still loading continues the same load'
+
+load "$url/waiting" Links
+links=$(sql 'select current_id from session')
+queue 80
+until_sql "$(waiting /waiting/article)" Article
+queue 200
+until_sql "$(waiting /waiting/landed)" Landed
+xdotool mousemove 1000 "$(row 1)" sleep .15 mousedown 1 sleep .1 mousemove 960 240 sleep .1 mousemove 1100 420 sleep .4
+"$V" shot dragging window
+xdotool mouseup 1
+expect 'Article visible'
+"$V" shot dropped-right window
+"$V" key ctrl+alt+Left
+expect Links
+"$V" key ctrl+alt+shift+s
+echo 'PASS dragging a row out of the window places the page on the right'
+
+away
+sleep .5
+point
+xdotool mousemove 1000 "$(row 0)" sleep .2 mousemove 1179 "$(row 0)" click 1
+sleep .4
+[[ $(sql "$(waiting /waiting/landed) and dismissed_at is null and branch_settled_at is null") == '' ]] || fail 'Close left the page waiting'
+window_is folded
+"$V" shot empty window
+expect Links
+echo 'PASS closing the last page removes the window and its button'
+
+queue 105 1010
+until_sql "$(waiting 'landed?corner')" Landed
+sleep .3
+window_is folded
+"$V" shot corner window
+echo 'PASS a link under the window stays visible after it is opened'
+
+point
+xdotool mousemove 1173 70 click 1
+away
+sleep 1.4
+window_is open
+close_window
+open_window
+expect Links
+# The window hangs from the toolbar until the page arrives, then moves to the page's header.
+for _ in {1..80}; do [[ $(brightness 600 700) -gt 200 ]] && break; sleep .1; done
+window_is open
+"$V" shot pinned window
+xdotool mousemove 1173 70 click 1
+away
+sleep 1
+window_is folded
+echo 'PASS a pinned window stays open, also after a restart'
+"$V" key ctrl+k
+sleep .3
+"$V" shot quick-open window
+"$V" key Escape
+[[ -z $(command ls -A "$RUN/files") ]]
+close_window

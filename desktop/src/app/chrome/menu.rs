@@ -94,7 +94,8 @@ impl Shell {
         let previous = std::mem::take(&mut self.tree.audible);
         for live in &self.live_pages {
             let visit = live.committed.visit;
-            let muted = self.mute.is_visit_muted(visit, self.forest.tree_of(visit));
+            let muted = self.unseen(live.document).is_some()
+                || self.mute.is_visit_muted(visit, self.forest.tree_of(visit));
             if live.playing && !muted {
                 self.tree.audible.insert(visit);
             }
@@ -663,11 +664,11 @@ impl Shell {
                 let result = if self.page_input() != self.document
                     && let Some(r) = &self.panes.reference
                 {
-                    r.page.view.queue(&mut self.tree.browser, url)
+                    r.page.view.queue(&mut self.tree.browser, url, "")
                 } else {
                     self.tree.queue(url)
                 };
-                if let Err(e) = result.and_then(|_| self.refresh()) {
+                if let Err(e) = result.and_then(|visit| self.queued(visit, false, cx)) {
                     self.notice(e.to_string());
                 }
             }

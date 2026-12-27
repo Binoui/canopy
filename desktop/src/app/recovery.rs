@@ -272,6 +272,7 @@ impl Shell {
         self.panes.viewports.clear();
         self.panes.editor = None;
         self.live_pages.clear();
+        self.background.helper_lost();
         self.apply_mute();
         self.surfaces.clear(cx);
         self.recovery_error(if restart {
@@ -343,6 +344,7 @@ impl Shell {
     }
 
     pub(super) fn crashed(&mut self, document: u32, request: u32, cx: &mut Context<Self>) {
+        self.background.crashed(request);
         let active = self.document == Some(document);
         let restore = self
             .active_get()

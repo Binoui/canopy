@@ -1684,10 +1684,14 @@ impl Shell {
         let view = &mut side.view;
         let prior = view.current().map(|d| d.visit);
         let (doc, present) = match event {
-            Event::Queue { document, url } if *document == old && expected == 0 => {
+            Event::Queue {
+                document,
+                url,
+                text,
+            } if *document == old && expected == 0 => {
                 if let Ok(url) = web_url(url) {
-                    view.queue(&mut self.tree.browser, url)?;
-                    self.refresh()?;
+                    let visit = view.queue(&mut self.tree.browser, url, text)?;
+                    self.queued(visit, true, cx)?;
                 }
                 return Ok(true);
             }

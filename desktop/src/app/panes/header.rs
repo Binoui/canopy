@@ -337,6 +337,9 @@ impl Shell {
                     ),
             );
         }
+        if first {
+            bar = bar.child(self.waiting_button(width < 320., cx));
+        }
         let mut tools = Vec::new();
         if detached {
             if !reference {

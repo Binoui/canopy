@@ -20,6 +20,7 @@ mod start;
 pub(super) use sessions::{RailRow, SidebarItem};
 mod theme;
 pub(crate) mod vault;
+pub(crate) mod waiting;
 pub(crate) use fields::edit;
 pub(super) use fields::editor;
 pub(crate) use theme::{Themes, colors};
@@ -540,6 +541,7 @@ impl Shell {
                         .child("Dock"),
                 )
             })
+            .child(self.waiting_button(false, cx))
             .children(self.playing_button(cx))
             .children(self.sound_button(cx))
             .children(self.scale_button(cx));

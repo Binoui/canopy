@@ -87,7 +87,42 @@ const worker = new Worker(URL.createObjectURL(new Blob(["onmessage = () => {}"])
 document.onclick = () => document.title = 'Clicked';
 </script>""")
 
+    def waiting(self):
+        """A page of links to open in the background, and the pages behind them."""
+        name = self.path.split("?")[0].removeprefix("/waiting").strip("/")
+        base = Path(sys.argv[1])
+        with base.with_suffix(".waiting").open("a") as log:
+            print(name, file=log)
+        if name.startswith("held"):
+            while not base.with_suffix("." + name).exists():
+                sleep(.05)
+            return self.page(name.title(), "")
+        if name == "hop":
+            return self.page("Hop", "<script>setTimeout(() => location.replace('/waiting/landed'), 200)</script>")
+        if name == "landed":
+            return self.page("Landed", "<style>body { background:#2f9a5f }</style>")
+        if name == "article":
+            return self.page("Article", """
+<style>body { background:#2f5fc4; color:white }</style>
+<script>
+alert('An unopened page cannot interrupt');
+document.onvisibilitychange = () => document.title = 'Article ' + document.visibilityState;
+</script>""")
+        self.page("Links", """
+<style>
+h2 { display:none } body { margin:0 }
+a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 { margin:0; font-size:20px }
+</style>
+<a style="top:20px" href="/waiting/article"><cite>example.test</cite><h3>A result heading</h3></a>
+<a style="top:80px" href="/waiting/held-one">First held link</a>
+<a style="top:140px" href="/waiting/hop">Moved</a>
+<a style="top:200px" href="/file">Report</a>
+<a style="top:260px" href="/waiting/held-two">Second held link</a>
+<a style="top:60px; left:700px" href="/waiting/landed?corner">Corner</a>""")
+
     def do_GET(self):
+        if self.path.startswith("/waiting"):
+            return self.waiting()
         if self.path == "/fullscreen":
             return self.page("Player", """
 <style>
