@@ -37,6 +37,7 @@ enum Field {
     ImageSync,
     Downloads,
     ClearImages,
+    Remember,
     Import(usize),
     Permission(usize),
 }
@@ -62,6 +63,7 @@ enum Choice {
     ImageSync,
     Download(ImageDownload),
     ClearImages,
+    Remember,
     Import(usize),
     Revoke(usize),
 }
@@ -170,6 +172,16 @@ impl Shell {
                 form.focus = Field::ClearImages;
                 self.tree.browser.clear_image_cache()?;
                 self.notice("Cleared cached images.".into());
+            }
+            Choice::Remember => {
+                form.focus = Field::Remember;
+                self.tree
+                    .browser
+                    .set_capture_enabled(!self.remember_pages)?;
+                self.remember_pages = !self.remember_pages;
+                for page in &mut self.live_pages {
+                    page.text.cancel();
+                }
             }
             Choice::AgentWrites => {
                 form.focus = Field::AgentWrites;
@@ -285,6 +297,7 @@ impl Shell {
                 ImageSync,
                 Downloads,
                 ClearImages,
+                Remember,
             ];
             fields.extend((0..form.profiles.len()).map(Import));
             fields.extend((0..form.permissions.len()).map(Permission));
@@ -346,6 +359,7 @@ impl Shell {
             Autofill => Choice::Provider(form.cursor),
             Manage => Choice::Manage,
             PageWindows => Choice::PageWindows,
+            Remember => Choice::Remember,
             AgentWrites if matches!(name, "enter" | "space") => Choice::AgentWrites,
             AgentWrites => return,
             ImageSync if matches!(name, "enter" | "space") => Choice::ImageSync,
@@ -604,6 +618,13 @@ impl Shell {
                         ),
                 );
         }
+        panel = panel.child(
+            form.section(Remember, "Remember pages", cx)
+                .child(toggle(self.remember_pages, Choice::Remember, cx))
+                .child(c.muted().child(
+                    "Save page text for search. Turning this off keeps text you already saved.",
+                )),
+        );
         if form.profiles.is_empty() {
             panel = panel.child(
                 frame()
@@ -784,6 +805,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
         match action {
             Choice::Site => "site",
             Choice::PageWindows => "page-windows",
+            Choice::Remember => "remember-pages",
             Choice::AgentWrites => "agent-writes",
             Choice::ImageSync => "image-sync",
             _ => "blocking",

@@ -20,7 +20,7 @@ if [[ -f $system/libcef.so ]] &&
     stamp=system-$(stat -c %Y-%s "$system/libcef.so")
 fi
 if [[ -f $runtime/.version-$stamp && -x $runtime/cef-page && -f $runtime/libcef.so &&
-      -z $(find cef ../src/login_fields.js -type f -newer "$runtime/.version-$stamp" -print -quit) ]]; then
+      -z $(find cef ../src/login_fields.js ../src/capture_core.js -type f -newer "$runtime/.version-$stamp" -print -quit) ]]; then
     exit 0
 fi
 # Cache only the upstream tar stream. Check both pins when updating CEF:

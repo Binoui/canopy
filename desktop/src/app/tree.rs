@@ -29,7 +29,7 @@ pub struct Tree {
 
 #[derive(Default)]
 pub struct View {
-    navigation: Navigation,
+    pub(super) navigation: Navigation,
     forward: std::collections::HashMap<VisitId, VisitId>,
     step: Option<Step>,
     pending_scroll: Option<(Document, i64)>,
@@ -50,6 +50,7 @@ pub struct LivePage {
     pub playing: bool,
     pub hand: bool,
     pub idle: Idle,
+    pub(super) text: super::page_text::Schedule,
 }
 
 #[derive(Default)]
@@ -1255,6 +1256,7 @@ mod tests {
             playing: false,
             hand: false,
             idle: Idle::Active,
+            text: Default::default(),
             site: None,
         }
     }

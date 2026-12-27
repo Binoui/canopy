@@ -19,6 +19,7 @@
 #include "import_cookies.h"
 #include "keyboard.h"
 #include "logins.h"
+#include "page_text.h"
 #include "navigation.h"
 #include "permissions.h"
 #include "uploads.h"
@@ -388,6 +389,8 @@ class Page final : public CefClient,
     }
 
     void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser, int id, bool ok, const void *data, size_t size) override {
+        if (page_text_.result(browser, navigation_, id, ok, data, size))
+            return;
         if (id != picture_method_ && !links_.contains(id))
             return navigation_.result(browser, id, ok, data, size);
         auto value = ok ? CefParseJSON(data, size, JSON_PARSER_RFC) : nullptr;
@@ -481,6 +484,7 @@ class Page final : public CefClient,
 
     void OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, int status) override {
         if (mode_ == Mode::Browser && frame->IsMain()) {
+            navigation_.notify("loaded");
             if (restore_y_ && navigation_.document() && frame->GetURL() != "about:blank") {
                 frame->ExecuteJavaScript(RestoreScroll(std::exchange(restore_y_, 0)), {}, 0);
             }
@@ -1227,6 +1231,7 @@ class Page final : public CefClient,
     CefString favicon_;
     bool favicon_requested_ = false;
     CefRefPtr<Page> opener_, popup_;
+    PageText page_text_;
     std::map<int, CefRefPtr<CefDictionaryValue>> links_;
     bool unseen_ = false;
     int picture_method_ = 0;
@@ -1440,6 +1445,13 @@ void Session::Input(const std::string &line) {
         auto page = it == parked.end() ? active : it->second;
         if (page->navigation_.document() == document)
             page->LeaveFullscreen(true);
+        return;
+    }
+    if (sscanf(line.c_str(), "save-text %d %d", &document, &request) == 2) {
+        auto it = parked.find(document);
+        auto page = it == parked.end() ? active : it->second;
+        if (page->browser_ && !page->closing_ && page->Visible() && page->navigation_.can_read(document))
+            page->page_text_.read(page->browser_, document, request);
         return;
     }
     int limit;
