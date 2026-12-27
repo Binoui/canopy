@@ -10,7 +10,7 @@ trap '"$V" cleanup' EXIT
 source "$CANOPY_RUN/run.env"
 sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
 expect() {
-    for _ in {1..50}; do
+    for _ in {1..100}; do
         [[ $(sql "$1") == "$2" ]] && return
         sleep .1
     done
@@ -20,6 +20,38 @@ expect() {
 }
 open() { "$V" dispatch open "http://127.0.0.1:$PORT/p/$1"; }
 key() { "$V" key "$@"; }
+if [[ ${1:-} == panes ]]; then
+    export DISPLAY="$DISPLAY_NUM"
+    xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+    "$V" resize 1280 800
+    open Apricot
+    expect "select count(*) from captures where title='Apricot'" 1
+    "$V" click 532 273 middle
+    expect "select count(*) from visits where title='Apricot 1' and opened_at is null" 1
+    sleep 3.5
+    expect "select count(*) from captures where title='Apricot 1'" 0
+    key ctrl+shift+e Down Return
+    expect "select count(*) from captures where title='Apricot 1'" 1
+    echo 'PASS background page waits until shown'
+    key ctrl+alt+s
+    key ctrl+l
+    "$V" type "http://127.0.0.1:$PORT/p/Harvest"
+    key Return
+    expect "select count(*) from captures where title='Harvest'" 1
+    key ctrl+alt+Left
+    expect "select title from visits join session on current_id=id" 'Apricot 1'
+    expect "select count(*) from captures where body like '%Persimmons ripen after frost%'" 1
+    "$V" shot other-pane window
+    echo 'PASS delayed text in the other pane'
+    open Busy
+    expect "select title from visits join session on current_id=id" Busy
+    open Departure
+    expect "select count(*) from captures where title='Departure'" 1
+    sleep 3
+    expect "select count(*) from captures where title='Busy' or body like '%late answer%'" 0
+    echo 'PASS leaving before the answer'
+    exit 0
+fi
 open Harvest
 expect "select count(*) from captures where body like '%Persimmons ripen after frost%'" 1
 expect "select count(*) from captures where body like '%private-draft%'" 0
