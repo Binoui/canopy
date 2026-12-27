@@ -87,6 +87,32 @@ pub(super) struct InstanceGuard {
     _owner: instance::Lock,
 }
 
+// Shared by the profile picker and every open shell. The picker waits for
+// profiles closing in the background before releasing its reference.
+pub(super) struct RootInstance {
+    _guard: InstanceGuard,
+}
+
+impl InstanceGuard {
+    pub(super) fn into_root(self) -> std::rc::Rc<RootInstance> {
+        std::rc::Rc::new(RootInstance { _guard: self })
+    }
+}
+
+impl Drop for RootInstance {
+    fn drop(&mut self) {
+        // The last profile is closed. Release both locks on return, even if
+        // GPUI hangs destroying the graphics device. Allow the normal two
+        // second atlas wait plus a second for the rest of platform teardown.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            // SAFETY: Only process teardown remains. Avoid re-entering exit
+            // handlers that may themselves be stuck in the graphics driver.
+            unsafe { libc::_exit(0) }
+        });
+    }
+}
+
 pub(super) struct Listener {
     owner: async_io::Async<instance::Listener>,
 }

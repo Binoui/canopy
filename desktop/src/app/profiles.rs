@@ -13,6 +13,7 @@ pub(super) struct Host {
     closing: HashMap<PathBuf, async_channel::Receiver<()>>,
     focus: FocusHandle,
     picker: Option<Picker>,
+    root_lock: std::rc::Rc<platform::RootInstance>,
 }
 
 struct Picker {
@@ -66,7 +67,7 @@ impl Host {
         root: Profile,
         profiles: Profiles,
         store: platform::Store,
-        listener: platform::Listener,
+        (listener, guard): (platform::Listener, platform::InstanceGuard),
         urls: Vec<Url>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -138,6 +139,7 @@ impl Host {
             closing: HashMap::new(),
             focus: cx.focus_handle(),
             picker: None,
+            root_lock: guard.into_root(),
         };
         host.show(window, cx);
         if !host.profiles.ask_on_startup() {
@@ -206,7 +208,14 @@ impl Host {
             )
         };
         let profile = Profile::in_directory(dir)?;
-        let next = Shell::open_profile(profile, self.store, instance, window, cx)?;
+        let next = Shell::open_profile(
+            profile,
+            self.store,
+            instance,
+            self.root_lock.clone(),
+            window,
+            cx,
+        )?;
         self.root.remember_default()?;
         self.profiles.select(entry.id())?;
         next.update(cx, |s, cx| s.resume_profile(&self.pending, cx));
