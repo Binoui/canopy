@@ -91,6 +91,19 @@ class Handler(BaseHTTPRequestHandler):
             for n in range(1, 9)
         )
         tools = ''
+        if self.path == '/p/Harvest':
+            tools = """<input value="private-draft"><textarea>private-draft</textarea>
+            <div contenteditable>private-draft</div><select><option>private-draft</option></select>
+            <script>setTimeout(() => document.querySelector('main').append('Persimmons ripen after frost.'), 1500)</script>"""
+        if self.path == '/p/Account':
+            tools = '<input type="password">'
+        if self.path == '/p/Route':
+            tools = """<script>setTimeout(() => {
+                history.pushState({}, '', '/p/Next');
+                setTimeout(() => document.querySelector('main').textContent = 'New article', 1500);
+            }, 500)</script>"""
+        if self.path == '/p/Long':
+            tools = """<script>document.querySelector('main').prepend('é🍁'.repeat(120000))</script>"""
         if self.path == '/p/Escape_probe':
             tools = """<script>
             let escapes = 0;

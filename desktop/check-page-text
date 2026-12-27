@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+V=$PWD/.agents/skills/verify-canopy/scripts/canopy-verify
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860)
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+expect() {
+    for _ in {1..50}; do
+        [[ $(sql "$1") == "$2" ]] && return
+        sleep .1
+    done
+    echo "FAIL $1 expected $2, got $(sql "$1")"
+    "$V" shot failed window
+    exit 1
+}
+open() { "$V" dispatch open "http://127.0.0.1:$PORT/p/$1"; }
+key() { "$V" key "$@"; }
+open Harvest
+expect "select count(*) from captures where body like '%Persimmons ripen after frost%'" 1
+expect "select count(*) from captures where body like '%private-draft%'" 0
+echo 'PASS late text and private fields'
+open Account
+expect 'select title from visits join session on current_id=id' Account
+sleep 3.3
+expect "select count(*) from captures where title='Account'" 0
+before=$(sql 'select count(*) from visit_events')
+key ctrl+k
+"$V" type 'Persimmons ripen after frost'
+"$V" shot search window
+key Return
+"$V" shot saved window
+expect 'select count(*) from visit_events' "$before"
+key Escape
+echo 'PASS password form and offline search'
+open Route
+expect "select count(*) from captures where document_url like '%/Next' and body='New article'" 1
+expect "select count(*) from captures where document_url like '%/Next' and body!='New article'" 0
+echo 'PASS script route'
+open Long
+expect "select length(body) from captures where title='Long' and substr(body,-2)='é🍁'" 200000
+key ctrl+r
+sleep 3.5
+expect "select count(*) from captures where title='Long'" 1
+echo 'PASS bounded Unicode and unchanged reload'
+key ctrl+comma
+key Down Down Down Down Down Down Down Down
+key Return
+expect 'select capture_enabled from session' 0
+"$V" shot remember-off window
+key Escape
+"$V" quit
+"$V" start
+"$V" doctor
+open Disabled
+expect 'select title from visits join session on current_id=id' Disabled
+sleep 3.5
+expect "select count(*) from captures where title='Disabled'" 0
+echo 'PASS Remember pages stays off after restart'
