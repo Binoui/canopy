@@ -77,7 +77,7 @@ pub(super) fn run() -> Result<()> {
             destination_with(&input, search_engine.get())?;
         urls.push(url);
     }
-    let Some((listener, _instance_guard)) = platform::launch(&dir, &urls)? else {
+    let Some(instance) = platform::launch(&dir, &urls)? else {
         return Ok(());
     };
     gpui_platform::application()
@@ -105,7 +105,7 @@ pub(super) fn run() -> Result<()> {
                         .observe_window_display(|window, _| window.refresh())
                         .detach();
                     cx.new(move |cx| {
-                        profiles::Host::new(profile, profiles, store, listener, urls, window, cx)
+                        profiles::Host::new(profile, profiles, store, instance, urls, window, cx)
                     })
                 },
             );
@@ -116,7 +116,6 @@ pub(super) fn run() -> Result<()> {
         });
     #[cfg(target_os = "linux")]
     canopy_desktop::wait_for_atlas();
-    drop(_instance_guard);
     Ok(())
 }
 
@@ -125,6 +124,7 @@ impl Shell {
         profile: Profile,
         store: platform::Store,
         instance: Option<(platform::Listener, platform::InstanceGuard)>,
+        root_lock: std::rc::Rc<platform::RootInstance>,
         window: &mut Window,
         cx: &mut Context<profiles::Host>,
     ) -> Result<gpui::Entity<Self>> {
@@ -238,6 +238,7 @@ impl Shell {
                 pressed: None,
                 map: None,
                 shutting_down: false,
+                _root_lock: root_lock,
             };
             let size = app.page_bounds(window).size;
             app.page.send(format!(
@@ -494,6 +495,8 @@ struct Shell {
     shutting_down: bool,
     host: gpui::WeakEntity<profiles::Host>,
     profile_lock: Option<(gpui::Task<()>, platform::InstanceGuard)>,
+    // Last so the database, sync worker, CEF helper and profile lock drop first.
+    _root_lock: std::rc::Rc<platform::RootInstance>,
 }
 
 impl Shell {

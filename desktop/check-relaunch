@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Hold the old process inside graphics cleanup while reopening its profile.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CANOPY_BLOCKLISTS=""
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+export V
+CANOPY_RUN=$("$V" launch --private)
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+"$V" quit
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUN/rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/rt/test-bus"
+unset WAYLAND_DISPLAY
+
+# GDB stops every thread at the breakpoint, including the shutdown watchdog.
+# The replacement must become usable before the old process resumes.
+cat >"$RUN/relaunch.gdb" <<'GDB'
+set debuginfod enabled off
+set print thread-events off
+break canopy_desktop::wait_for_atlas
+run
+shell "$V" start && "$V" doctor && "$V" cli session --json >/dev/null && touch "$CANOPY_RUN/reopened"
+continue
+GDB
+log="$EVIDENCE/relaunch.log"
+timeout 35 gdb -nx -batch -x "$RUN/relaunch.gdb" --args "$BIN" --data-dir "$RUN/data" >"$log" 2>&1 &
+debugger=$!
+trap 'kill "$debugger" 2>/dev/null || true; "$V" cleanup' EXIT
+timeout 15 xdotool search --sync --onlyvisible --name Canopy >/dev/null
+"$V" cli session --json >/dev/null
+"$V" dispatch key ctrl+q
+if ! wait "$debugger" || [[ ! -f $RUN/reopened ]] || ! grep -q '^CEF shutdown complete' "$log"; then
+    tail -25 "$log"
+    exit 1
+fi
+trap '"$V" cleanup' EXIT
+"$V" quit
+echo "PASS the replacement answered while the previous process was still in graphics cleanup"
