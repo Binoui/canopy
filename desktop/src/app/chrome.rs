@@ -6,6 +6,7 @@ use canopy::{
 use gpui::{Div, FontWeight, Stateful, svg};
 
 pub(crate) mod account;
+pub(super) mod dialogs;
 mod fields;
 mod launcher_view;
 pub(crate) mod menu;
@@ -741,21 +742,45 @@ impl Render for Tip {
     }
 }
 
+fn dialog_button(
+    id: impl Into<gpui::ElementId>,
+    name: &'static str,
+    accept: bool,
+    focused: bool,
+    cx: &mut Context<Shell>,
+    action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+) -> Stateful<Div> {
+    let c = colors(cx);
+    button(id, cx, action)
+        .px_3()
+        .h(px(32.))
+        .bg(rgb(if accept { c.active } else { c.tile }))
+        .border_1()
+        .border_color(rgb(if focused { c.green } else { c.border }))
+        .child(name)
+}
+
+fn dialog_card(title: impl Into<gpui::SharedString>, cx: &App) -> Div {
+    stack()
+        .w(px(380.))
+        .max_w_full()
+        .max_h_full()
+        .p_4()
+        .gap_3()
+        .bg(rgb(colors(cx).chrome))
+        .rounded_lg()
+        .shadow_lg()
+        .child(label(title).text_base().font_weight(FontWeight::SEMIBOLD))
+}
+
 impl Shell {
     pub(super) fn form_dialog(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (id, proceed) = self.form_question()?;
-        let c = colors(cx);
         let mut choice = |name: &'static str, accept| {
-            button(name, cx, move |s, cx| {
+            dialog_button(name, name, accept, proceed == accept, cx, move |s, cx| {
                 s.answer_form(id, accept);
                 cx.notify();
             })
-            .px_3()
-            .h(px(32.))
-            .bg(rgb(if accept { c.active } else { c.tile }))
-            .border_1()
-            .border_color(rgb(if proceed == accept { c.green } else { c.border }))
-            .child(name)
         };
         let buttons = row()
             .gap_2()
@@ -775,21 +800,9 @@ impl Shell {
                     cx.notify();
                 }))
                 .child(
-                    stack()
+                    dialog_card("Return to a form result?", cx)
                         .id("form-return")
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .w(px(380.))
-                        .p_4()
-                        .gap_3()
-                        .bg(rgb(c.chrome))
-                        .rounded_lg()
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Return to a form result?"),
-                        )
                         .child("The site may receive your form again and repeat the action.")
                         .child(buttons),
                 ),

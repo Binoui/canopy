@@ -106,7 +106,8 @@ impl Shell {
     }
 
     pub(crate) fn in_use(&self, document: u32) -> bool {
-        self.capture.in_use(document)
+        self.dialogs.contains_key(&document)
+            || self.capture.in_use(document)
             || self
                 .permissions
                 .desktop

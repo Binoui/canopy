@@ -568,6 +568,31 @@ document.onclick = event => {
             self.end_headers()
             self.wfile.write(b"[Adblock Plus 2.0]\n/canopy-tracker.js$script\n")
             return
+        if self.path == "/dialogs":
+            return self.page("Dialogs", """
+<style>
+nav {position:fixed;left:40px;top:50px;display:grid;grid-auto-rows:65px;width:210px}
+h2 {display:none}
+</style>
+<nav>
+<button onclick="alert('Hello');document.title='Answered'">Alert</button>
+<button onclick="document.title='Confirm '+confirm('Continue?')">Confirm</button>
+<button onclick="document.title='Prompt '+prompt('Name?', 'Pat')">Prompt</button>
+<button onclick="location.href='/draft'">Edit</button>
+<button onclick="setTimeout(()=>{alert('Reminder');document.title='Reminder seen'},1800)">Later</button>
+<button onclick="window.open('/dialogs','login','width=440,height=520')">Sign in</button>
+<button onclick="alert('One line of a long message.\\n'.repeat(500))">Long</button>
+</nav>
+<iframe style="position:fixed;top:60px;left:255px;border:0" src="http://localhost:PORT/frame"></iframe>
+""".replace('PORT', str(self.server.server_port)))
+        if self.path == "/frame":
+            return self.page("Frame", """<button style="position:fixed;inset:0"
+onclick="alert('From the frame')">Frame</button>""")
+        if self.path == "/draft":
+            return self.page("Draft", """
+<input style="position:fixed;top:50px;left:40px" oninput="document.title=this.value">
+<a style="position:fixed;top:180px;left:40px" href="/target">Leave</a>
+<script>onbeforeunload = e => {e.preventDefault();e.returnValue='ignore me'}</script>""")
         if self.path == "/dropdowns":
             return self.page("Dropdowns", """
 <style>

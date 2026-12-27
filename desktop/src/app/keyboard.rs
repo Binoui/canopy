@@ -81,6 +81,9 @@ impl Shell {
         if !matches!(self.mode, Mode::Read) || self.menu.is_some() || self.panes.menu.is_some() {
             return None;
         }
+        if self.focused_dialog().is_some() {
+            return None;
+        }
         if let Some(popup) = &self.popup {
             return Some(InputTarget::Popup(popup.document));
         }
@@ -208,6 +211,7 @@ impl Shell {
     }
 
     fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, _: &mut Context<Self>) {
+        self.dialog_keys.remove(event.keystroke.key.as_str());
         if let Some(target) = self.sync_keyboard() {
             let k = &event.keystroke;
             self.send_input(

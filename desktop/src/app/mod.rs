@@ -223,6 +223,7 @@ impl Shell {
                 popup_frame: None,
                 widget: None,
                 ended_widget: 0,
+                dialogs: Default::default(),
                 popup: None,
                 requested: (0, 0),
                 tools: chrome::reading::Tools::default(),
@@ -236,6 +237,7 @@ impl Shell {
                 document: None,
                 error: None,
                 history_delete_held: false,
+                dialog_keys: Default::default(),
                 pointer: None,
                 pressed: None,
                 map: None,
@@ -479,6 +481,7 @@ struct Shell {
     popup_frame: Option<Update>,
     widget: Option<Update>,
     ended_widget: u32,
+    dialogs: std::collections::HashMap<u32, chrome::dialogs::Dialog>,
     popup: Option<chrome::popup::Popup>,
     requested: (u32, u32),
     tools: chrome::reading::Tools,
@@ -492,6 +495,7 @@ struct Shell {
     document: Option<u32>,
     error: Option<Failure>,
     history_delete_held: bool,
+    dialog_keys: std::collections::HashSet<String>,
     pointer: Option<Point<Pixels>>,
     pressed: Option<u32>,
     panes: panes::Panes,
@@ -1485,14 +1489,6 @@ impl Shell {
             {
                 return self.retry(Target::Reload { document, scroll });
             }
-            Event::Failed { request, .. }
-                if request == expected
-                    && let Some(
-                        Target::Select { document, .. } | Target::Traverse { document, .. },
-                    ) = target =>
-            {
-                return self.reopen(document, cx);
-            }
             // Chromium aborts a navigation before handing an attachment to the download handler.
             Event::Failed {
                 request, code: -3, ..
@@ -1503,6 +1499,14 @@ impl Shell {
                     self.open(Scope::Search(PaletteScope::NewTree), false, cx);
                 }
                 return Ok(());
+            }
+            Event::Failed { request, .. }
+                if request == expected
+                    && let Some(
+                        Target::Select { document, .. } | Target::Traverse { document, .. },
+                    ) = target =>
+            {
+                return self.reopen(document, cx);
             }
             Event::Selected {
                 request,
@@ -1663,6 +1667,28 @@ impl Shell {
                 text,
             } => {
                 self.copy_selection(document, request, revision, text, cx);
+                return Ok(());
+            }
+            Event::Dialog {
+                document,
+                id,
+                origin,
+                message,
+                kind,
+            } => {
+                if self.fullscreen_document() == Some(document) {
+                    self.exit_fullscreen(true, cx);
+                }
+                self.dialogs.insert(
+                    document,
+                    chrome::dialogs::Dialog::new(id, &origin, message, kind),
+                );
+                return Ok(());
+            }
+            Event::DialogEnd { document, id } => {
+                if self.dialogs.get(&document).is_some_and(|d| d.id == id) {
+                    self.dialogs.remove(&document);
+                }
                 return Ok(());
             }
             Event::WidgetEnd { document, id } => {
@@ -2127,6 +2153,13 @@ impl Shell {
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
         cx.notify();
+        // GPUI on X11 sends repeated key downs without setting is_held.
+        if matches!(key, "enter" | "escape")
+            && !self.dialog_keys.insert(key.to_owned())
+            && self.focused_dialog().is_some()
+        {
+            return;
+        }
         if ctrl && !alt && key == "q" {
             if self.is_detached(window) {
                 return self.dock(cx);
@@ -2167,6 +2200,9 @@ impl Shell {
             return self.placement_key(event, window, cx);
         }
         if self.menu_key(key, ctrl || alt, cx) {
+            return;
+        }
+        if self.dialog_key(event, cx) {
             return;
         }
         if let Some((id, proceed)) = self.form_question() {

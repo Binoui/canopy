@@ -716,7 +716,7 @@ impl Shell {
         }
     }
 
-    fn map_covers(&self, doc: u32) -> bool {
+    pub(super) fn map_covers(&self, doc: u32) -> bool {
         if Some(doc) == self.reference_doc() {
             return self.has_window_reference() && self.map_in(true);
         }
@@ -934,7 +934,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn focus_document(&mut self, doc: u32, cx: &mut Context<Self>) -> bool {
+    pub(super) fn focus_document(&mut self, doc: u32, cx: &mut Context<Self>) -> bool {
         self.blur_pane_launcher();
         if self.reference_doc() == Some(doc) {
             self.focus_float(cx);
@@ -1019,6 +1019,9 @@ impl Shell {
             .h(px(h))
             .overflow_hidden();
         let image = |f: &Update| page_image(f, ObjectFit::Fill);
+        if let Some(dialog) = self.page_dialog(doc, cx) {
+            return view.children(frame.map(image)).child(dialog);
+        }
         let Some(frame) = frame else {
             return view.occlude().children(
                 self.surfaces
@@ -1200,6 +1203,9 @@ impl Shell {
                 .as_ref()
                 .is_none_or(|load| load.placement.is_some())
                 || self.form_question().is_some()
+                || self
+                    .document
+                    .is_some_and(|doc| self.dialogs.contains_key(&doc))
                 || self.panes.other.doc.is_some()
                 || self.selecting_other_page())
     }

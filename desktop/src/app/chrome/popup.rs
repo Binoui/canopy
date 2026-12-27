@@ -49,7 +49,9 @@ impl Shell {
     }
 
     pub(crate) fn popup_input(&mut self, input: &str) {
-        if let Some(p) = &self.popup {
+        if let Some(p) = &self.popup
+            && (input == "close" || !self.dialogs.contains_key(&p.document))
+        {
             self.page.send(format!("popup {} {input}", p.document));
         }
     }
@@ -111,6 +113,7 @@ impl Shell {
             .when(frame.is_some() && p.hand, |view| view.cursor_pointer())
             .children(frame.map(|f| page_image(f, ObjectFit::Fill)))
             .children(self.widget_view(p.document, target))
+            .children(self.page_dialog(p.document, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {

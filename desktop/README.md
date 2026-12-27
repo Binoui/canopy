@@ -16,6 +16,10 @@ Type an address and press **Enter**. Follow a link, press **Alt+Left**, then fol
 
 Click a drop-down list to see its choices. Click an option, or use the arrow keys and press **Enter**. Press **Esc** or click outside the list to close it.
 
+A page can show a message, ask a question or request text. The dialog names the site and covers only its page. Press **Tab** to move between controls, **Enter** to accept or **Esc** to cancel. A background page waits for your answer until you return to it.
+
+If a site warns you about unsaved changes, choose **Stay** to keep editing. Choose **Leave** or **Reload** to continue. Closing a tab or quitting Canopy skips this warning.
+
 Click **New tree** or press **Ctrl+N** to start a fresh tree. Click **+** on a tree to add a branch there. **Ctrl+T** adds a branch to the current tree. Both shortcuts open **New page**. Switch between them to change the destination without losing your search.
 
 Middle-click or **Ctrl+click** a link to open a linked tab in the background. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened.

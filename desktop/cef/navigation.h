@@ -34,7 +34,7 @@ class Navigation {
     struct Load {
         int request;
         std::string url;
-        bool accepted;
+        bool accepted, reload;
     };
     struct Traversal {
         int request;
@@ -146,6 +146,17 @@ class Navigation {
     }
     bool loading() const { return load_.has_value(); }
     bool traversing() const { return traversal_.has_value(); }
+    bool reloading() const { return load_ && load_->reload; }
+    int pending_request() const { return traversal_ ? traversal_->request : load_ ? load_->request : 0; }
+
+    void stay(int request) {
+        if (pending_request() != request)
+            return;
+        traversal_.reset();
+        load_.reset();
+        requested_get_.clear();
+        reject(request, ERR_ABORTED, document_);
+    }
 
     void notify(const char *kind, int token = 0) {
         if (!document_)
@@ -161,7 +172,7 @@ class Navigation {
         flush();
     }
 
-    bool load(CefRefPtr<CefBrowser> browser, int id, const std::string &address) {
+    bool load(CefRefPtr<CefBrowser> browser, int id, const std::string &address, bool reload = false) {
         CefURLParts parts;
         if (!CefParseURL(address, parts)) {
             reject(id, ERR_INVALID_URL);
@@ -172,7 +183,7 @@ class Navigation {
             reject(id, ERR_INVALID_URL);
             return false;
         }
-        load_ = Load{id, url, false};
+        load_ = Load{id, url, false, reload};
         browser->GetMainFrame()->LoadURL(url);
         return true;
     }
