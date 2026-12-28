@@ -333,7 +333,7 @@ Run `desktop/check-presentation` with Python Xlib to check for blank frames acro
 
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
-Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
+Run `desktop/check-page-drag` for sidebar drops, cancellation, title drags, and the **Move page…** menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
 
 Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
 
