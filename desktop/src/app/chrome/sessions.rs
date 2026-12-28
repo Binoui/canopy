@@ -807,7 +807,7 @@ impl Shell {
     ) -> impl IntoElement {
         let width = self.sidebar_width.effective(window.viewport_size().width);
         let visible = !self.collapsed;
-        let divider = visible.then(|| self.sidebar_divider(cx));
+        let divider = (visible && !cx.has_active_drag()).then(|| self.sidebar_divider(cx));
         let shell = cx.entity();
         let slide = SpringAnimation::new(SpringConfig::new(1600., 80., 1.)).to(visible);
         div()

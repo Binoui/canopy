@@ -1,40 +1,56 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+saved="$profile/sidebar-width.json"
+indicator() {
+    magick "$EVIDENCE/$1.png" -format '%[fx:p{261,400}.g-p{261,400}.r>0.2] %[fx:p{261,796}.g-p{261,796}.r>0.2]' info:
+}
+
 open_window "$url/resize/left"
 expect 'left 1008 0 0'
 
-xdotool mousemove 260 400 mousedown 1 sleep .1 mousemove 396 320
+xdotool mousemove 700 400 sleep .3
+"$V" shot rest window
+xdotool mousemove 260 400 sleep .3
+"$V" shot hover window
+[[ $(indicator rest) == '0 0' && $(indicator hover) == '1 0' ]]
+echo 'PASS hovering the sidebar edge marks the card and leaves the gutter clear'
+
+xdotool mousedown 1 sleep .1 mousemove 396 320
 expect 'left 872 0 0'
-[[ ! -e "$profile/sidebar-width.json" ]]
+[[ ! -e "$saved" ]]
 xdotool mousemove 296 450
 expect 'left 972 0 0'
 xdotool mousemove 396 400 mouseup 1
 expect 'left 872 0 0'
+jq -e '. == 400' "$saved" >/dev/null
 "$V" click 500 400
 expect 'left 872 1 100'
+"$V" click 404 400
+expect 'left 872 2 4'
 echo 'PASS the sidebar follows the grab point and the page receives local clicks'
 
 xdotool mousemove 398 400 mousedown 1 sleep .1 mousemove 1100 400
-expect 'left 410 1 100'
+expect 'left 410 2 4'
 xdotool key Escape mouseup 1
-expect 'left 872 1 100'
+expect 'left 872 2 4'
+jq -e '. == 400' "$saved" >/dev/null
 echo 'PASS the page stays usable at the limit and Escape restores the width'
 
 "$V" resize 740 600
-expect 'left 410 1 100'
+expect 'left 410 2 4'
 "$V" click 320 400
 "$V" resize 1280 800
-expect 'left 872 1 100'
+expect 'left 872 2 4'
 "$V" click 371 22
-expect 'left 1264 1 100'
+expect 'left 1264 2 4'
 "$V" click 26 22
-expect 'left 872 1 100'
+expect 'left 872 2 4'
 echo 'PASS a narrow window and hiding the sidebar keep the preferred width'
 
 load "$url/target" Target
 "$V" key ctrl+1
-expect 'left 872 1 100'
+expect 'left 872 2 4'
 close_window
 open_window "$url/resize/right"
 expect 'right 872 0 0'
@@ -44,6 +60,7 @@ xdotool mousemove 396 400 mousedown 1 mousemove 246 400 mouseup 1
 expect 'right 1022 0 0'
 xdotool mousemove 246 400 click --repeat 2 --delay 90 1
 expect 'right 1008 0 0'
+[[ ! -e "$saved" ]]
 close_window
 open_window "$url/resize/left"
 expect 'left 1008 0 0'

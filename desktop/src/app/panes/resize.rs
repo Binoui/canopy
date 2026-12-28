@@ -146,6 +146,7 @@ impl Shell {
         handle("sidebar-divider", resizing, cx)
             .right(px(-1.))
             .w(px(8.))
+            .pb(px(GUTTER))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, _, cx| {
