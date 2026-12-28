@@ -256,8 +256,9 @@ impl Panes {
 
 impl Shell {
     pub(crate) fn set_page_windows(&mut self, enabled: bool, cx: &mut Context<Self>) -> Result<()> {
+        let dir = self.dir.clone().context("Page windows need a profile")?;
         std::fs::write(
-            self.dir.join("experimental-page-windows"),
+            dir.join("experimental-page-windows"),
             if enabled { "on" } else { "off" },
         )?;
         self.clear_reference(cx);
@@ -269,7 +270,7 @@ impl Shell {
         self.panes.link = None;
         self.map = None;
         self.sync_peer();
-        self.panes.save_splits(&self.dir)
+        self.panes.save_splits(&dir)
     }
 
     fn pair(&self) -> Option<Pair> {
@@ -1875,7 +1876,9 @@ impl Shell {
         self.shutting_down = true;
         self.text_reads.cancel(None);
         self.cancel_resize();
-        if let Err(error) = self.panes.save_splits(&self.dir) {
+        if let Some(dir) = &self.dir
+            && let Err(error) = self.panes.save_splits(dir)
+        {
             eprintln!("Could not save page splits: {error}");
         }
         self.release_reference_page();

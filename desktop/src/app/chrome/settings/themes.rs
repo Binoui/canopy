@@ -142,7 +142,7 @@ enum Action {
 
 impl Shell {
     fn theme_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        let Mode::Settings(form) = &mut self.mode else {
+        let (Mode::Settings(form), Some(dir)) = (&mut self.mode, &self.dir) else {
             return;
         };
         let Some(e) = form.themes.as_mut() else {
@@ -207,7 +207,7 @@ impl Shell {
                     }
                     Err(err) => e.feedback = Some(err.to_string()),
                 },
-                Presets | Apply => match self.themes.save(&self.dir, e.choice()) {
+                Presets | Apply => match self.themes.save(dir, e.choice()) {
                     Ok(()) => form.themes = None,
                     Err(err) => e.feedback = Some(err.to_string()),
                 },

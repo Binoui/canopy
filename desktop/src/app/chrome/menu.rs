@@ -58,6 +58,7 @@ enum Action {
     Zoom(i32),
     MutePage(VisitId),
     MuteTree(TreeId),
+    PrivateWindow,
     Settings,
     Sync,
     Pane(panes::PaneAction),
@@ -140,7 +141,9 @@ impl Shell {
     fn page_items(&self, menu: &mut Menu, id: VisitId) {
         let scope = Scope::Search(PaletteScope::From(id));
         menu.add("Add note", Action::Create(scope, native::Create::Note));
-        menu.add("Add image…", Action::Create(scope, native::Create::Image));
+        if !self.is_private() {
+            menu.add("Add image…", Action::Create(scope, native::Create::Image));
+        }
         if self.is_native(id) {
             return;
         }
@@ -163,11 +166,13 @@ impl Shell {
                 Action::MuteTree(tree),
             );
         }
-        menu.add("Downloads", Action::Downloads(id));
+        if !self.is_private() {
+            menu.add("Downloads", Action::Downloads(id));
+        }
     }
 
     fn favorite_item(&self, menu: &mut Menu, page: &Visit) {
-        if self.loading.is_none() {
+        if !self.is_private() && self.loading.is_none() {
             let (title, edit) = self.favorites.toggle(page);
             menu.add(title, Action::Favorite(edit));
         }
@@ -258,7 +263,7 @@ impl Shell {
                 if pinned { "Unpin page" } else { "Pin page" },
                 Action::Change(Change::PinPage(page.id)),
             );
-            if !self.is_native(page.id) {
+            if !self.is_private() && !self.is_native(page.id) {
                 menu.add(
                     if saved {
                         "Remove bookmark"
@@ -271,8 +276,16 @@ impl Shell {
             }
             menu.divider();
         }
-        menu.add("Settings", Action::Settings);
-        menu.add("Sync", Action::Sync);
+        if self.is_private() {
+            menu.add(
+                "New private tree",
+                Action::NewPage(Scope::Search(PaletteScope::NewTree)),
+            );
+        } else {
+            menu.add("Settings", Action::Settings);
+            menu.add("Sync", Action::Sync);
+            menu.add("Private window    Ctrl+Shift+N", Action::PrivateWindow);
+        }
         self.menu = Some(menu);
         cx.notify();
     }
@@ -289,6 +302,9 @@ impl Shell {
         }
         menu.divider();
         menu.add("New session", Action::NewPage(Scope::NewSession));
+        if !self.is_private() {
+            menu.add("Private window    Ctrl+Shift+N", Action::PrivateWindow);
+        }
         self.menu = Some(menu);
         cx.notify();
     }
@@ -551,9 +567,11 @@ impl Shell {
             }
             menu.divider();
             menu.add("Read later", Action::Queue(url.clone()));
-            menu.add("Bookmark link", Action::Bookmark(url.clone()));
-            menu.divider();
-            menu.add("Share link…", Action::Share(url.clone()));
+            if !self.is_private() {
+                menu.add("Bookmark link", Action::Bookmark(url.clone()));
+                menu.divider();
+                menu.add("Share link…", Action::Share(url.clone()));
+            }
             menu.add("Copy link address", Action::Copy(link));
             if !reference {
                 menu.add("Download linked file", Action::Download(url));
@@ -596,6 +614,10 @@ impl Shell {
         (x, y): (f32, f32),
         cx: &mut Context<Self>,
     ) {
+        if self.is_private() {
+            self.notice("Private downloads stay on this device without a history entry.".into());
+            return cx.notify();
+        }
         let mut menu = Menu::new(x, y);
         match self.tree.browser.downloads() {
             Ok(files) => {
@@ -633,6 +655,7 @@ impl Shell {
                 && !matches!(
                     menu.items[index].1,
                     Action::Pane(_)
+                        | Action::PrivateWindow
                         | Action::Settings
                         | Action::Sync
                         | Action::Favorite(_)
@@ -688,6 +711,7 @@ impl Shell {
             }
             Action::Downloads(id) => self.show_downloads(id, menu.position, cx),
             Action::Pane(action) => action.run(self, cx),
+            Action::PrivateWindow => self.open_private(cx),
             Action::Settings => self.open_settings(cx),
             Action::Sync => self.open_sync(cx),
             Action::Select(id) => self.select_page(id, false, cx),
@@ -704,7 +728,7 @@ impl Shell {
             Action::NewSession(id) => self.group_tree(id, cx),
             Action::KeepSession(session, keep) => {
                 match self.tree.browser.keep_session_images(session, keep) {
-                    Ok(()) => self.replication.engine.poke(),
+                    Ok(()) => self.replication.poke(),
                     Err(error) => self.notice(error.to_string()),
                 }
             }

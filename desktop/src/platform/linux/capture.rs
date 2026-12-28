@@ -231,7 +231,7 @@ impl crate::app::Shell {
                     shell.permissions.allowed(document, &site, kind)
                 }));
         };
-        if self.document != Some(document) || !self.capture.devices.stale() {
+        if self.is_private() || self.document != Some(document) || !self.capture.devices.stale() {
             return reply(self);
         }
         let generation = self.page.generation;

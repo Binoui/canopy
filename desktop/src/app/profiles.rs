@@ -13,7 +13,22 @@ pub(super) struct Host {
     closing: HashMap<PathBuf, async_channel::Receiver<()>>,
     focus: FocusHandle,
     picker: Option<Picker>,
-    root_lock: std::rc::Rc<platform::RootInstance>,
+    root_lock: Option<std::rc::Rc<platform::RootInstance>>,
+    private: Private,
+}
+
+enum Private {
+    Closed,
+    Opening,
+    Open(gpui::AnyWindowHandle),
+}
+
+struct PrivateWindow(Option<Entity<Shell>>);
+
+impl Render for PrivateWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(self.0.clone())
+    }
 }
 
 struct Picker {
@@ -94,9 +109,15 @@ impl Host {
             },
         ));
         let main = window.window_handle().window_id();
-        let mut host = Some(cx.entity());
+        let owner = cx.entity();
         cx.on_window_closed(move |cx, id| {
-            let Some(owner) = host.as_ref() else { return };
+            if matches!(owner.read(cx).private, Private::Open(handle) if handle.window_id() == id) {
+                owner.update(cx, |host, cx| {
+                    host.private = Private::Closed;
+                    host.quit_if_idle(cx);
+                });
+                return;
+            }
             if id == main {
                 listener_task.take();
             }
@@ -112,7 +133,7 @@ impl Host {
             if id == main {
                 // Waiting for CEF in the close callback can leave the window frozen on screen.
                 let closing = owner.read(cx).closing.clone();
-                let owner = host.take();
+                let owner = owner.clone();
                 cx.spawn(async move |cx| {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(100))
@@ -120,9 +141,10 @@ impl Host {
                     for done in closing.into_values() {
                         let _ = done.recv().await;
                     }
-                    cx.update(move |cx| {
-                        drop(owner);
-                        cx.quit();
+                    owner.update(cx, |host, cx| {
+                        host.browser.take();
+                        host.root_lock.take();
+                        host.quit_if_idle(cx);
                     });
                 })
                 .detach();
@@ -139,13 +161,77 @@ impl Host {
             closing: HashMap::new(),
             focus: cx.focus_handle(),
             picker: None,
-            root_lock: guard.into_root(),
+            root_lock: Some(guard.into_root()),
+            private: Private::Closed,
         };
         host.show(window, cx);
         if !host.profiles.ask_on_startup() {
             host.choose(window, cx);
         }
         host
+    }
+
+    fn quit_if_idle(&self, cx: &mut App) {
+        if self.root_lock.is_none() && matches!(self.private, Private::Closed) {
+            cx.defer(|cx| {
+                platform::exit_deadline();
+                cx.quit();
+            });
+        }
+    }
+
+    fn open_private(&mut self, filter: canopy::blocking::RequestBlocker, cx: &mut Context<Self>) {
+        match self.private {
+            Private::Opening => return,
+            Private::Open(handle) => {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                return;
+            }
+            Private::Closed => {}
+        }
+        self.private = Private::Opening;
+        let owner = cx.entity();
+        let options = super::window_options(cx);
+        let open = cx.open_window(options, move |window, cx| {
+            window.set_window_title("Private · Canopy");
+            window
+                .observe_window_display(|window, _| window.refresh())
+                .detach();
+            let shell = owner.update(cx, |host, cx| {
+                host.private = Private::Open(window.window_handle());
+                match Shell::open_profile(Workspace::Private(filter), host.store, window, cx) {
+                    Ok(shell) => {
+                        shell.update(cx, |s, cx| s.resume_profile(&[], cx));
+                        Some(shell)
+                    }
+                    Err(error) => {
+                        host.private_error(error, cx);
+                        window.defer(cx, |window, _| window.remove_window());
+                        None
+                    }
+                }
+            });
+            cx.new(|_| PrivateWindow(shell))
+        });
+        cx.spawn(async move |owner, cx| {
+            if let Err(error) = open.await {
+                let _ = owner.update(cx, |host, cx| {
+                    host.private = Private::Closed;
+                    host.private_error(error, cx);
+                    host.quit_if_idle(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn private_error(&self, error: anyhow::Error, cx: &mut App) {
+        if let Some(browser) = &self.browser {
+            browser.update(cx, |s, cx| {
+                s.notice(format!("Could not open private window. {error}"));
+                cx.notify();
+            });
+        }
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -209,10 +295,12 @@ impl Host {
         };
         let profile = Profile::in_directory(dir)?;
         let next = Shell::open_profile(
-            profile,
+            Workspace::Regular {
+                profile,
+                instance,
+                root_lock: self.root_lock.clone().context("Canopy is closing")?,
+            },
             self.store,
-            instance,
-            self.root_lock.clone(),
             window,
             cx,
         )?;
@@ -228,7 +316,9 @@ impl Host {
                 let pusher = s.replication.take_pusher();
                 let lock = s.profile_lock.take().map(|(_, lock)| lock);
                 let (finished, done) = async_channel::bounded(1);
-                self.closing.insert(s.dir.clone(), done);
+                if let Some(dir) = &s.dir {
+                    self.closing.insert(dir.clone(), done);
+                }
                 // Keep the profile locked while Chromium flushes site data off the UI thread.
                 cx.background_spawn(async move {
                     drop(run);
@@ -370,7 +460,20 @@ fn avatar(entry: &Entry, size: f32, fill: u32, letter: u32) -> Div {
 }
 
 impl Shell {
+    pub(super) fn open_private(&mut self, cx: &mut Context<Self>) {
+        if self.is_private() {
+            return self.open(Scope::Search(PaletteScope::NewTree), false, cx);
+        }
+        let filter = self.page.blocker.clone();
+        let _ = self
+            .host
+            .update(cx, |host, cx| host.open_private(filter, cx));
+    }
+
     pub(super) fn show_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_private() {
+            return;
+        }
         self.exit_fullscreen(true, cx);
         let _ = self.host.update(cx, |h, cx| h.show(window, cx));
     }

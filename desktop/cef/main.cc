@@ -1703,7 +1703,9 @@ void Session::Close() {
 int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     const bool check_textures = mode == "--check-textures";
     constexpr std::string_view prefix = "--sites=";
-    const auto kind = mode == "--canopy"         ? Mode::Browser
+    const bool private_session = mode == "--private";
+    const bool browser = mode == "--canopy" || private_session;
+    const auto kind = browser                    ? Mode::Browser
                       : mode.starts_with(prefix) ? Mode::Sites
                                                  : Mode::Fixture;
     const std::string start = kind == Mode::Sites     ? std::string(mode.substr(prefix.size()))
@@ -1713,11 +1715,13 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     CefSettings settings;
     settings.windowless_rendering_enabled = true;
     CefString(&settings.root_cache_path) = "/tmp/probe/profile";
-    if (kind == Mode::Browser || importing || mode == "--import-storage") {
+    // The global context also serves popups, cookie flushes and permission settings.
+    // In a private helper it has no cache path and the sandbox mounts no web profile.
+    if (mode == "--canopy" || importing || mode == "--import-storage") {
         CefString(&settings.cache_path) = "/tmp/probe/profile";
         settings.persist_session_cookies = true;
     }
-    settings.log_severity = LOGSEVERITY_WARNING;
+    settings.log_severity = private_session ? LOGSEVERITY_DISABLE : LOGSEVERITY_WARNING;
     const bool gpu = FrameRequest::Inherit() && !check_textures && (kind == Mode::Browser || kind == Mode::Fixture);
     const bool filtering = kind == Mode::Browser && Blocker::inherit();
     auto audio = kind == Mode::Browser ? Audio::inherit() : nullptr;

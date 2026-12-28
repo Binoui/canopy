@@ -240,6 +240,26 @@ impl Shell {
                     }),
             );
         }
+        if p.start() && self.is_private() {
+            let message = stack()
+                .items_center()
+                .text_center()
+                .gap(px(10.))
+                .mt(px(40.))
+                .child(icon("moon", 32., c.voice))
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Private browsing"),
+                )
+                .child(
+                    c.muted()
+                        .child("Close this window to discard its trees, history and site data."),
+                )
+                .child(c.muted().child("Files you download stay on this device."));
+            return container.child(pane.child(message));
+        }
         if p.start() {
             pane = pane.child(self.native_actions(p.scope, width, cx));
         }
@@ -277,7 +297,7 @@ impl Shell {
             .occlude()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
             .child(self.field(p, self.requested.0, cx));
-        if p.start() {
+        if p.start() && !self.is_private() {
             let all = p.bookmark_scroll().is_some();
             panel = panel.child(
                 row()

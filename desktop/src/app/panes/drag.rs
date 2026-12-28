@@ -171,7 +171,8 @@ impl Shell {
     }
 
     fn page_drag(&self, visit: VisitId, sidebar: bool) -> Option<PageDrag> {
-        if (!self.panes.enabled && !sidebar)
+        if self.is_private()
+            || (!self.panes.enabled && !sidebar)
             || !self.pages_visible()
             || self.mode.overlay()
             || self.map.is_some()

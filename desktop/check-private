@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Exercise private trees through GPUI, with a loopback site and a disposable profile."""
+
+import fcntl
+import json
+import os
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from queue import Queue
+from urllib.parse import urlsplit
+
+verify = Path(__file__).resolve().parents[1] / ".agents/skills/verify-canopy/scripts/canopy-verify"
+if len(sys.argv) == 1:
+    os.execv(verify, [verify, "run", "--seed", "empty", "--", __file__, "probe"])
+
+run = Path(os.environ["CANOPY_RUN"])
+regular = "regular" + secrets.token_hex(8)
+secret = "private" + secrets.token_hex(8)
+reports = Queue()
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/report":
+            reports.put(json.loads(data))
+        elif self.path == "/login":
+            reports.put(["login", data.decode()])
+        self.send_response(204)
+        self.end_headers()
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path.startswith("/file/"):
+            reports.put(["file", path])
+            data = b"saved by the user"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f'attachment; filename="{secret}.txt"')
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path.startswith("/icon/"):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.end_headers()
+            self.wfile.write(b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle r="30"/></svg>')
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b"""<!doctype html>
+<style>button,a { display:block; height:90px; width:500px; font-size:20px }</style>
+<a id="link">Child</a>
+<button id="popup">Open popup</button>
+<a id="download">Download</a>
+<button id="permission">Permission</button>
+<form method="post" action="/login"><input name="user"><input type="password" name="password">
+<button>Sign in</button></form>
+<script>
+const [,stage,token] = location.pathname.split('/');
+document.title = stage + ' ' + token;
+document.body.append('Private text ' + token);
+const icon = document.createElement('link');
+icon.rel = 'icon'; icon.href = '/icon/' + token; document.head.append(icon);
+document.querySelector('[name=user]').value = token;
+document.querySelector('[name=password]').value = token;
+link.href = '/child/' + token;
+popup.onclick = () => window.open('/popup/' + token, '_blank', 'width=420,height=380');
+download.href = '/file/' + token;
+const report = (...values) => fetch('/report', {method:'POST', body:JSON.stringify(values)});
+permission.onclick = async () => report('permission', await Notification.requestPermission());
+const before = [document.cookie, localStorage.token || ''];
+if (stage === 'set') {
+  document.cookie = 'id=' + token + '; path=/; max-age=3600';
+  localStorage.token = token;
+}
+report(stage, token, ...before, document.cookie, localStorage.token || '');
+</script>""")
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, timeout=30).strip()
+
+
+def v(*args):
+    return command(verify, *args)
+
+
+def wait_for(label, check):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(0.1)
+    raise AssertionError(label)
+
+
+def windows():
+    result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Canopy"],
+                            text=True, stdout=subprocess.PIPE, check=False)
+    return {wid: command("xdotool", "getwindowname", wid) for wid in result.stdout.split()}
+
+
+def key(wid, *keys):
+    command("xdotool", "windowraise", wid, "windowfocus", "--sync", wid,
+            "key", "--clearmodifiers", *keys)
+    time.sleep(0.25)
+
+
+def click(wid, row):
+    command("xdotool", "mousemove", "--window", wid, "380", str(90 + row * 95), "click", "1")
+
+
+def launch_private(main):
+    key(main, "ctrl+shift+n")
+
+    def find():
+        return next((w for w, title in windows().items() if title == "Private · Canopy"), None)
+
+    private = wait_for("private window", find)
+    command("xdotool", "windowraise", private, "windowfocus", "--sync", private)
+    return private
+
+
+def has_badge(name):
+    shot = v("shot", name)
+    colors = command("convert", shot, "-crop", "1200x54+0+0", "-format", "%c", "histogram:info:-")
+    return "#482963" in colors.upper()
+
+
+def expect(stage, token, old):
+    state = ["id=" + old if old else "", old]
+    expected = [stage, token, *state, *(['id=' + token, token] if stage == "set" else state)]
+    report = reports.get(timeout=15)
+    assert report == expected, (report, expected)
+    print("PASS", stage, "regular" if token == regular else "private", flush=True)
+    time.sleep(0.6)
+
+
+def navigate(wid, stage, old, origin=None):
+    key(wid, "ctrl+n")
+    command("xdotool", "type", "--delay", "18", "--", f"{origin or url}/{stage}/{secret}")
+    key(wid, "Return")
+    expect(stage, secret, old)
+
+
+def clean():
+    for name in ("data", "canopy.log", "cache", "config", "tmp", "xdg", "home"):
+        root = run / name
+        for path in [root] if root.is_file() else root.rglob("*"):
+            if path == run / "home/Downloads" / (secret + ".txt"):
+                continue
+            if path.is_file() and not path.is_symlink():
+                try:
+                    data = path.read_bytes()
+                except FileNotFoundError:
+                    continue
+                assert secret not in path.name and secret.encode() not in data and secret.encode("utf-16-le") not in data, path
+    assert regular in v("db", "SELECT url FROM visits")
+    assert v("db", "SELECT count(*) FROM downloads").splitlines()[-1] == "0"
+    assert command("sqlite3", "-readonly", run / "data/logins.sqlite3", "SELECT count(*) FROM items") == "0"
+    assert not (run / "data/permissions.json").exists()
+
+
+def profile_released():
+    with (run / "data/instance.lock").open() as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+
+def private_helpers(pid):
+    for children in Path("/proc", str(pid), "task").glob("*/children"):
+        try:
+            pids = children.read_text().split()
+        except FileNotFoundError:
+            continue
+        for child in pids:
+            try:
+                args = Path("/proc", child, "cmdline").read_bytes().split(b"\0")
+            except FileNotFoundError:
+                continue
+            if args[0] == b"/app/cef-page" and b"--private" in args:
+                yield int(child)
+            yield from private_helpers(child)
+
+
+def exercise():
+    v("quit")
+    for var, name in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
+                      ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "xdg"), ("TMPDIR", "tmp")]:
+        (run / name).mkdir(exist_ok=True)
+        os.environ[var] = str(run / name)
+    v("start")
+    print(v("doctor"))
+    pid = int((run / "canopy.pid").read_text())
+    assert not has_badge("regular-start")
+    v("open", f"{url}/set/{regular}")
+    expect("set", regular, "")
+    main, = windows()
+    private = launch_private(main)
+    wait_for("private start page badge", lambda: has_badge("private-start"))
+    wait_for("one private helper", lambda: len(list(private_helpers(pid))) == 1)
+    navigate(private, "set", "")
+    click(private, 0)
+    expect("child", secret, secret)
+    click(private, 1)
+    expect("popup", secret, secret)
+    v("shot", "private-popup")
+    key(private, "ctrl+w")
+    time.sleep(0.7)
+    click(private, 2)
+    assert reports.get(timeout=10) == ["file", "/file/" + secret]
+    time.sleep(0.8)
+    v("shot", "private-download")
+    saved = run / "home/Downloads" / (secret + ".txt")
+    wait_for("download", saved.is_file)
+    assert saved.read_bytes() == b"saved by the user"
+    key(private, "ctrl+shift+w")
+    assert has_badge("private-no-tree")
+    navigate(private, "again", secret)
+    assert launch_private(main) == private
+    key(private, "ctrl+shift+s", "ctrl+comma", "ctrl+shift+p")
+    assert has_badge("private-page")
+    session = v("cli", "session", "--text", "--json")
+    assert regular in session and secret not in session
+    assert json.loads(v("cli", "session", "search", secret, "--json"))["pages"] == []
+    clean()
+    click(private, 1)
+    expect("popup", secret, secret)
+    key(private, "ctrl+q")
+    wait_for("last private view to close", lambda: private not in windows() and not list(private_helpers(pid)))
+    assert saved.is_file()
+    key(main, "ctrl+shift+t", "ctrl+r")
+    expect("set", regular, regular)
+    private = launch_private(main)
+    key(private, "ctrl+shift+t")
+    navigate(private, "set", "")
+    helper, = private_helpers(pid)
+    fd = os.pidfd_open(helper)
+    try:
+        assert helper in private_helpers(pid)
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+    finally:
+        os.close(fd)
+    expect("set", secret, "")
+    navigate(private, "origin", "", f"http://{secret}.localhost:{server.server_port}")
+    click(private, 3)
+    assert reports.get(timeout=10) == ["permission", "denied"]
+    click(private, 4)
+    assert reports.get(timeout=10) == ["login", f"user={secret}&password={secret}"]
+    time.sleep(0.5)
+    clean()
+    key(main, "ctrl+q")
+    wait_for("regular profile released", profile_released)
+    navigate(private, "alone", secret)
+    absent = subprocess.run([verify, "cli", "session", "--json"], capture_output=True, timeout=10)
+    assert absent.returncode and b"not running" in absent.stderr, absent
+    clean()
+    key(private, "ctrl+q")
+    wait_for("Canopy to exit", lambda: not Path("/proc", str(pid)).exists())
+    v("start")
+    print(v("doctor"))
+    expect("set", regular, regular)
+    clean()
+    assert saved.is_file()
+    v("quit")
+    clean()
+    print("PASS isolated trees, storage, downloads, discovery, recovery and restart")
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
+    url = f"http://127.0.0.1:{server.server_port}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        exercise()
+    except Exception:
+        print("Saved files", list((run / "home/Downloads").glob("*")))
+        print(v("log", "4"))
+        if windows():
+            print(v("shot", "failure"))
+        raise

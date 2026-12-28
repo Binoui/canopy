@@ -575,8 +575,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         next.closed.clone_from(&self.organization.closed);
-        if let Err(e) = next
-            .save(&self.dir)
+        if let Err(e) = self
+            .dir
+            .as_ref()
+            .map_or(Ok(()), |dir| next.save(dir))
             .and_then(|()| self.update_sessions(&next.layout))
         {
             self.notice(format!("Could not save sidebar changes. {e}"));
@@ -1033,19 +1035,21 @@ impl Shell {
                 .tooltip(|_, cx| cx.new(|_| Tip("History    Ctrl+H".into())).into()),
             )
             .child(div().flex_1())
-            .child(
-                tool(
-                    "settings",
-                    "settings",
-                    "Settings    Ctrl+,",
-                    cx,
-                    Self::open_settings,
+            .when(!self.is_private(), |bar| {
+                bar.child(
+                    tool(
+                        "settings",
+                        "settings",
+                        "Settings    Ctrl+,",
+                        cx,
+                        Self::open_settings,
+                    )
+                    .when(matches!(self.mode, Mode::Settings(_)), |b| {
+                        b.bg(rgb(c.here)).shadow(c.rest())
+                    }),
                 )
-                .when(matches!(self.mode, Mode::Settings(_)), |b| {
-                    b.bg(rgb(c.here)).shadow(c.rest())
-                }),
-            )
-            .child(self.profile_button(cx).ml(px(6.)))
+                .child(self.profile_button(cx).ml(px(6.)))
+            })
     }
 
     fn toggle_history(&mut self, cx: &mut Context<Self>) {

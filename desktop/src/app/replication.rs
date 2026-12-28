@@ -37,8 +37,9 @@ fn wifi_route() -> bool {
     })
 }
 
+#[derive(Default)]
 pub(super) struct Session {
-    pub engine: Sync,
+    engine: Option<Sync>,
     installation: Option<Installation>,
     pub(super) logins: Option<Logins>,
     stopping: Option<std::thread::JoinHandle<()>>,
@@ -72,7 +73,7 @@ impl Session {
         }
         Ok((
             Self {
-                engine,
+                engine: Some(engine),
                 installation,
                 logins,
                 stopping: None,
@@ -81,18 +82,31 @@ impl Session {
         ))
     }
 
+    pub fn poke(&self) {
+        if let Some(engine) = &self.engine {
+            engine.poke();
+        }
+    }
+
+    pub fn request(&self, request: SyncRequest) {
+        if let Some(engine) = &self.engine {
+            engine.request(request);
+        }
+    }
+
     pub fn foreground(&self, active: bool) {
-        self.engine.request(SyncRequest::Foreground(active));
+        self.request(SyncRequest::Foreground(active));
     }
 
     pub fn begin_stop(&mut self) {
         if self.stopping.is_none() {
-            self.stopping = self.engine.stop();
+            self.stopping = self.engine.as_ref().and_then(Sync::stop);
         }
     }
 
     pub fn take_pusher(&mut self) -> Option<std::thread::JoinHandle<()>> {
-        self.stopping.take().or_else(|| self.engine.stop())
+        self.begin_stop();
+        self.stopping.take()
     }
 
     // A keyring prompt must not hold the instance socket indefinitely. Unsent changes stay in the outbox.
@@ -118,6 +132,9 @@ impl Drop for Session {
 
 impl Shell {
     pub(super) fn open_sync(&mut self, cx: &mut Context<Self>) {
+        if self.replication.engine.is_none() {
+            return;
+        }
         self.exit_fullscreen(true, cx);
         match ProfileAccount::read(&self.tree.browser, self.replication.installation.as_ref()) {
             Ok(binding) => {
@@ -150,29 +167,29 @@ impl Shell {
         move_tabs: bool,
         cx: &mut Context<Self>,
     ) {
+        let Some(engine) = &self.replication.engine else {
+            return;
+        };
         self.sync_message = None;
         if matches!(request, SyncRequest::SignIn { .. })
-            && let Err(error) = self
-                .replication
-                .engine
-                .review_tabs(&mut self.tree.browser, move_tabs)
+            && let Err(error) = engine.review_tabs(&mut self.tree.browser, move_tabs)
         {
             self.sync_message = Some(error.to_string());
             cx.notify();
             return;
         }
-        self.replication.engine.request(request);
+        engine.request(request);
         cx.notify();
     }
 
     pub(super) fn pump_sync(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        let Some(engine) = &self.replication.engine else {
+            return Ok(());
+        };
         if self.tree.browser.image_settings()?.download == canopy::browser::ImageDownload::Wifi {
             self.tree.browser.set_image_wifi(wifi_route())?;
         }
-        let pump = self
-            .replication
-            .engine
-            .pump_with(&mut self.tree.browser, self.replication.logins.as_ref());
+        let pump = engine.pump_with(&mut self.tree.browser, self.replication.logins.as_ref());
         if pump.logins_changed
             && let Some(vault) = self.replication.logins.as_ref()
         {
@@ -203,6 +220,8 @@ impl Shell {
         let handoff = self
             .replication
             .engine
+            .as_ref()
+            .context("Sync is off")?
             .settle_tabs(&mut self.tree.browser)?;
         if let Some((taken, skipped)) = handoff {
             self.sync_message = Some(if skipped == 0 {

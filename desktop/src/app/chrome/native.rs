@@ -129,6 +129,9 @@ impl Shell {
     }
 
     pub(in crate::app) fn paste_image(&mut self, scope: Scope, cx: &mut Context<Self>) -> bool {
+        if self.is_private() {
+            return false;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
@@ -145,6 +148,9 @@ impl Shell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_private() {
+            return;
+        }
         let scope = self
             .mode
             .launch_scope()
@@ -309,7 +315,7 @@ impl Shell {
                     match s.tree.browser.keep_image(id, !keep) {
                         Err(e) => s.notice(e.to_string()),
                         Ok(()) if !keep => s.request_original(id),
-                        Ok(()) => s.replication.engine.poke(),
+                        Ok(()) => s.replication.poke(),
                     }
                     cx.notify();
                 })
@@ -339,7 +345,7 @@ impl Shell {
         if let Err(e) = self.tree.browser.request_image(id) {
             self.notice(e.to_string());
         } else {
-            self.replication.engine.poke();
+            self.replication.poke();
         }
     }
 }

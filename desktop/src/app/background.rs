@@ -192,7 +192,7 @@ impl Shell {
 
     /// A waiting page's own changes leave the selection, tabs and scroll positions alone.
     fn refresh_waiting(&mut self) -> Result<()> {
-        self.replication.engine.poke();
+        self.replication.poke();
         self.forest = self.tree.forest()?;
         Ok(())
     }

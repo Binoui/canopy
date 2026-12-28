@@ -364,7 +364,7 @@ impl Shell {
         let started = Instant::now();
         self.prompt(Some(Prompt::Preparing(started)), cx);
         let (send, receive) = async_channel::bounded(1);
-        self.replication.engine.request(SyncRequest::CreatePairing {
+        self.replication.request(SyncRequest::CreatePairing {
             done: Box::new(move |result| {
                 let _ = send.try_send(result);
             }),
