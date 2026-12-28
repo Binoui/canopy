@@ -110,7 +110,7 @@ mod tests {
             r#"[{"home":"https://other.test/home","title":"Other","icon":{"width":1,"height":1,"bgra":"BAUG/w=="}}]"#,
         )?;
         let mut icons = SiteIcons::load(dir.path());
-        Favorites::load(dir.path()).seed_icons(&mut icons);
+        Pins::load(dir.path()).seed_icons(&mut icons);
         let lookup = |url: &str| icons.get(&Url::parse(url).unwrap());
         assert_eq!(
             lookup("https://example.test:443/page")

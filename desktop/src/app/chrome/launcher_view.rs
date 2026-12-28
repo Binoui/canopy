@@ -6,7 +6,7 @@ const TILE: f32 = 88.;
 const LINE: f32 = 36.;
 
 #[derive(Clone)]
-struct BookmarkDrag(Url, String);
+pub(super) struct BookmarkDrag(pub(super) Url, String);
 
 impl Render for BookmarkDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -33,7 +33,17 @@ impl Shell {
     ) -> Stateful<Div> {
         let home = b.url.clone();
         let title = b.label().to_owned();
+        let drag = BookmarkDrag(home.clone(), title.clone());
+        let shell = cx.entity();
         entry
+            .on_drag(drag, move |drag, _, _, cx| {
+                let ghost = cx.new(|_| drag.clone());
+                shell.update(cx, |_, cx| {
+                    cx.observe_release(&ghost, |_, _, cx| cx.notify()).detach();
+                    cx.notify();
+                });
+                ghost
+            })
             .when(self.menu.is_none(), |entry| {
                 let tip = format!("{title}\n{home}");
                 entry.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
@@ -81,7 +91,6 @@ impl Shell {
         let selected = matches!(&p.presentation, Presentation::Arrange(Some(url)) if *url == home);
         let editing = matches!(p.presentation, Presentation::Arrange(_));
         let pinned = self.shortcuts.pinned(&home);
-        let drag = BookmarkDrag(home.clone(), b.label().to_owned());
         let target = home.clone();
         let entry = button(("bookmark", index), cx, move |s, cx| {
             if let Mode::Find(p) = &mut s.mode
@@ -102,7 +111,6 @@ impl Shell {
         .min_w_0()
         .flex_1()
         .text_color(c.soft())
-        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
         .when(selected, |d| d.bg(rgb(c.active)).text_color(rgb(c.ink)));
         let entry = if let Some(slot) = slot {
             entry

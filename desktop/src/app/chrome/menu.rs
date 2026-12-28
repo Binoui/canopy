@@ -28,8 +28,12 @@ enum Action {
     Copy(String),
     CopySelection,
     Bookmark(Url),
-    Favorite(FavoriteEdit),
-    OpenFavorite(Url),
+    Pin(PinEdit),
+    SavedAddress(Url),
+    GroupPins(TreeId, TreeId),
+    Cancel,
+    Preview(PinKey),
+    SessionOptions(TreeId, Point<Pixels>),
     Share(Url),
     Email(Url),
     PlaceLink(VisitId, Url, panes::Placement),
@@ -222,10 +226,14 @@ impl Shell {
         }
     }
 
-    fn favorite_item(&self, menu: &mut Menu, page: &Visit) {
+    fn site_pin_item(&self, menu: &mut Menu, page: &Visit) {
         if !self.is_private() && self.loading.is_none() {
-            let (title, edit) = self.favorites.toggle(page);
-            menu.add(title, Action::Favorite(edit));
+            let (title, edit) = self.pins.toggle(Pin::Site(Site::new(
+                page.url.clone(),
+                page.label().into(),
+                Some(page.id),
+            )));
+            menu.add(title, Action::Pin(edit));
         }
     }
 
@@ -241,35 +249,68 @@ impl Shell {
             .focused_page()
             .filter(|page| page.url == *home)
             .map(|p| p.id);
-        let (label, edit) = self.favorites.for_address(home, title, anchor);
-        menu.add(label, Action::Favorite(edit));
+        let (label, edit) =
+            self.pins
+                .toggle(Pin::Site(Site::new(home.clone(), title.into(), anchor)));
+        menu.add(label, Action::Pin(edit));
         self.menu = Some(menu);
         cx.notify();
     }
 
-    pub(super) fn favorite_menu(&mut self, home: &Url, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(i) = self.favorites.index(home) else {
+    pub(super) fn pin_menu(&mut self, key: &PinKey, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.pins.index(key).is_none() {
             return;
-        };
-        let mut menu = Menu::new(at.x.into(), at.y.into());
-        menu.add("Open saved address", Action::OpenFavorite(home.clone()));
-        if i > 0 {
-            menu.add(
-                "Move left",
-                Action::Favorite(FavoriteEdit::Move(home.clone(), -1)),
-            );
         }
-        if i + 1 < self.favorites.items().len() {
-            menu.add(
-                "Move right",
-                Action::Favorite(FavoriteEdit::Move(home.clone(), 1)),
-            );
+        self.hide_pin_preview();
+        let mut menu = Menu::new(at.x.into(), at.y.into());
+        match key {
+            Pin::Site(home) => menu.add("Open saved address", Action::SavedAddress(home.clone())),
+            Pin::Scope(scope) => {
+                menu.add("Preview", Action::Preview(key.clone()));
+                match *scope {
+                    PinScope::Tree(id)
+                        if self.forest.tree(id).is_some_and(|t| t.place.is_tab()) =>
+                    {
+                        menu.add("Tree options…", Action::TreeOptions(id, at));
+                    }
+                    PinScope::Session(id) => {
+                        if let Some(group) = self.organization.layout.session(id)
+                            && let Some(&member) = group.trees.iter().find(|&&tree| {
+                                self.forest.tree(tree).is_some_and(|t| t.place.is_tab())
+                            })
+                        {
+                            menu.add("Session options…", Action::SessionOptions(member, at));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (step, label) in [(-1, "Move left"), (1, "Move right")] {
+            if let Some(edit) = self.pins.movement(key, step) {
+                menu.add(label, Action::Pin(edit));
+            }
         }
         menu.divider();
+        menu.add("Unpin", Action::Pin(PinEdit::Remove(key.clone())));
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    pub(in crate::app) fn offer_pin_group(
+        &mut self,
+        source: TreeId,
+        target: TreeId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut menu = Menu::new(at.x.into(), at.y.into());
         menu.add(
-            "Remove from favorites",
-            Action::Favorite(FavoriteEdit::Remove(home.clone())),
+            "Group both in a pinned session",
+            Action::GroupPins(source, target),
         );
+        menu.add("Cancel", Action::Cancel);
+        menu.selected = 1;
         self.menu = Some(menu);
         cx.notify();
     }
@@ -322,7 +363,7 @@ impl Shell {
                     },
                     Action::Change(Change::Bookmark(page.id)),
                 );
-                self.favorite_item(&mut menu, page);
+                self.site_pin_item(&mut menu, page);
             }
             menu.divider();
         }
@@ -369,6 +410,12 @@ impl Shell {
         menu.divider();
         menu.add("Rename session", Action::RenameGroup(member));
         menu.add("Ungroup", Action::Ungroup(member));
+        if !self.is_private()
+            && let Some(group) = self.organization.layout.group(member)
+        {
+            let (label, edit) = self.pins.toggle(Pin::Scope(PinScope::Session(group.id)));
+            menu.add(label, Action::Pin(edit));
+        }
         if let Some(group) = self.organization.layout.group(member)
             && let Ok(pins) = self.tree.browser.offline_sessions()
         {
@@ -415,21 +462,17 @@ impl Shell {
         if self.mode.overlay() || self.loading.is_some() {
             return;
         }
-        let Some(tree) = self.forest.tree(id) else {
+        if self.forest.tree(id).is_none() {
             return;
-        };
+        }
         let mut menu = Menu::new(at.x.into(), at.y.into());
         menu.add("Rename tree", Action::Rename(SidebarItem::Tree(id)));
         self.membership_actions(&mut menu, id);
         menu.divider();
-        menu.add(
-            if tree.place.pinned() {
-                "Unpin tree"
-            } else {
-                "Pin tree"
-            },
-            Action::Change(Change::PinTree(id)),
-        );
+        if !self.is_private() {
+            let (label, edit) = self.pins.toggle(Pin::Scope(PinScope::Tree(id)));
+            menu.add(label, Action::Pin(edit));
+        }
         menu.add(
             if self.mute.is_tree_muted(id) {
                 "Unmute tree"
@@ -523,7 +566,7 @@ impl Shell {
             Action::Change(Change::PinPage(id)),
         );
         if !self.is_native(id) {
-            self.favorite_item(&mut menu, v);
+            self.site_pin_item(&mut menu, v);
         }
         menu.divider();
         self.page_items(&mut menu, id);
@@ -647,7 +690,7 @@ impl Shell {
             menu.add("Reload", Action::Reload);
             menu.add("Copy address", Action::Copy(self.location().to_owned()));
             if let Some(page) = self.forest.visit(id) {
-                self.favorite_item(&mut menu, page);
+                self.site_pin_item(&mut menu, page);
             }
             menu.add("Find in page", Action::Find);
             menu.add("Make page larger", Action::Zoom(1));
@@ -727,8 +770,8 @@ impl Shell {
                         | Action::PrivateWindow
                         | Action::Settings
                         | Action::Sync
-                        | Action::Favorite(_)
-                        | Action::OpenFavorite(_)
+                        | Action::Pin(_)
+                        | Action::SavedAddress(_)
                 ))
         {
             return;
@@ -738,8 +781,12 @@ impl Shell {
             Action::PlaceLink(parent, url, target) => self.place_link(parent, url, target, cx),
             Action::Share(url) => self.menu = Some(Menu::share(url)),
             Action::Email(url) => self.email_link(url, cx),
-            Action::Favorite(edit) => self.edit_favorite(edit, cx),
-            Action::OpenFavorite(home) => self.open_favorite(&home, FavoriteIntent::Home, cx),
+            Action::Pin(edit) => self.edit_pin(edit, cx),
+            Action::SavedAddress(home) => self.open_pin(&Pin::Site(home), true, cx),
+            Action::Preview(key) => self.show_pin_preview(key, cx),
+            Action::GroupPins(source, target) => self.group_pinned_trees(source, target, cx),
+            Action::Cancel => {}
+            Action::SessionOptions(member, at) => self.group_menu(member, at, cx),
             Action::Bookmark(url) => {
                 if self.bookmarks.iter().any(|b| b.url == url) {
                     self.notice("Link already bookmarked.".into());

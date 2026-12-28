@@ -1,13 +1,16 @@
 use super::*;
 use std::fs;
 
-fn saved(home: &str) -> Favorite {
-    Favorite {
-        home: home.parse().unwrap(),
-        title: "Work".into(),
-        anchor: None,
-        icon: None,
-    }
+fn saved(home: &str) -> Pin {
+    Pin::Site(Site::new(home.parse().unwrap(), "Work".into(), None))
+}
+
+fn open(tree: &mut Tree, address: &str) -> Result<TreeId> {
+    let url = web_url(address)?;
+    tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
+    tree.commit(true, url)?;
+    let forest = tree.forest()?;
+    Ok(forest.tree_of(forest.current().unwrap()).unwrap())
 }
 
 #[test]
@@ -16,19 +19,18 @@ fn exact_addresses_keep_their_order_across_restarts() -> Result<()> {
     let first = saved("https://example.test/work?q=1#one");
     let second = saved("https://example.test/work?q=1#two");
     let third = saved("https://example.test/work?q=2#one");
-    let mut list = Favorites::load(dir.path());
+    let mut list = Pins::load(dir.path());
     for item in [&first, &second, &third, &first] {
-        list.edit(dir.path(), FavoriteEdit::Add(item.clone()))?;
+        list.edit(dir.path(), PinEdit::Add(item.clone()))?;
     }
-    list.edit(dir.path(), FavoriteEdit::Move(second.home.clone(), -1))?;
-    list.edit(dir.path(), FavoriteEdit::Move(first.home.clone(), 1))?;
-    let mut list = Favorites::load(dir.path());
-    let urls: Vec<_> = list.items().iter().map(|f| &f.home).collect();
-    assert_eq!(urls, [&second.home, &third.home, &first.home]);
+    list.edit(dir.path(), list.movement(&second.key(), -1).unwrap())?;
+    list.edit(dir.path(), list.movement(&first.key(), 1).unwrap())?;
+    let mut list = Pins::load(dir.path());
+    assert_eq!(list.items(), [second.clone(), third.clone(), first.clone()]);
     for item in [first, second, third] {
-        list.edit(dir.path(), FavoriteEdit::Remove(item.home))?;
+        list.edit(dir.path(), PinEdit::Remove(item.key()))?;
     }
-    assert!(Favorites::load(dir.path()).items().is_empty());
+    assert!(Pins::load(dir.path()).items().is_empty());
     assert!(!dir.path().join(FILE).exists());
     Ok(())
 }
@@ -40,15 +42,18 @@ fn invalid_profiles_are_preserved_on_first_edit() -> Result<()> {
         r#"[{"home":"file:///tmp/secret","title":"File"}]"#,
         r#"[{"home":"https://me:password@example.test","title":"Private"}]"#,
         r#"[{"home":"https://a.test","title":"A"},{"home":"https://a.test/","title":"B"}]"#,
+        r#"[{"home":"https://a.test","title":"A","future":"keep"}]"#,
+        r#"[{"Tree":"missing-id"}]"#,
+        r#"[{"Workspace":"00000000000000000000000001"}]"#,
     ] {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(FILE);
         fs::write(&path, data)?;
-        let mut list = Favorites::load(dir.path());
+        let mut list = Pins::load(dir.path());
         assert!(list.items().is_empty());
         assert_eq!(fs::read_to_string(&path)?, data);
-        list.edit(dir.path(), FavoriteEdit::Add(saved("https://a.test/")))?;
-        list.edit(dir.path(), FavoriteEdit::Add(saved("https://b.test/")))?;
+        list.edit(dir.path(), PinEdit::Add(saved("https://a.test/")))?;
+        list.edit(dir.path(), PinEdit::Add(saved("https://b.test/")))?;
         let backups = fs::read_dir(dir.path())?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
@@ -56,7 +61,7 @@ fn invalid_profiles_are_preserved_on_first_edit() -> Result<()> {
             .collect::<Vec<_>>();
         assert_eq!(backups.len(), 1);
         assert_eq!(fs::read_to_string(backups[0].path())?, data);
-        assert_eq!(Favorites::load(dir.path()).items().len(), 2);
+        assert_eq!(Pins::load(dir.path()).items().len(), 2);
     }
     Ok(())
 }
@@ -64,58 +69,132 @@ fn invalid_profiles_are_preserved_on_first_edit() -> Result<()> {
 #[test]
 fn a_failed_write_leaves_the_strip_unchanged() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut list = Favorites::load(dir.path());
+    let mut list = Pins::load(dir.path());
     let item = saved("https://example.test/");
-    list.edit(dir.path(), FavoriteEdit::Add(item.clone()))?;
+    list.edit(dir.path(), PinEdit::Add(item.clone()))?;
     assert!(
-        list.edit(
-            &dir.path().join(FILE),
-            FavoriteEdit::Remove(item.home.clone())
-        )
-        .is_err()
+        list.edit(&dir.path().join(FILE), PinEdit::Remove(item.key()))
+            .is_err()
     );
-    assert_eq!(list.items()[0].home, item.home);
+    assert_eq!(list.items(), [item]);
     Ok(())
 }
 
 #[test]
-fn resume_follows_the_linked_session_and_home_opens_the_saved_address() -> Result<()> {
+fn an_unreadable_list_defers_tree_import_until_an_explicit_edit() -> Result<()> {
     let dir = tempfile::tempdir()?;
+    let path = dir.path().join(FILE);
+    let unknown = r#"[{"type":"future"}]"#;
+    fs::write(&path, unknown)?;
     let mut tree = Tree::open(Path::new(":memory:"))?;
-    let home = web_url("https://example.test/work")?;
-    tree.act(Act::Go(home.clone(), NavigationTarget::Root))?;
-    tree.commit(true, home.clone())?;
-    tree.title("Team projects")?;
+    let id = open(&mut tree, "https://a.test/")?;
+    tree.browser.place_tree(id, Move::Pin(true))?;
+    let mut forest = tree.forest()?;
+    let mut pins = Pins::load(dir.path());
+    assert!(
+        pins.migrate_trees(dir.path(), &mut tree, &mut forest)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path)?, unknown);
+    assert!(tree.forest()?.tree(id).unwrap().place.pinned());
+    let site = saved("https://b.test/");
+    pins.edit(dir.path(), PinEdit::Add(site.clone()))?;
+    pins.migrate_trees(dir.path(), &mut tree, &mut forest)?;
+    assert_eq!(
+        Pins::load(dir.path()).items(),
+        [site, Pin::Scope(PinScope::Tree(id))]
+    );
+    assert!(!forest.tree(id).unwrap().place.pinned());
+    assert!(
+        fs::read_dir(dir.path())?
+            .flatten()
+            .any(|e| fs::read_to_string(e.path()).is_ok_and(|s| s == unknown))
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_sites_and_tree_pins_survive_migration_reorder_and_close() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("forest.sqlite3");
+    let mut tree = Tree::open(&path)?;
+    let a = open(&mut tree, "https://a.test/")?;
+    let b = open(&mut tree, "https://b.test/")?;
+    for id in [b, a] {
+        tree.browser.place_tree(id, Move::Pin(true))?;
+    }
+    let site = serde_json::json!({"home":"https://a.test/work?q=1#one","title":"Work","anchor":a.root(),"icon":{"width":1,"height":1,"bgra":"AQID/w=="}});
+    fs::write(dir.path().join(FILE), serde_json::to_vec(&[&site])?)?;
+    let mut forest = tree.forest()?;
+    let mut pins = Pins::load(dir.path());
+    pins.migrate_trees(dir.path(), &mut tree, &mut forest)?;
+    assert!(!forest.tabs().iter().any(|t| t.place.pinned()));
+    assert_eq!(serde_json::to_value(&pins.items()[0])?, site);
+    let ta = Pin::Scope(PinScope::Tree(a));
+    let tb = Pin::Scope(PinScope::Tree(b));
+    assert_eq!(&pins.items()[1..], [tb.clone(), ta.clone()]);
+    tree.browser.place_tree(a, Move::Pin(true))?;
+    forest = tree.forest()?;
+    pins.migrate_trees(dir.path(), &mut tree, &mut forest)?;
+    let session = Pin::Scope(PinScope::Session(SessionId::fresh()));
+    pins.edit(dir.path(), PinEdit::Add(session.clone()))?;
+    let first = pins.items()[0].clone();
+    pins.edit(dir.path(), PinEdit::Move(session.key(), first.key()))?;
+    tree.change(&tree.forest()?, Change::Close(a))?;
+    drop(tree);
+    let mut tree = Tree::open(&path)?;
+    let mut forest = tree.forest()?;
+    let mut pins = Pins::load(dir.path());
+    pins.migrate_trees(dir.path(), &mut tree, &mut forest)?;
+    assert_eq!(pins.items(), [session, first, tb, ta]);
+    assert!(!forest.tree(a).unwrap().place.is_tab());
+    assert_eq!(
+        PinScope::Tree(a).destination(&tree.browser, &forest, &Layout::default())?,
+        Some(a.root())
+    );
+    Ok(())
+}
+
+#[test]
+fn site_resumes_the_last_view_on_its_host_then_reuses_the_exact_saved_address() -> Result<()> {
+    let mut tree = Tree::open(Path::new(":memory:"))?;
+    let home = "https://www.youtube.test/feed?q=1#top";
+    let linked = open(&mut tree, home)?;
+    let site = Site::new(web_url(home)?, "Team projects".into(), Some(linked.root()));
+    let pin = Pin::Site(site.clone());
+    let layout = Layout::default();
+    tree.commit(false, web_url("https://youtube.test/video")?)?;
+    let video = tree.current().unwrap().visit;
+    tree.commit(false, web_url("https://youtube.test/later")?)?;
+    let url = tree.act(Act::Select(video))?.unwrap();
+    tree.commit(true, url)?;
+    tree.commit(false, web_url("https://reddit.test/thread")?)?;
+    let reddit = tree.current().unwrap().visit;
+    let other = open(&mut tree, "https://youtube.test/unrelated")?;
     let forest = tree.forest()?;
-    let anchor = forest.current().unwrap();
-    let session = forest.tree_of(anchor).unwrap();
-    let mut list = Favorites::default();
-    let (_, add) = list.toggle(forest.visit(anchor).unwrap());
-    list.edit(dir.path(), add)?;
-    let list = Favorites::load(dir.path());
-    let favorite = &list.items()[0];
-    assert_eq!(favorite.title, "Team projects");
-    tree.commit(false, home.join("project")?)?;
-    let child = tree.current().unwrap().visit;
-    let other = home.join("unrelated")?;
-    tree.act(Act::Go(other.clone(), NavigationTarget::Root))?;
-    tree.commit(true, other)?;
-    let forest = tree.forest()?;
-    assert!(matches!(
-        favorite.destination(FavoriteIntent::Resume, &forest, None, |t| t.last_visit),
-        Some(Act::Select(id)) if id == child
-    ));
-    assert!(matches!(
-        favorite.destination(FavoriteIntent::Home, &forest, None, |t| t.last_visit),
-        Some(Act::Go(url, NavigationTarget::Root)) if url == home
-    ));
-    tree.change(&forest, Change::Close(session))?;
+    assert_eq!(forest.tree_of(reddit), Some(linked));
+    assert_eq!(forest.visit(reddit).unwrap().parent, Some(video));
+    assert!(!pin.active(forest.visit(other.root()), &forest, &layout));
+    assert!(!pin.active(forest.visit(reddit), &forest, &layout));
+    assert!(pin.active(forest.visit(video), &forest, &layout));
+    assert!(Pin::Scope(PinScope::Tree(linked)).active(forest.visit(video), &forest, &layout));
+    assert!(
+        matches!(site.destination(false, &tree.browser, &forest, None)?, Some(Act::Select(id)) if id == video)
+    );
+    assert!(
+        matches!(site.destination(true, &tree.browser, &forest, None)?, Some(Act::Select(id)) if id == linked.root())
+    );
+    assert_eq!(
+        PinScope::Tree(linked).destination(&tree.browser, &forest, &layout)?,
+        Some(reddit)
+    );
+    tree.change(&forest, Change::Close(linked))?;
     let closed = tree.forest()?;
-    assert!(closed.tree(session).is_some());
-    let reopen = favorite.destination(FavoriteIntent::Resume, &closed, None, |t| t.last_visit);
-    assert!(matches!(&reopen, Some(Act::Go(url, NavigationTarget::Root)) if url == &home));
+    assert!(
+        matches!(site.destination(false, &tree.browser, &closed, None)?, Some(Act::Select(id)) if id == video)
+    );
     tree.change(&closed, Change::Undo)?;
-    assert_eq!(favorite.session(&tree.forest()?).unwrap().id, session);
+    assert!(tree.forest()?.tree(linked).unwrap().place.is_tab());
     Ok(())
 }
 
@@ -123,36 +202,119 @@ fn resume_follows_the_linked_session_and_home_opens_the_saved_address() -> Resul
 fn stale_links_open_once_and_redirects_keep_the_saved_address() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut tree = Tree::open(Path::new(":memory:"))?;
-    let mut favorite = saved("https://example.test/login");
-    favorite.anchor = Some("00000000000000000000000001".parse()?);
-    let mut list = Favorites::default();
-    list.edit(dir.path(), FavoriteEdit::Add(favorite.clone()))?;
+    let site = Site::new(
+        web_url("https://example.test/login?q=1#form")?,
+        "Work".into(),
+        Some("00000000000000000000000001".parse()?),
+    );
+    let mut list = Pins::default();
+    list.edit(dir.path(), PinEdit::Add(Pin::Site(site.clone())))?;
     let forest = tree.forest()?;
-    let open =
-        |pending| favorite.destination(FavoriteIntent::Resume, &forest, pending, |t| t.last_visit);
-    let (url, target) = tree.request(open(None).unwrap(), &[])?.unwrap();
-    assert_eq!(url, favorite.home);
+    let act = site
+        .destination(false, &tree.browser, &forest, None)?
+        .unwrap();
+    let (url, target) = tree.request(act, &[])?.unwrap();
+    assert_eq!(url, site.home);
     let mut load = Load::new(1, url, target);
     load.bind_favorite = true;
-    assert!(open(Some(&load)).is_none());
-    tree.failed();
     assert!(
-        Favorites::load(dir.path()).items()[0]
-            .session(&forest)
+        site.destination(false, &tree.browser, &forest, Some(&load))?
             .is_none()
     );
-    let (url, target) = tree.request(open(None).unwrap(), &[])?.unwrap();
+    tree.failed();
+    assert_eq!(Pins::load(dir.path()).items(), [Pin::Site(site.clone())]);
+    let act = site
+        .destination(false, &tree.browser, &forest, None)?
+        .unwrap();
+    let (url, target) = tree.request(act, &[])?.unwrap();
     let mut retry = Load::new(2, url, target);
     retry.bind_favorite = true;
     tree.commit(true, web_url("https://example.test/dashboard")?)?;
     let visit = tree.current().unwrap().visit;
     let committed = tree.forest()?;
-    let unrelated = Load::new(3, favorite.home.clone(), target);
+    let unrelated = Load::new(3, site.home.clone(), target);
     assert!(unrelated.favorite_binding(&committed).is_none());
     list.edit(dir.path(), retry.favorite_binding(&committed).unwrap())?;
-    let list = Favorites::load(dir.path());
-    let rebound = &list.items()[0];
-    assert_eq!(rebound.home, favorite.home);
-    assert_eq!(rebound.session(&tree.forest()?).unwrap().last_visit, visit);
+    let list = Pins::load(dir.path());
+    let Pin::Site(rebound) = &list.items()[0] else {
+        panic!()
+    };
+    assert_eq!(rebound.home, site.home);
+    assert_eq!(rebound.anchor, Some(visit));
+    assert!(
+        matches!(rebound.destination(true, &tree.browser, &committed, None)?, Some(Act::Go(url, NavigationTarget::Branch(id))) if url == site.home && id.root() == visit)
+    );
+    Ok(())
+}
+
+#[test]
+fn grouping_replaces_one_tile_and_session_resume_tracks_membership() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut tree = Tree::open(Path::new(":memory:"))?;
+    let a = open(&mut tree, "https://a.test/")?;
+    let b = open(&mut tree, "https://b.test/")?;
+    tree.commit(false, web_url("https://b.test/child")?)?;
+    let child = tree.current().unwrap().visit;
+    let c = open(&mut tree, "https://c.test/")?;
+    let forest = tree.forest()?;
+    let mut layout = Layout::default();
+    layout.reconcile(&forest);
+    let mut pins = Pins::default();
+    let first = saved("https://example.test/");
+    pins.edit(dir.path(), PinEdit::Add(first.clone()))?;
+    pins.edit(dir.path(), PinEdit::Add(Pin::Scope(PinScope::Tree(a))))?;
+    assert_eq!(
+        pins.entries(&forest, &layout, Some(c), None),
+        [Entry::Tree(b), Entry::Tree(c)]
+    );
+    let mut next = layout.clone();
+    let changed = pins.group(&mut next, b, a).unwrap();
+    assert!(layout.group(a).is_none());
+    layout.update_sessions(&mut tree.browser, &next)?;
+    pins.save(dir.path(), changed)?;
+    let session = PinScope::Session(next.group(a).unwrap().id);
+    assert_eq!(Pins::load(dir.path()).items(), [first, Pin::Scope(session)]);
+    assert_eq!(
+        pins.entries(&forest, &next, Some(c), None),
+        [Entry::Tree(c)]
+    );
+    assert_eq!(
+        pins.entries(&forest, &next, Some(a), None),
+        [Entry::Tree(a), Entry::Tree(b), Entry::Tree(c)]
+    );
+    assert_eq!(tree.forest()?.current(), Some(c.root()));
+    assert_eq!(tree.forest()?.visit(child).unwrap().parent, Some(b.root()));
+    assert_eq!(
+        session.destination(&tree.browser, &forest, &next)?,
+        Some(child)
+    );
+    pins.edit(dir.path(), PinEdit::Add(Pin::Scope(PinScope::Tree(a))))?;
+    assert_eq!(
+        pins.entries(&forest, &next, Some(a), None),
+        [Entry::Tree(a), Entry::Tree(b), Entry::Tree(c)]
+    );
+    assert_eq!(
+        pins.entries(&forest, &next, Some(c), None),
+        [Entry::Tree(c)]
+    );
+    pins.edit(dir.path(), PinEdit::Remove(Pin::Scope(PinScope::Tree(a))))?;
+    assert!(pins.group(&mut next, c, a).is_none());
+    next.move_to(c, Some(a));
+    assert_eq!(
+        session.destination(&tree.browser, &forest, &next)?,
+        Some(c.root())
+    );
+    next.move_to(c, None);
+    next.rename(a, "Project".into());
+    assert_eq!(session.title(&forest, &next), Some("Project"));
+    assert_eq!(
+        session.destination(&tree.browser, &forest, &next)?,
+        Some(child)
+    );
+    assert_eq!(
+        pins.after_layout(&next, &layout).unwrap(),
+        [saved("https://example.test/")]
+    );
+    assert_eq!(session.destination(&tree.browser, &forest, &layout)?, None);
     Ok(())
 }

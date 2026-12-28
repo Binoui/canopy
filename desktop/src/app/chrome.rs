@@ -14,12 +14,14 @@ pub(crate) mod menu;
 pub(super) mod native;
 pub(crate) mod passwords;
 pub(crate) mod permissions;
+mod pins;
 pub(crate) mod popup;
 pub(crate) mod reading;
 mod sessions;
 pub(crate) mod settings;
 mod start;
 pub(super) mod suggestions;
+pub(super) use pins::PinPreview;
 pub(super) use sessions::{RailRow, SidebarItem};
 mod theme;
 pub(crate) mod vault;
@@ -232,6 +234,10 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         }
         "key" => {
             r#"<path d="M13.5 10.5a5 5 0 1 0-3.1-3.1L2 15.8V21h5v-3h3v-3h2l2-2" stroke-width="1.8"/><circle cx="17" cy="6" r="1" fill="currentColor"/>"#
+        }
+        "home" => r#"<path d="M3 10l9-7 9 7v11h-7v-7h-4v7H3z" stroke-width="2"/>"#,
+        "branch" => {
+            r#"<g stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 8.5v7M6 15.5C6 10 18 15 18 8.5"/></g>"#
         }
         "favorite" => {
             r#"<path d="m12 3 2.8 5.7 6.3.9-4.55 4.45 1.07 6.25L12 17.35 6.38 20.3l1.07-6.25L2.9 9.6l6.3-.9Z" stroke-width="1.8"/>"#

@@ -38,7 +38,7 @@ use canopy::{
 };
 use chrome::SidebarItem;
 use column::{Column, Organization, TabUpdate};
-use favorites::{FavoriteEdit, FavoriteIntent, Favorites};
+use favorites::{Pin, PinEdit, PinKey, PinScope, Pins, Site};
 use palette::{HistoryAction, Palette, Presentation, Scope};
 
 use address::Address;
@@ -190,14 +190,23 @@ impl Shell {
             canopy::logins::provider::configured(&dir)
         };
         let (blocking, blocker) = blocking::Blocking::open(&dir);
-        let forest = tree.forest()?;
+        let mut forest = tree.forest()?;
+        let mut pins = if private {
+            Pins::default()
+        } else {
+            Pins::load(&dir)
+        };
+        let pin_error = if private {
+            None
+        } else {
+            pins.migrate_trees(&dir, &mut tree, &mut forest).err()
+        };
         let organization = Organization::open(&dir, &mut tree.browser, &forest)?;
         let sessions = tree.browser.named_sessions()?;
         let bookmarks = tree.browser.bookmarks()?;
         let migration_notice = helper.import_webkit(&dir);
         let mut site_icons = SiteIcons::load(&dir);
-        let favorites = Favorites::load(&dir);
-        favorites.seed_icons(&mut site_icons);
+        pins.seed_icons(&mut site_icons);
         let (instance, root_lock, blocker) = match workspace {
             Workspace::Regular {
                 instance,
@@ -268,11 +277,13 @@ impl Shell {
                     panes::Panes::load(&dir)
                 },
                 organization,
-                favorites,
+                pins,
                 shortcuts: launcher::Preferences::load(&dir),
                 site_icons,
                 native: Default::default(),
-                favorites_scroll: gpui::ScrollHandle::new(),
+                pin_scroll: gpui::ScrollHandle::new(),
+                pin_preview: None,
+                pin_timer: None,
                 sidebar_width: panes::SidebarWidth::load(&dir),
                 dir: (!private).then_some(dir),
                 appearance: window.appearance(),
@@ -355,6 +366,9 @@ impl Shell {
             if let Some(message) = migration_notice {
                 app.notice(message);
             }
+            if let Some(error) = pin_error {
+                app.notice(format!("Could not import tree pins. {error}"));
+            }
             app
         }))
     }
@@ -374,6 +388,7 @@ impl Shell {
 enum Mode {
     Read,
     Tab(TreeId),
+    Pin(PinKey),
     Rename(SidebarItem, Address),
     RenameSession(TreeId, Address),
     Row {
@@ -564,8 +579,10 @@ struct Shell {
     sync_message: Option<String>,
     forest: ForestProjection,
     organization: Organization,
-    favorites: Favorites,
-    favorites_scroll: gpui::ScrollHandle,
+    pins: Pins,
+    pin_preview: Option<chrome::PinPreview>,
+    pin_timer: Option<gpui::Task<()>>,
+    pin_scroll: gpui::ScrollHandle,
     bookmarks: Vec<Bookmark>,
     column: Column,
     mode: Mode,
@@ -1186,6 +1203,7 @@ impl Shell {
         session: Option<SessionTarget>,
         cx: &mut Context<Self>,
     ) {
+        self.hide_pin_preview();
         self.flush_notes();
         self.exit_fullscreen(true, cx);
         if self.map_in(self.detached_focused()) {
@@ -1361,6 +1379,7 @@ impl Shell {
     fn retry(&mut self, target: Target) -> Result<()> {
         let load = self.loading.take().context("No pending page to reopen.")?;
         let mut retry = self.start_load(load.url, target);
+        retry.bind_favorite = load.bind_favorite;
         retry.placement = load.placement;
         retry.replace_tab = load.replace_tab;
         retry.join_session = load.join_session;
@@ -1389,7 +1408,7 @@ impl Shell {
             self.page
                 .send(format!("show {document} {}", peer.unwrap_or_default()));
             if let Some(edit) = load.favorite_binding(&self.forest) {
-                self.edit_favorite(edit, cx);
+                self.edit_pin(edit, cx);
             }
             if let Some(id) = load.notification {
                 self.activate_notification(document, id);
@@ -2454,6 +2473,13 @@ impl Shell {
                 _ => return,
             }
         }
+        if !ctrl
+            && self.popup.is_none()
+            && !self.is_detached(window)
+            && self.pin_key(key, shift, alt, cx)
+        {
+            return;
+        }
         if key == "f2" && !ctrl && !alt && self.popup.is_none() && self.map.is_none() {
             let item = match self.mode {
                 Mode::Row { id, .. } => Some(SidebarItem::Page(id)),
@@ -2887,6 +2913,14 @@ fn step(index: usize, back: bool, len: usize) -> usize {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.collapsed
+            || self.pin_preview_lost_focus()
+            || cx.has_active_drag()
+            || self.menu.is_some()
+            || (window.window_handle() == self.main_window && !window.is_window_active())
+        {
+            self.hide_pin_preview();
+        }
         self.sync_colors(cx);
         self.check_auth();
         if let Some(view) = self.fullscreen_view(window, cx) {

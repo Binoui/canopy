@@ -208,6 +208,57 @@ impl Shell {
         }
     }
 
+    pub(in crate::app) fn tree_pin_target(
+        &self,
+        tile: Stateful<Div>,
+        target: Option<PinKey>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        tile.drag_over::<PageDrag>(|t, _, _, cx| {
+            t.border_2().border_color(rgb(chrome::colors(cx).green))
+        })
+        .on_drop(cx.listener(move |s, drag: &PageDrag, window, cx| {
+            if s.page_drag(drag.visit, drag.sidebar) != Some(*drag)
+                || s.loading.is_some()
+                || s.panes.returning.is_some()
+            {
+                return;
+            }
+            if !s.dragging_tree(*drag) {
+                if let Some(page) = s.forest.visit(drag.visit) {
+                    let site = Site::new(page.url.clone(), page.label().into(), Some(page.id));
+                    s.edit_pin(PinEdit::Add(Pin::Site(site)), cx);
+                }
+                return;
+            }
+            let tree = drag.source;
+            if s.organization.layout.group(tree).is_none() {
+                match target {
+                    Some(Pin::Scope(PinScope::Session(id)))
+                        if s.pins.contains(PinScope::Session(id)) =>
+                    {
+                        if let Some(group) = s.organization.layout.session(id)
+                            && let Some(&member) = group.trees.first()
+                        {
+                            s.move_tree(tree, Some(member), cx);
+                        }
+                        return;
+                    }
+                    Some(Pin::Scope(PinScope::Tree(id)))
+                        if tree != id
+                            && s.pins.contains(PinScope::Tree(id))
+                            && s.organization.layout.group(id).is_none()
+                            && s.forest.tree(id).is_some() =>
+                    {
+                        return s.offer_pin_group(tree, id, window.mouse_position(), cx);
+                    }
+                    _ => {}
+                }
+            }
+            s.edit_pin(PinEdit::Add(Pin::Scope(PinScope::Tree(tree))), cx);
+        }))
+    }
+
     pub(in crate::app) fn tab_list_target(
         &self,
         list: Stateful<Div>,

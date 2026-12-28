@@ -12,6 +12,7 @@ pub(crate) struct Tools {
 struct SidebarUndo {
     previous: Organization,
     branch: Option<tree::BranchUndo>,
+    pins: Option<Vec<Pin>>,
 }
 
 enum Notice {
@@ -43,6 +44,7 @@ impl Shell {
         message: Option<&'static str>,
         previous: Organization,
         branch: Option<tree::BranchUndo>,
+        pins: Option<Vec<Pin>>,
         cx: &mut Context<Self>,
     ) {
         let Some(message) = message else {
@@ -50,7 +52,11 @@ impl Shell {
             return;
         };
         let now = std::time::Instant::now();
-        let undo = SidebarUndo { previous, branch };
+        let undo = SidebarUndo {
+            previous,
+            branch,
+            pins,
+        };
         self.tools.notice = Some(Notice::Organized(now, message, Box::new(undo)));
         cx.spawn(async move |this, cx| {
             async_io::Timer::after(std::time::Duration::from_secs(6)).await;
@@ -74,7 +80,7 @@ impl Shell {
             undo.previous.reconcile(&self.forest);
             self.restore_panes_after_load(cx);
         }
-        self.save_organization(undo.previous, None, cx);
+        self.save_sidebar_edit(undo.previous, None, undo.pins, cx);
         Ok(())
     }
 

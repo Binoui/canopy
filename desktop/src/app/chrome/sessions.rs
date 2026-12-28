@@ -150,7 +150,20 @@ impl Shell {
     pub(in crate::app) fn rail_rows(&self) -> Vec<RailRow> {
         let mut rows = vec![];
         let launch = self.mode.launch_scope();
-        for entry in self.organization.layout.rows(&self.forest) {
+        let reveal = match self.mode {
+            Mode::Rename(SidebarItem::Tree(id), _) | Mode::RenameSession(id, _) | Mode::Tab(id) => {
+                Some(id)
+            }
+            _ => match launch {
+                Some(Scope::Branch(id) | Scope::InSession(id)) => Some(id),
+                _ => None,
+            },
+        };
+        let active = self.active().map(|tree| tree.id);
+        for entry in self
+            .pins
+            .entries(&self.forest, &self.organization.layout, active, reveal)
+        {
             let mut destination = None;
             let trees = match entry {
                 Entry::Tree(id) => vec![id],
@@ -170,6 +183,13 @@ impl Shell {
                 }
             };
             for tree in trees {
+                if destination.is_some()
+                    && Some(tree) != active
+                    && Some(tree) != reveal
+                    && self.pins.contains(PinScope::Tree(tree))
+                {
+                    continue;
+                }
                 let count = self.organization.visible_tabs(tree).count();
                 if count == 0 {
                     rows.push(RailRow::Hidden(tree));
@@ -225,7 +245,7 @@ impl Shell {
             .organization
             .layout
             .group(tree)
-            .is_some_and(|g| g.folded)
+            .is_some_and(|g| g.folded && !self.pins.contains(PinScope::Session(g.id)))
             || (self.organization.folded(tree) && self.folded_page(tree) != Some(id))
         {
             return None;
@@ -258,7 +278,6 @@ impl Shell {
                 let Some(t) = self.forest.tree(id) else {
                     return;
                 };
-                self.scroll_to_tree(id);
                 t.title.clone()
             }
             SidebarItem::Page(id) => {
@@ -272,6 +291,9 @@ impl Shell {
         self.pending_page = None;
         self.collapsed = false;
         self.mode = Mode::Rename(item, Address::selected(name));
+        if let SidebarItem::Tree(id) = item {
+            self.scroll_to_tree(id);
+        }
         cx.notify();
     }
 
@@ -550,7 +572,7 @@ impl Shell {
                 } else {
                     "Branch detached"
                 };
-                self.organization_notice(Some(message), previous, Some(moved), cx);
+                self.organization_notice(Some(message), previous, Some(moved), None, cx);
             }
             Ok(None) => return,
             Err(error) => self.notice(error.to_string()),
@@ -569,23 +591,73 @@ impl Shell {
         self.save_organization(next, undo, cx);
     }
 
+    pub(super) fn group_pinned_trees(
+        &mut self,
+        source: TreeId,
+        target: TreeId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_private()
+            || !self.forest.tree(source).is_some_and(|t| t.place.is_tab())
+            || self.forest.tree(target).is_none()
+        {
+            return;
+        }
+        let mut next = self.organization.clone();
+        let Some(pins) = self.pins.group(&mut next.layout, source, target) else {
+            return;
+        };
+        self.save_sidebar_edit(next, Some("Session created"), Some(pins), cx);
+    }
+
     pub(in crate::app) fn save_organization(
         &mut self,
-        mut next: Organization,
+        next: Organization,
         undo: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
+        let pins = self
+            .pins
+            .after_layout(&self.organization.layout, &next.layout);
+        self.save_sidebar_edit(next, undo, pins, cx);
+    }
+
+    pub(super) fn save_sidebar_edit(
+        &mut self,
+        mut next: Organization,
+        undo: Option<&'static str>,
+        pins: Option<Vec<Pin>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut previous = None;
+        if let (Some(pins), Some(dir)) = (pins, &self.dir) {
+            previous = Some(self.pins.items().to_vec());
+            if let Err(error) = self.pins.save(dir, pins) {
+                self.notice(format!("Could not save pins. {error}"));
+                cx.notify();
+                return;
+            }
+        }
         next.closed.clone_from(&self.organization.closed);
-        if let Err(e) = self
-            .dir
-            .as_ref()
-            .map_or(Ok(()), |dir| next.save(dir))
-            .and_then(|()| self.update_sessions(&next.layout))
-        {
-            self.notice(format!("Could not save sidebar changes. {e}"));
+        let saved = self.dir.as_ref().map_or(Ok(()), |dir| next.save(dir));
+        let wrote_layout = saved.is_ok();
+        if let Err(e) = saved.and_then(|()| self.update_sessions(&next.layout)) {
+            let mut message = format!("Could not save sidebar changes. {e}");
+            if wrote_layout
+                && let Some(dir) = &self.dir
+                && let Err(error) = self.organization.save(dir)
+            {
+                message.push_str(&format!(" Could not restore the layout. {error}"));
+            }
+            if let (Some(pins), Some(dir)) = (previous, &self.dir)
+                && let Err(error) = self.pins.save(dir, pins)
+            {
+                message.push_str(&format!(" Could not restore pins. {error}"));
+            }
+            self.notice(message);
         } else {
             let old = std::mem::replace(&mut self.organization, next);
-            self.organization_notice(undo, old, None, cx);
+            self.organization_notice(undo, old, None, previous, cx);
             self.rebuild_column();
             if let Mode::Row { id, .. } = self.mode
                 && !self.column.rows.contains(&id)
@@ -708,76 +780,6 @@ impl Shell {
             SidebarItem::Page(id) => s.sidebar_menu(id, at, cx),
         })
         .child(icon("more", 16., c.muted))
-    }
-
-    fn favorites_row(&self, active: Option<TreeId>, width: Pixels, cx: &mut Context<Self>) -> Div {
-        let c = colors(cx);
-        let items = self.favorites.items();
-        const TILE: f32 = 56.;
-        const GAP: f32 = 6.;
-        const MARGIN: f32 = 8.;
-        const STEP: f32 = TILE + GAP;
-        let overflow = px(items.len() as f32 * STEP - GAP + MARGIN * 2.) > width;
-        let strip = row()
-            .id("favorites")
-            .flex_1()
-            .min_w_0()
-            .h(px(36.))
-            .gap(px(GAP))
-            .overflow_x_scroll()
-            .track_scroll(&self.favorites_scroll)
-            .children(items.iter().enumerate().map(|(i, favorite)| {
-                let selected = favorite
-                    .session(&self.forest)
-                    .is_some_and(|t| Some(t.id) == active);
-                let home = favorite.home.clone();
-                let menu_home = home.clone();
-                button(("favorite", i), cx, move |s, cx| {
-                    s.open_favorite(&home, FavoriteIntent::Resume, cx);
-                })
-                .w(px(TILE))
-                .h(px(36.))
-                .flex_shrink_0()
-                .justify_center()
-                .rounded(px(8.))
-                .bg(rgb(if selected { c.here } else { c.hover }))
-                .when(selected, |tile| tile.shadow(c.rest()))
-                .child(self.site_icon(&favorite.home, 20., cx))
-                .when(self.menu.is_none(), |tile| {
-                    let tip = format!("{}\n{}", favorite.title, favorite.home);
-                    tile.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
-                })
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                        s.favorite_menu(&menu_home, e.position, cx)
-                    }),
-                )
-            }));
-        let arrow = |id, icon_name, dx, cx: &mut Context<Self>| {
-            button(id, cx, move |s, cx| {
-                let mut offset = s.favorites_scroll.offset();
-                offset.x += px(dx);
-                s.favorites_scroll.set_offset(offset);
-                cx.notify();
-            })
-            .w(px(24.))
-            .h(px(36.))
-            .justify_center()
-            .child(icon(icon_name, 16., c.muted))
-        };
-        row()
-            .flex_shrink_0()
-            .mb(px(8.))
-            .mx(px(MARGIN))
-            .gap(px(GAP))
-            .when(overflow, |r| {
-                r.child(arrow("earlier-favorites", "back", STEP, cx))
-            })
-            .child(strip)
-            .when(overflow, |r| {
-                r.child(arrow("later-favorites", "forward", -STEP, cx))
-            })
     }
 
     pub(in crate::app) fn sidebar_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
@@ -958,8 +960,12 @@ impl Shell {
                     .flex_shrink_0()
                     .px(px(15.))
                     .gap(px(2.))
-                    .child(mark(20., c))
-                    .child(div().flex_1())
+                    .when_else(cx.has_active_drag() && !self.is_private(),
+                        |r| r.child(self.pin_drop_zone(cx)),
+                        |r| r.child(mark(20., c)).child(div().flex_1()))
+                    .when(!self.is_private(), |r| r.child(tool("pin-bookmarks", "bookmark", "Bookmarks", cx, |s, cx| {
+                        s.open_palette(Scope::Search(PaletteScope::NewTree), false, Presentation::AllBookmarks(gpui::UniformListScrollHandle::new()), cx);
+                    })))
                     .child(tool(
                         "sessions-search",
                         "search",
@@ -970,8 +976,8 @@ impl Shell {
                     .child(self.session_target(new_tree, false, cx))
                     .child(Self::collapse(cx)),
             )
-            .when(!self.favorites.items().is_empty(), |r| {
-                r.child(self.favorites_row(active, width, cx))
+            .when(!self.pins.items().is_empty(), |r| {
+                r.child(self.pin_grid(width, window, cx))
             })
             .child(self.tab_list_target(list, cx))
             .when(!self.mode.overlay() && hidden > 0, |r| {
@@ -993,6 +999,7 @@ impl Shell {
                 Some(zones) => self.rail_zones(zones, cx),
                 None => self.rail_foot(active, cx),
             })
+            .children(self.pin_popover(window, cx))
     }
 
     fn rail_foot(&self, active: Option<TreeId>, cx: &mut Context<Self>) -> Div {
@@ -1122,6 +1129,7 @@ impl Shell {
     ) -> Stateful<Div> {
         let c = colors(cx);
         let member = group.trees[0];
+        let session = group.id;
         let selected = active.is_some_and(|id| group.trees.contains(&id));
         let folded = group.folded;
         if let Mode::RenameSession(id, input) = &self.mode
@@ -1216,6 +1224,9 @@ impl Shell {
             });
         let fill = if here { c.here } else { c.hover };
         self.row_actions(head, summary, actions, hovered, touch, fill)
+            .when(!self.is_private(), |row| {
+                self.drag_session(row, session, cx)
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
