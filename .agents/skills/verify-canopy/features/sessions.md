@@ -10,7 +10,7 @@ Tree and session folding, tab cycling, session membership, local nicknames, clos
 
 Use Ctrl+1 through Ctrl+9 or F6 and the arrow keys to select a tree. Ctrl+Shift+E focuses its pages. F2 renames the selected row. Hover over a tab for its menu and close button.
 
-Ctrl+T starts a branch in the current tree. Ctrl+N starts a fresh tree. Both open **New page**. Right-click empty space to create a session. Click **New branch** below a session or **+** on a specific tree. Use the arrow beside a tree or a session to fold it without changing pages.
+Ctrl+T starts a branch in the current tree. Ctrl+N starts a fresh tree. Both open **New page**. Right-click empty space to create a session. Point at a session or a tree and click its **+** to add a branch there. Use the arrow beside a tree or a session to fold it without changing pages.
 
 ## Driving it with canopy-verify
 

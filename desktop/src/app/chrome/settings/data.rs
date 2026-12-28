@@ -52,30 +52,33 @@ impl Data {
 
     pub(super) fn panel(&self, status: &Status, cx: &mut Context<Shell>) -> Div {
         let c = colors(cx);
-        let mut panel = frame().gap_3().p_4();
+        let mut panel = frame().gap(px(12.)).text_size(px(13.));
         let mut control = |title: &str, action, selected| {
-            choice(title.to_owned(), selected, Choice::Data(action), cx)
-                .when(self.focus == action, |s| {
-                    s.border_color(rgb(c.ink)).border_2()
-                })
-        };
-        let heading = |s: &str| {
-            label(s.to_owned())
-                .text_size(px(22.))
-                .font_weight(FontWeight::SEMIBOLD)
+            segment(title.to_owned(), selected, Choice::Data(action), cx)
+                .when(self.focus == action, |s| s.border_color(rgb(c.green)))
         };
         let kept = c
             .muted()
             .child("Your trees, history, saved text, passwords, and bookmarks stay.");
         if matches!(status, Status::Clearing(_)) {
-            panel = panel.child(heading("Clearing browsing data…")).child(kept);
+            panel = panel.child(name("Clearing browsing data…")).child(kept);
         } else if self.confirming() {
             let target = self
                 .scope
                 .host_label()
                 .unwrap_or_else(|| "all sites".into());
+            let mut answer = |title: &'static str, action, accept| {
+                labeled(
+                    title,
+                    title,
+                    accept,
+                    self.focus == action,
+                    cx,
+                    move |s, cx| s.choose_setting(Choice::Data(action), cx),
+                )
+            };
             panel = panel
-                .child(heading("Clear browsing data?"))
+                .child(name("Clear browsing data?"))
                 .child(format!("Clear {} for {target}?", self.categories.summary()))
                 .when(self.categories.cookies, |s| {
                     s.child("This can sign you out.")
@@ -87,12 +90,12 @@ impl Data {
                 .child(kept)
                 .child(
                     row()
-                        .gap_2()
-                        .child(control("Cancel", Cancel, false))
-                        .child(control("Clear data", Confirm, false).text_color(rgb(c.danger))),
+                        .gap(px(8.))
+                        .child(answer("Cancel", Cancel, false))
+                        .child(answer("Clear data", Confirm, false).text_color(rgb(c.danger))),
                 );
         } else {
-            let mut scope = row().gap_2().flex_wrap();
+            let mut scope = segments(c);
             if let Some(site) = &self.site {
                 let name = SiteDataScope::Origin(site.clone())
                     .host_label()
@@ -104,17 +107,11 @@ impl Data {
                 ));
             }
             panel = panel
-                .child(heading("Browsing data"))
+                .child(name("Where"))
                 .child(scope.child(control("All sites", All, self.scope == SiteDataScope::All)))
+                .child(name("What to clear").mt(px(8.)))
                 .child(
-                    label("What to clear")
-                        .mt_2()
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    row()
-                        .gap_2()
-                        .flex_wrap()
+                    segments(c)
                         .child(control("Cookies", Cookies, self.categories.cookies))
                         .child(control("Cache", Cache, self.categories.cache))
                         .child(control("Site storage", Storage, self.categories.storage)),
@@ -126,10 +123,25 @@ impl Data {
                 .child(kept)
                 .child(
                     row()
-                        .gap_2()
-                        .child(control("Back", Back, false))
+                        .gap(px(8.))
+                        .mt(px(6.))
+                        .child(labeled(
+                            "back",
+                            "Back",
+                            false,
+                            self.focus == Back,
+                            cx,
+                            |s, cx| s.choose_setting(Choice::Data(Back), cx),
+                        ))
                         .when(!self.categories.is_empty(), |s| {
-                            s.child(control("Clear…", Review, false))
+                            s.child(labeled(
+                                "review",
+                                "Clear…",
+                                true,
+                                self.focus == Review,
+                                cx,
+                                |s, cx| s.choose_setting(Choice::Data(Review), cx),
+                            ))
                         }),
                 )
                 .when(self.categories.is_empty(), |s| {
@@ -138,7 +150,7 @@ impl Data {
             if let Status::Finished(success) = status {
                 panel = panel.child(
                     div()
-                        .text_color(rgb(if *success { c.green } else { c.danger }))
+                        .text_color(rgb(if *success { c.ink } else { c.danger }))
                         .child(message(*success)),
                 );
             }
@@ -149,7 +161,8 @@ impl Data {
                 .size_full()
                 .overflow_y_scroll()
                 .items_center()
-                .pt_6()
+                .px(px(24.))
+                .py(px(12.))
                 .child(panel),
         )
     }

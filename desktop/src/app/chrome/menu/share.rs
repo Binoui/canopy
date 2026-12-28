@@ -28,27 +28,14 @@ impl Share {
             .flex_shrink_0()
             .gap_2()
             .p_2()
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        label("Share link")
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.)),
-                    )
-                    .child(
-                        button("close-share", cx, |s, cx| {
-                            s.menu = None;
-                            cx.notify();
-                        })
-                        .size(px(24.))
-                        .justify_center()
-                        .child(icon("close", 16., c.muted)),
-                    ),
-            )
+            .child(panel_head("Share link", "close-share", cx, |s, cx| {
+                s.menu = None;
+                cx.notify();
+            }))
             .child(
                 div()
                     .id("shared-link")
+                    .text_size(px(12.))
                     .text_color(rgb(c.muted))
                     .truncate()
                     .child(address.clone())
@@ -59,9 +46,9 @@ impl Share {
         };
         header = header.child(row().justify_center().child(qr_image(code, 208.)));
         header.child(
-            row()
+            c.muted()
+                .flex()
                 .justify_center()
-                .text_color(rgb(c.muted))
                 .child("Scan to open on another device"),
         )
     }

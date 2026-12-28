@@ -6,6 +6,9 @@ const MIN_HEIGHT: Pixels = px(200.);
 const EDGE: Pixels = px(6.);
 const BUTTON: Pixels = px(28.);
 const GAP: Pixels = px(4.);
+const RADIUS: f32 = 14.;
+/// What is left of the panel's corner at the page, one edge further in.
+const PAGE_RADIUS: f32 = 8.;
 
 #[derive(Default)]
 pub(crate) struct FloatBox {
@@ -156,7 +159,7 @@ impl Shell {
         let content = web_bounds(rect, bounds.origin);
         let view = (!collapsed && !content.is_empty()).then(|| match doc {
             Some(doc) => self
-                .web_view(doc, content, window, cx)
+                .web_view(doc, content, PAGE_RADIUS, window, cx)
                 .capture_any_mouse_down(cx.listener(|s, _, _, cx| s.focus_float(cx))),
             None if let Some(visit) = self.reference_visit().filter(|v| self.is_native(*v)) => {
                 self.native_pane(visit, cx)
@@ -185,7 +188,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .rounded_md()
+                .rounded(px(6.))
                 .hover(|s| s.bg(rgb(c.hover)))
                 .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.into())).into())
         };
@@ -211,14 +214,10 @@ impl Shell {
                     .items_center()
                     .gap(GAP)
                     .cursor_grab()
-                    .child(chrome::icon(
-                        "grip",
-                        19.,
-                        if focused { c.ink } else { c.muted },
-                    ))
                     .child(
                         if let (Some(visit), Some(doc)) = (self.reference_visit(), doc) {
-                            self.pane_identity(visit, doc, cx)
+                            let width = f32::from(rect.size.width);
+                            self.pane_identity(visit, Some(doc), width, focused, cx)
                                 .on_mouse_down(MouseButton::Left, begin(Gesture::Title(doc)))
                                 .into_any_element()
                         } else {
@@ -243,10 +242,10 @@ impl Shell {
             .when(self.reference_visit().is_some(), |bar| {
                 bar.child(
                     button("float-dock", "Dock this page")
-                        .px(px(6.))
-                        .when(dock_label == "Dock", |button| button.w(px(48.)))
+                        .px(px(8.))
                         .max_w(gpui::relative(0.5))
-                        .text_color(rgb(c.ink))
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted))
                         .child(div().min_w_0().truncate().child(dock_label))
                         .on_click(cx.listener(|s, _, _, cx| s.dock_float(cx))),
                 )
@@ -264,8 +263,8 @@ impl Shell {
             .w(rect.size.width)
             .h(rect.size.height)
             .occlude()
-            .shadow_lg()
-            .rounded(px(10.))
+            .shadow(if collapsed { c.near() } else { c.float() })
+            .rounded(px(RADIUS))
             .overflow_hidden()
             .bg(rgb(c.chrome))
             .text_color(rgb(if focused { c.text } else { c.muted }))
@@ -317,15 +316,12 @@ impl Shell {
                 cx.notify();
             }
         });
+        let edge = || div().absolute().inset_0().rounded(px(RADIUS));
         panel
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(10.))
-                    .border_2()
-                    .border_color(rgb(if focused { c.green } else { c.border })),
-            )
+            .child(edge().border_1().border_color(rgb(c.border)))
+            .when(focused, |panel| {
+                panel.child(edge().border_t_2().border_color(rgb(c.green)))
+            })
             .child(
                 gpui::canvas(
                     |_, _, _| (),

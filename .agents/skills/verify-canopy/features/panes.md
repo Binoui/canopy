@@ -8,7 +8,7 @@ Add a pane, switch focus, restore a split, float and dock.
 
 ## How to get to it (user POV)
 
-Click the pane’s + or press Ctrl+Alt+S. Click a page or use Ctrl+Alt+Left and Ctrl+Alt+Right to focus it. The six-dot handle opens placement options.
+Click the split button at the right of the page header or press Ctrl+Alt+S. With two panes, use **Add pane** in the pane’s **…** menu. Click a page or use Ctrl+Alt+Left and Ctrl+Alt+Right to focus it. Drag the pane’s title to move the page, or choose **Move page…** in the **…** menu. A green line under the title marks the focused pane.
 
 ## Driving it with canopy-verify
 

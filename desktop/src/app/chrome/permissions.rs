@@ -276,43 +276,30 @@ impl Shell {
         let c = colors(cx);
         let id = request.prompt.id;
         let mut choice = |name: &'static str, action| {
-            button(name, cx, move |s, cx| {
+            let accept = action == Action::Allow;
+            let focused = request.focus == Some(action);
+            labeled(name, name, accept, focused, cx, move |s, cx| {
                 s.permission_action(id, action);
                 cx.notify();
             })
-            .px_2()
-            .h(px(32.))
-            .bg(rgb(if action == Action::Allow {
-                c.active
-            } else {
-                c.tile
-            }))
-            .border_1()
-            .border_color(rgb(if request.focus == Some(action) {
-                c.green
-            } else {
-                c.border
-            }))
-            .child(name)
         };
         Some(
-            stack()
+            c.panel(12.)
+                .flex()
+                .flex_col()
                 .absolute()
                 .top(px(BAR + 6.))
-                .right(px(12.))
+                .right(px(HANG))
                 .w(px(350.))
                 .max_w_full()
-                .bg(rgb(c.chrome))
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(c.border))
-                .shadow_lg()
                 .p(px(14.))
-                .gap_2()
+                .gap(px(8.))
+                .text_size(px(13.))
+                .line_height(px(20.))
                 .occlude()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight(550.))
                         .child(request.prompt.origin.as_str().to_owned()),
                 )
                 .child(format!(
@@ -329,7 +316,7 @@ impl Shell {
                 )))
                 .child(
                     row()
-                        .gap_2()
+                        .gap(px(8.))
                         .justify_end()
                         .child(choice("Block", Action::Block))
                         .child(choice("Allow", Action::Allow)),

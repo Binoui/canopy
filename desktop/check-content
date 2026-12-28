@@ -24,7 +24,7 @@ current="SELECT title FROM visits JOIN session ON current_id=id"
 body="SELECT json_extract(value,'$.Note.text') FROM sync_ledger WHERE entity GLOB 'w:n:*'"
 position
 "$V" key ctrl+n
-"$V" click 98 139
+"$V" click 625 219
 "$V" type 'Shelves'
 "$V" key Return
 "$V" type 'Workshop sketch'
@@ -34,16 +34,16 @@ link=$("$V" url Oak)
 expect "$body" $'Shelves\nWorkshop sketch\n'"$link"
 note=$(sql 'SELECT current_id FROM session')
 "$V" shot note window
-"$V" click 540 197
+"$V" click 540 199
 expect "$current" Oak
 expect "SELECT parent_id FROM visits JOIN session ON current_id=id" "$note"
-"$V" click 98 110
+"$V" click 98 60
 expect "$current" Shelves
 echo 'PASS a note autosaves, opens a web child and stays in the sidebar'
-"$V" click 284 759
+"$V" click 286 752
 "$V" type 'Measure'
 expect "$body" $'Shelves\nWorkshop sketch\n'"$link"$'\n- [ ] Measure'
-"$V" click 427 184
+"$V" click 423 186
 expect "$body" $'Shelves\nWorkshop sketch\n'"$link"$'\n- [x] Measure'
 "$V" shot checklist window
 /usr/bin/python3 - "$RUN/ready" <<'PY' &

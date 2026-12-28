@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 mod drag;
-pub(super) use drag::{DropHit, SidebarDrop};
+pub(super) use drag::{DropHit, SidebarDrop, Zones};
 mod floating;
 pub(super) mod fullscreen;
 mod header;
@@ -18,6 +18,29 @@ mod saved;
 mod split;
 
 const LINK_EDGE: f32 = 44.;
+
+/// A page on the shell. The ring sits just outside it, so it covers none of the page.
+/// `active` draws the line that marks the pane in use along its top edge.
+pub(super) fn card(content: impl IntoElement, active: bool, cx: &App) -> Div {
+    let c = chrome::colors(cx);
+    let edge = || {
+        div()
+            .absolute()
+            .inset(px(-1.))
+            .rounded(px(CARD + 1.))
+            .border_color(rgb(c.border))
+    };
+    div()
+        .relative()
+        .rounded(px(CARD))
+        .bg(rgb(c.bg))
+        .shadow(c.lift())
+        .child(content)
+        .child(edge().border_1())
+        .when(active, |card| {
+            card.child(edge().border_t_2().border_color(rgb(c.green)))
+        })
+}
 
 pub(super) fn content_bounds(mut bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     bounds.origin.y += px(BAR);
@@ -263,9 +286,10 @@ impl Shell {
         }
     }
 
+    /// The list of pages in an empty pane, or on the New page screen.
     pub(super) fn launcher_palette(&self) -> Option<&Palette> {
         match &self.mode {
-            Mode::Find(p) => Some(p),
+            Mode::Find(p) if !p.quick() => Some(p),
             _ => self.panes.inactive_launcher.as_deref(),
         }
     }
@@ -302,7 +326,7 @@ impl Shell {
         }
     }
 
-    fn focus_pane_launcher(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn focus_pane_launcher(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.panes.inactive_launcher.take() {
             self.blur_reference();
             self.mode = Mode::Find(p);
@@ -310,7 +334,7 @@ impl Shell {
         }
     }
 
-    fn blur_pane_launcher(&mut self) {
+    pub(super) fn blur_pane_launcher(&mut self) {
         if self.mode.pane_launcher().is_some()
             && let Mode::Find(p) = std::mem::replace(&mut self.mode, Mode::Read)
         {
@@ -839,7 +863,7 @@ impl Shell {
         self.keyboard_root(window, cx)
             .size_full()
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_popout))
-            .bg(rgb(c.bg))
+            .bg(rgb(c.chrome))
             .text_color(rgb(c.text))
             .text_size(px(13.))
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, win, cx| {
@@ -859,15 +883,39 @@ impl Shell {
                     s.key(event, win, cx);
                 }
             }))
-            .child(if self.map_in(true) {
-                let size = window.viewport_size();
-                self.map_view(size.width.into(), size.height.into(), cx)
-            } else if self.detached_focused() && self.mode.overlay() {
-                self.overlay(cx)
-            } else if self.has_window_reference() {
-                self.reference_pane(self.page_bounds(window), Point::default(), window, cx)
-            } else {
-                self.page_area(self.page_bounds(window), window, cx)
+            .child({
+                let bounds = self.page_bounds(window);
+                let screen = self.detached_focused() && self.mode.screen();
+                if self.map_in(true) || screen {
+                    let mut frame = bounds;
+                    frame.origin.y += px(BAR);
+                    frame.size.height = (frame.size.height - px(BAR)).max(px(1.));
+                    let content = if screen {
+                        self.overlay(cx)
+                    } else {
+                        self.map_view(frame, cx)
+                    };
+                    div()
+                        .absolute()
+                        .left(bounds.left())
+                        .w(bounds.size.width)
+                        .child(self.screen_bar(div(), cx))
+                        .child(
+                            card(
+                                div().size_full().overflow_hidden().child(content),
+                                false,
+                                cx,
+                            )
+                            .h(frame.size.height),
+                        )
+                } else if self.has_window_reference() {
+                    self.reference_pane(bounds, Point::default(), window, cx)
+                } else {
+                    self.page_area(bounds, window, cx)
+                        .absolute()
+                        .left(bounds.left())
+                        .w(bounds.size.width)
+                }
             })
             .child(
                 div()
@@ -879,6 +927,9 @@ impl Shell {
                     .border_color(rgb(c.border)),
             )
             .children(self.placement_menu(window, cx))
+            .when(self.detached_focused(), |root| {
+                root.children(self.quick_open(cx))
+            })
             .when(
                 self.pair()
                     .is_some_and(|p| p.slots[1] == self.forest.current()),
@@ -990,6 +1041,7 @@ impl Shell {
         &mut self,
         doc: u32,
         bounds: Bounds<Pixels>,
+        radius: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1018,9 +1070,11 @@ impl Shell {
             .w(px(w))
             .h(px(h))
             .overflow_hidden();
-        let image = |f: &Update| page_image(f, ObjectFit::Fill);
+        let image = |f: &Update| page_image(f, ObjectFit::Fill, radius);
         if let Some(dialog) = self.page_dialog(doc, cx) {
-            return view.children(frame.map(image)).child(dialog);
+            return view
+                .children(frame.map(image))
+                .child(dialog.rounded(px(radius)));
         }
         let Some(frame) = frame else {
             return view.occlude().children(
@@ -1076,7 +1130,8 @@ impl Shell {
                         };
                         s.place_link(parent, url, side, cx);
                     } else {
-                        s.choose_placement(PlacementSource::Link { parent, url }, window, cx);
+                        let owner = window.window_handle().window_id();
+                        s.choose_placement(PlacementSource::Link { parent, url }, owner, cx);
                     }
                 }
             }
@@ -1088,35 +1143,40 @@ impl Shell {
             .when(
                 self.panes.link.is_some() && self.pressed == Some(doc),
                 |view| {
+                    let c = chrome::colors(cx);
                     let edge = || {
                         div()
                             .absolute()
                             .top_0()
                             .bottom_0()
                             .w(px(LINK_EDGE))
-                            .bg(gpui::rgba(0x24ad7980))
+                            .bg(rgb(c.green).alpha(0.4))
                     };
-                    let c = chrome::colors(cx);
-                    view.child(edge().left_0()).child(edge().right_0()).child(
-                        div()
-                            .absolute()
-                            .bottom(px(18.))
-                            .left(px(LINK_EDGE))
-                            .right(px(LINK_EDGE))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .rounded_lg()
-                                    .shadow_md()
-                                    .px_3()
-                                    .py_2()
-                                    .bg(rgb(c.chrome))
-                                    .text_color(rgb(c.text))
-                                    .text_size(px(13.))
-                                    .child("Drop to choose where to open"),
-                            ),
-                    )
+                    let radius = px(radius);
+                    view.child(edge().left_0().rounded_l(radius))
+                        .child(edge().right_0().rounded_r(radius))
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(18.))
+                                .left(px(LINK_EDGE))
+                                .right(px(LINK_EDGE))
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .rounded(px(CARD))
+                                        .shadow(c.near())
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .px_3()
+                                        .py_2()
+                                        .bg(rgb(c.bg))
+                                        .text_color(rgb(c.text))
+                                        .text_size(px(13.))
+                                        .child("Drop to choose where to open"),
+                                ),
+                        )
                 },
             )
             .on_mouse_down(
@@ -1212,11 +1272,12 @@ impl Shell {
 
     pub(super) fn page_bounds(&self, window: &Window) -> Bounds<Pixels> {
         let size = window.viewport_size();
-        if self.fullscreen_in(window).is_some() || self.is_detached(window) {
+        if self.fullscreen_in(window).is_some() {
             return Bounds::new(Point::default(), size);
         }
-        let side = if self.collapsed || (self.mode.overlay() && self.forest.tabs().is_empty()) {
-            0.
+        let detached = self.is_detached(window);
+        let side = if self.collapsed || detached {
+            GUTTER
         } else {
             RAIL
         };
@@ -1224,19 +1285,30 @@ impl Shell {
             && self.pages_visible()
             && !self.reference_is_main()
             && !self.map_in(false)
-            && !self.mode.overlay()
+            && !self.mode.screen()
             && !self.pair().is_some_and(|p| {
                 p.detached
                     && p.slots[0].is_none_or(|v| !self.is_native(v) && self.doc_for(v).is_none())
             });
-        let top = if local { px(0.) } else { px(BAR) };
+        let top = if detached || local { 0. } else { BAR };
         Bounds::new(
-            gpui::point(px(side), top),
+            gpui::point(px(side), px(top)),
             gpui::size(
-                (size.width - px(side)).max(px(1.)),
-                (size.height - top).max(px(1.)),
+                (size.width - px(side + GUTTER)).max(px(1.)),
+                (size.height - px(top + GUTTER)).max(px(1.)),
             ),
         )
+    }
+
+    /// Whether to mark this pane as the one in use. `None` is the pane still choosing its page.
+    fn marked(&self, visit: Option<VisitId>) -> bool {
+        let several = self.panes.maximized.is_none() && self.pair().is_some_and(|p| !p.detached);
+        let choosing = self.mode.pane_launcher().is_some();
+        several
+            && match visit {
+                Some(id) => !choosing && self.focused_page().is_some_and(|v| v.id == id),
+                None => choosing,
+            }
     }
 
     pub(super) fn page_area(
@@ -1247,8 +1319,9 @@ impl Shell {
     ) -> Div {
         let c = chrome::colors(cx);
         let detached = self.is_detached(window);
+        let headed = bounds.top() == Pixels::ZERO;
         let pair = self.pair();
-        let mut area = div().relative().size_full().bg(rgb(c.border));
+        let mut area = div().relative().size_full();
         let maximized = self
             .panes
             .maximized
@@ -1271,7 +1344,6 @@ impl Shell {
         let rects = layout
             .as_ref()
             .map_or(std::slice::from_ref(&bounds), |layout| &layout.panes);
-        let mut first_header = !detached;
         for (i, &rect) in rects.iter().enumerate() {
             let slot = maximized.unwrap_or(if detached { 1 } else { i });
             let visit = match pair {
@@ -1281,90 +1353,82 @@ impl Shell {
             let doc = visit
                 .and_then(|v| self.doc_for(v))
                 .or_else(|| if pair.is_none() { self.document } else { None });
-            let mut pane = div()
-                .absolute()
-                .left(rect.left() - bounds.left())
-                .top_0()
-                .flex()
-                .flex_col()
-                .w(rect.size.width)
-                .h(rect.size.height)
-                .overflow_hidden()
-                .bg(rgb(c.bg));
-            if let Some(v) = visit.filter(|id| self.is_native(*id)) {
-                if bounds.top() == Pixels::ZERO {
-                    pane = pane.child(self.pane_header(v, None, rect, first_header, cx));
-                    first_header = false;
-                }
-                pane = pane.child(self.native_pane(v, cx));
-            } else if let (Some(v), Some(doc)) = (visit, doc) {
-                let view = if bounds.top() == Pixels::ZERO {
-                    pane = pane.child(self.pane_header(v, Some(doc), rect, first_header, cx));
-                    first_header = false;
-                    content_bounds(rect)
-                } else {
-                    rect
-                };
-                pane = pane.child(self.web_view(doc, view, window, cx));
-            } else if let Some(v) = visit {
-                let opening = self.panes.other.loading.is_some()
-                    || self.tree.view.restoring(&self.tree.browser) == Some(v);
-                pane = pane
+            let first = i == 0 && !detached;
+            let view = if headed { content_bounds(rect) } else { rect };
+            let message = || {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .p_3()
                     .gap_3()
-                    .when_some(self.forest.visit(v), |pane, page| {
-                        pane.child(
-                            div()
-                                .max_w_full()
-                                .truncate()
-                                .text_size(px(16.))
-                                .child(page.label().to_owned()),
-                        )
-                    })
-                    .child(if opening {
-                        "Opening page…".into()
-                    } else {
-                        self.panes
-                            .other
-                            .failure
-                            .as_ref()
-                            .map(|(_, message)| message.clone())
-                            .unwrap_or_else(|| "Loading stopped.".into())
-                    })
-                    .when(!opening, |pane| {
-                        pane.child(
-                            div()
-                                .id("retry-pane")
-                                .cursor_pointer()
-                                .rounded_md()
-                                .bg(rgb(c.active))
-                                .px_3()
-                                .py_2()
-                                .child("Try again")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    if s.other_visit() == Some(v) {
-                                        s.restore_other_page();
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    });
-            } else if let Some(p) = self
-                .launcher_palette()
-                .filter(|p| matches!(p.scope, Scope::Pane(_)))
-            {
-                pane = pane
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|s, _, _, cx| s.focus_pane_launcher(cx)),
+                    .text_color(rgb(c.muted))
+            };
+            let (header, content) = if let Some(v) = visit {
+                let native = self.is_native(v);
+                let doc = doc.filter(|_| !native);
+                let header = headed.then(|| self.pane_header(v, doc, rect, first, cx));
+                let content = if native {
+                    self.native_pane(v, cx).size_full()
+                } else if let Some(doc) = doc {
+                    self.web_view(doc, view, CARD, window, cx)
+                } else if self.panes.other.loading.is_some()
+                    || self.tree.view.restoring(&self.tree.browser) == Some(v)
+                {
+                    message().child("Opening page…")
+                } else {
+                    let failure = self.panes.other.failure.as_ref();
+                    let reason = failure.map_or("Loading stopped.", |(_, m)| m.as_str());
+                    message().child(reason.to_owned()).child(
+                        div()
+                            .id("retry-pane")
+                            .cursor_pointer()
+                            .rounded(px(8.))
+                            .bg(rgb(c.active))
+                            .text_color(rgb(c.ink))
+                            .px_3()
+                            .py_2()
+                            .child("Try again")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if s.other_visit() == Some(v) {
+                                    s.restore_other_page();
+                                    cx.notify();
+                                }
+                            })),
                     )
-                    .child(self.palette_view(p, f32::from(rect.size.width) as u32, cx));
-            } else if self.loading.is_some() {
-                pane = pane.items_center().justify_center().child("Opening page…");
-            }
-            area = area.child(pane);
+                };
+                (header.map(IntoElement::into_any_element), content)
+            } else {
+                let header = headed.then(|| self.launcher_header(first, cx).into_any_element());
+                let content = if let Some(p) = self
+                    .launcher_palette()
+                    .filter(|p| matches!(p.scope, Scope::Pane(_)))
+                {
+                    self.palette_view(p, f32::from(rect.size.width) as u32, cx)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| s.focus_pane_launcher(cx)),
+                        )
+                } else {
+                    message().when(self.loading.is_some(), |d| d.child("Opening page…"))
+                };
+                (header, content)
+            };
+            area = area.child(
+                div()
+                    .absolute()
+                    .left(rect.left() - bounds.left())
+                    .top_0()
+                    .w(rect.size.width)
+                    .children(header)
+                    .child(
+                        card(content, self.marked(visit), cx)
+                            .w(view.size.width)
+                            .h(view.size.height),
+                    ),
+            );
         }
         if let Some(rect) = third {
             area = area.child(self.reference_pane(rect, bounds.origin, window, cx));
@@ -1380,12 +1444,12 @@ impl Shell {
     fn choose_placement(
         &mut self,
         source: PlacementSource,
-        window: &Window,
+        owner: gpui::WindowId,
         cx: &mut Context<Self>,
     ) {
         self.panes.menu = Some(PlacementMenu {
             source,
-            owner: window.window_handle().window_id(),
+            owner,
             selected: 0,
         });
         cx.notify();
@@ -1438,18 +1502,14 @@ impl Shell {
         }
         let bounds = self.page_bounds(window);
         let c = chrome::colors(cx);
-        let mut menu = div()
+        let mut menu = c
+            .panel(12.)
             .flex()
             .flex_col()
             .w(px(400.))
             .max_w_full()
             .gap(px(6.))
             .p(px(8.))
-            .rounded(px(16.))
-            .bg(rgb(c.chrome))
-            .border_1()
-            .border_color(rgb(c.border))
-            .shadow_md()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if let PlacementSource::Link { url, .. } = &placement.source {
             let address = url.to_string();
@@ -1478,7 +1538,6 @@ impl Shell {
             choices = choices.child(
                 div()
                     .id(icon)
-                    .group("placement")
                     .flex_1()
                     .min_w_0()
                     .h(px(76.))
@@ -1488,24 +1547,25 @@ impl Shell {
                     .justify_center()
                     .gap(px(6.))
                     .rounded(px(9.))
-                    .border_1()
-                    .border_color(rgb(c.border))
                     .bg(rgb(c.tile))
                     .when(placement.selected == index, |s| {
-                        s.bg(rgb(c.active))
-                            .border_color(rgb(c.green))
-                            .text_color(rgb(c.ink))
+                        s.bg(rgb(c.active)).text_color(rgb(c.ink))
                     })
                     .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(gpui::FontWeight(550.))
                     .cursor_pointer()
                     .when(placement.selected != index, |s| {
-                        s.hover(|s| s.bg(rgb(c.hover)))
+                        s.hover(|s| s.bg(rgb(c.border)))
                     })
-                    .child(
-                        chrome::icon(icon, 26., c.muted)
-                            .group_hover("placement", |s| s.text_color(rgb(c.ink))),
-                    )
+                    .child(chrome::icon(
+                        icon,
+                        22.,
+                        if placement.selected == index {
+                            c.ink
+                        } else {
+                            c.muted
+                        },
+                    ))
                     .child(title)
                     .on_click(cx.listener(move |s, _, _, cx| s.apply_placement(target, cx))),
             );

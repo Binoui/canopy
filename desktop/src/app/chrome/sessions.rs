@@ -1,6 +1,6 @@
 use super::*;
-use crate::app::column::Hide;
-use branches::Routes;
+use crate::app::{column::Hide, panes::Zones};
+use branches::{INDENT, Routes};
 use canopy::layout::{Entry, Group};
 use gpui::{
     AnimationExt, AnimationPhase, ClickEvent, SpringAnimation, SpringConfig, Transformation,
@@ -10,8 +10,10 @@ use gpui::{
 mod branches;
 
 const ROW_HEIGHT: f32 = 32.;
-const ACTION_WIDTH: f32 = 23.;
-const ACTION_GAP: f32 = 3.;
+const ACTION: f32 = 24.;
+/// Where a tree's first page has its icon, and where the pages below it have theirs.
+const HEAD: f32 = 23.;
+const CHILD: f32 = 37.;
 
 pub(super) fn spring(target: impl Into<AnimationPhase>) -> SpringAnimation<AnimationPhase> {
     SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(target.into())
@@ -27,6 +29,27 @@ fn disclosure(folded: bool, size: f32, color: u32) -> impl IntoElement {
             phase.0 * std::f32::consts::FRAC_PI_2,
         )))
     })
+}
+
+/// A button inside a row. Rows are drawn over the shell, so its hover is a step further out.
+fn action(
+    id: String,
+    cx: &mut Context<Shell>,
+    run: impl Fn(&mut Shell, Point<Pixels>, &mut Context<Shell>) + 'static,
+) -> Stateful<Div> {
+    let c = colors(cx);
+    row()
+        .id(id)
+        .size(px(ACTION))
+        .flex_shrink_0()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|b| b.bg(rgb(c.border)))
+        .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            run(s, e.position(), cx);
+        }))
 }
 
 #[derive(gpui::IntoElement)]
@@ -48,7 +71,6 @@ pub(in crate::app) enum RailRow {
     Group(Group),
     Page(PageRow),
     Hidden(TreeId),
-    AddBranch(TreeId),
     Draft(TreeId),
 }
 
@@ -57,7 +79,7 @@ impl RailRow {
         match self {
             Self::Group(group) => group.trees[0],
             Self::Page(page) => page.tree,
-            Self::Hidden(tree) | Self::AddBranch(tree) | Self::Draft(tree) => *tree,
+            Self::Hidden(tree) | Self::Draft(tree) => *tree,
         }
     }
 }
@@ -173,17 +195,15 @@ impl Shell {
                     rows.push(RailRow::Draft(tree));
                 }
             }
-            if let Some(tree) = destination {
-                if let Some(Scope::InSession(id)) = launch
-                    && self
-                        .organization
-                        .layout
-                        .group(tree)
-                        .is_some_and(|g| g.trees.contains(&id))
-                {
-                    rows.push(RailRow::Draft(tree));
-                }
-                rows.push(RailRow::AddBranch(tree));
+            if let Some(tree) = destination
+                && let Some(Scope::InSession(id)) = launch
+                && self
+                    .organization
+                    .layout
+                    .group(tree)
+                    .is_some_and(|g| g.trees.contains(&id))
+            {
+                rows.push(RailRow::Draft(tree));
             }
         }
         rows
@@ -217,7 +237,7 @@ impl Shell {
             RailRow::Group(group) => group.folded && group.trees.contains(&tree),
             RailRow::Page(page) => page.tree == tree && (page.index == i || page.folded),
             RailRow::Hidden(id) => *id == tree,
-            RailRow::AddBranch(_) | RailRow::Draft(_) => false,
+            RailRow::Draft(_) => false,
         }) {
             self.sidebar_scroll.scroll_to_item(position);
         }
@@ -478,7 +498,7 @@ impl Shell {
                         .max_w(px(195.))
                         .px(px(6.))
                         .py(px(2.))
-                        .rounded(px(5.))
+                        .rounded(px(6.))
                         .bg(rgb(c.tile))
                         .border_1()
                         .border_color(rgb(c.border))
@@ -486,11 +506,7 @@ impl Shell {
                         .text_color(rgb(c.muted))
                         .truncate()
                         .cursor_pointer()
-                        .hover(|d| {
-                            d.bg(rgb(c.hover))
-                                .text_color(rgb(c.ink))
-                                .border_color(rgb(c.green))
-                        })
+                        .hover(|d| d.text_color(rgb(c.ink)).border_color(rgb(c.green)))
                         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
                         .child(display)
                         .on_click(cx.listener(move |s, _, _, cx| {
@@ -589,12 +605,14 @@ impl Shell {
         let c = colors(cx);
         row()
             .id("rename")
-            .h(px(28.))
+            .h(px(26.))
             .flex_1()
             .min_w_0()
-            .mx(px(3.))
+            .ml(px(-1.))
+            .mr(px(-5.))
             .px(px(6.))
-            .rounded(px(5.))
+            .rounded(px(6.))
+            .text_color(rgb(c.text))
             .bg(rgb(c.bg))
             .border_1()
             .border_color(rgb(c.green))
@@ -613,25 +631,55 @@ impl Shell {
         self.change(change, cx);
     }
 
+    /// What a row offers under the pointer, over the end of its name. The buttons stay in
+    /// place while they are hidden, so a click that arrives with the pointer still lands.
+    /// A finger has no pointer to show them first, so it does not get them.
     fn row_actions(
         &self,
         view: Stateful<Div>,
-        item: SidebarItem,
         summary: Div,
-        hovered: bool,
-        cx: &mut Context<Self>,
+        actions: Div,
+        shown: bool,
+        touch: bool,
+        fill: u32,
     ) -> Stateful<Div> {
+        const FADE: f32 = 22.;
+        let fill = rgb(fill);
+        view.child(
+            row()
+                .flex_shrink_0()
+                .with_spring("actions", spring(shown), move |d, t| {
+                    let opacity = control_opacity(t);
+                    d.child(summary.opacity(1. - opacity)).when(!touch, |d| {
+                        d.child(
+                            row()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_0()
+                                .rounded_r(px(8.))
+                                .opacity(opacity)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px(FADE))
+                                        .bg(branches::fade(fill.alpha(0.), fill)),
+                                )
+                                .child(actions.h_full().pr(px(5.)).rounded_r(px(8.)).bg(fill)),
+                        )
+                    })
+                }),
+        )
+    }
+
+    fn close_action(&self, item: SidebarItem, cx: &mut Context<Self>) -> Stateful<Div> {
         let (id, tip) = match item {
             SidebarItem::Tree(id) => (format!("close-tree-{}", id.root()), "Close tree"),
             SidebarItem::Page(id) => (format!("close-page-{id}"), "Close page"),
         };
         let c = colors(cx);
-        let close = button(id, cx, move |s, cx| s.close_item(item, cx))
+        action(id, cx, move |s, _, cx| s.close_item(item, cx))
             .group("close-item")
-            .w(px(ACTION_WIDTH))
-            .h(px(26.))
-            .flex_shrink_0()
-            .justify_center()
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
             .on_mouse_down(
                 MouseButton::Left,
@@ -643,48 +691,7 @@ impl Shell {
             .child(
                 icon("close", 15., c.muted)
                     .group_hover("close-item", |s| s.text_color(rgb(c.danger))),
-            );
-        let keyboard = match self.mode {
-            Mode::Tab(id) => item == SidebarItem::Tree(id),
-            Mode::Row { id, .. } => item == SidebarItem::Page(id),
-            _ => false,
-        };
-        let menu = !self.mode.overlay();
-        let actions = row()
-            .flex_shrink_0()
-            .gap(px(ACTION_GAP))
-            .when(menu, |r| r.child(self.more(item, cx)))
-            .child(close);
-        // Counts and pane labels share the space with the controls. Keep the hit
-        // targets in place even when a click arrives in the same frame as hover.
-        let end = if keyboard {
-            row()
-                .flex_shrink_0()
-                .gap_1()
-                .child(summary)
-                .child(actions)
-                .into_any_element()
-        } else {
-            row()
-                .relative()
-                .justify_end()
-                .flex_shrink_0()
-                .min_w(px(2. * ACTION_WIDTH + ACTION_GAP))
-                .h(px(26.))
-                .with_spring("actions", spring(hovered), move |d, t| {
-                    let opacity = control_opacity(t);
-                    d.child(summary.pr(px(5.)).opacity(1. - opacity))
-                        .child(actions.absolute().right_0().opacity(opacity))
-                })
-                .into_any_element()
-        };
-        view.on_aux_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-            if e.is_middle_click() {
-                cx.stop_propagation();
-                s.close_item(item, cx);
-            }
-        }))
-        .child(end)
+            )
     }
 
     fn more(&self, item: SidebarItem, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -693,23 +700,11 @@ impl Shell {
             SidebarItem::Tree(id) => format!("tree-menu-{}", id.root()),
             SidebarItem::Page(id) => format!("page-menu-{id}"),
         };
-        row()
-            .id(id)
-            .w(px(ACTION_WIDTH))
-            .h(px(26.))
-            .rounded(px(5.))
-            .justify_center()
-            .flex_shrink_0()
-            .cursor_pointer()
-            .hover(|d| d.bg(rgb(c.border)))
-            .child(icon("more", 16., c.muted))
-            .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                match item {
-                    SidebarItem::Tree(id) => s.tree_menu(id, e.position(), cx),
-                    SidebarItem::Page(id) => s.sidebar_menu(id, e.position(), cx),
-                }
-            }))
+        action(id, cx, move |s, at, cx| match item {
+            SidebarItem::Tree(id) => s.tree_menu(id, at, cx),
+            SidebarItem::Page(id) => s.sidebar_menu(id, at, cx),
+        })
+        .child(icon("more", 16., c.muted))
     }
 
     fn favorites_row(&self, active: Option<TreeId>, cx: &mut Context<Self>) -> Div {
@@ -720,7 +715,7 @@ impl Shell {
             .id("favorites")
             .flex_1()
             .min_w_0()
-            .h(px(38.))
+            .h(px(36.))
             .gap(px(6.))
             .overflow_x_scroll()
             .track_scroll(&self.favorites_scroll)
@@ -734,13 +729,12 @@ impl Shell {
                     s.open_favorite(&home, FavoriteIntent::Resume, cx);
                 })
                 .w(px(56.))
-                .h(px(38.))
+                .h(px(36.))
                 .flex_shrink_0()
                 .justify_center()
-                .rounded(px(9.))
-                .bg(rgb(if selected { c.active } else { c.tile }))
-                .border_1()
-                .border_color(rgb(if selected { c.green } else { c.border }))
+                .rounded(px(8.))
+                .bg(rgb(if selected { c.here } else { c.hover }))
+                .when(selected, |tile| tile.shadow(c.rest()))
                 .child(self.site_icon(&favorite.home, 20., cx))
                 .when(self.menu.is_none(), |tile| {
                     let tip = format!("{}\n{}", favorite.title, favorite.home);
@@ -760,15 +754,15 @@ impl Shell {
                 s.favorites_scroll.set_offset(offset);
                 cx.notify();
             })
-            .w(px(25.))
-            .h(px(38.))
+            .w(px(24.))
+            .h(px(36.))
             .justify_center()
             .child(icon(icon_name, 16., c.muted))
         };
         row()
             .flex_shrink_0()
-            .mt(px(10.))
-            .mx(px(10.))
+            .mb(px(8.))
+            .mx(px(8.))
             .gap(px(6.))
             .when(overflow, |r| {
                 r.child(arrow("earlier-favorites", "back", 62., cx))
@@ -840,16 +834,16 @@ impl Shell {
                 .rounded(px(8.))
                 .h(px(ROW_HEIGHT))
                 .pl(px(indent))
-                .pr(px(6.))
-                .gap(px(7.))
-                .bg(rgb(c.active))
+                .pr(px(5.))
+                .gap(px(8.))
+                .bg(rgb(c.here))
+                .shadow(c.rest())
                 .text_color(rgb(c.ink))
-                .child(icon("file", 15., c.ink))
+                .font_weight(FontWeight(550.))
+                .child(icon("file", 16., c.ink))
                 .child(div().flex_1().child("New page"))
                 .child(
-                    button("close-draft", cx, Self::dismiss)
-                        .size(px(22.))
-                        .justify_center()
+                    action("close-draft".to_owned(), cx, |s, _, cx| s.dismiss(cx))
                         .child(icon("close", 14., c.muted)),
                 )
         };
@@ -867,38 +861,19 @@ impl Shell {
                 }),
             )
             .children(rows.into_iter().enumerate().map(|(index, entry)| {
-                let add_branch = matches!(entry, RailRow::AddBranch(_));
                 let page = match &entry {
                     RailRow::Page(page) => Some(*page),
                     _ => None,
                 };
                 let row = match entry {
-                    RailRow::Group(group) => self.group_row(group, active, cx),
-                    RailRow::Draft(tree) => draft(
-                        if matches!(launch, Some(Scope::InSession(_))) {
-                            40.
-                        } else if self.organization.layout.group(tree).is_some() {
-                            60.
-                        } else {
-                            42.
-                        },
-                        cx,
-                    ),
-                    RailRow::AddBranch(tree) => {
-                        let tip =
-                            format!("New branch in {}", self.forest.tree(tree).unwrap().title);
-                        button(format!("branch-in-{}", tree.root()), cx, move |s, cx| {
-                            s.open(Scope::Branch(tree), false, cx);
-                        })
-                        .h(px(ROW_HEIGHT))
-                        .pl(px(24.))
-                        .bg(rgb(c.tile))
-                        .rounded_t_none()
-                        .text_size(px(12.))
-                        .text_color(rgb(c.muted))
-                        .child(icon("plus", 15., c.muted))
-                        .child("New branch")
-                        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                    RailRow::Group(group) => {
+                        self.group_row(group, routes.over(index), routes.touch, active, cx)
+                    }
+                    RailRow::Draft(tree) => {
+                        let grouped = self.organization.layout.group(tree).is_some();
+                        let indent = if grouped { INDENT } else { 0. };
+                        let within = matches!(launch, Some(Scope::Branch(_)));
+                        draft(indent + if within { CHILD } else { HEAD }, cx)
                     }
                     RailRow::Hidden(tree) => {
                         let t = self.forest.tree(tree).unwrap();
@@ -911,9 +886,12 @@ impl Shell {
                             }
                         })
                         .h(px(ROW_HEIGHT))
-                        .pl(px(10.))
+                        .pl(px(HEAD))
+                        .pr(px(9.))
+                        .gap(px(8.))
+                        .rounded(px(8.))
                         .text_color(rgb(c.muted))
-                        .child(icon("hide", 15., c.muted))
+                        .child(icon("hide", 16., c.faint))
                         .child(label(t.title.clone()))
                     }
                     RailRow::Page(page) => {
@@ -921,157 +899,207 @@ impl Shell {
                         let selected = show_selection
                             && (Some(page.id) == focus
                                 || (page.folded && active == Some(page.tree)));
-                        self.page_row(page, routes, selected, cx)
+                        self.page_row(page, routes, selected, active == Some(page.tree), cx)
                             .when(cut == Some(page.id), |r| {
                                 r.child(branches::cut_branch(page, selected, c))
                             })
                     }
                 };
-                cue.slot(index, row, page, c)
-                    .when(add_branch, |r| r.mb(px(5.)))
+                cue.slot(index, row, page)
             }))
             .when(launch == Some(Scope::NewSession), |list| {
                 list.child(
-                    stack()
-                        .bg(rgb(c.tile))
-                        .rounded(px(8.))
-                        .child(
-                            row()
-                                .h(px(36.))
-                                .pl(px(8.))
-                                .gap(px(5.))
-                                .child(icon("folder", 17., c.green))
-                                .child(self.organization.layout.new_title()),
-                        )
-                        .child(draft(40., cx)),
+                    row()
+                        .h(px(ROW_HEIGHT))
+                        .pl(px(24.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight(550.))
+                        .text_color(rgb(c.muted))
+                        .child(self.organization.layout.new_title()),
                 )
+                .child(draft(INDENT + HEAD, cx))
             });
-        let new_tree = button("new", cx, |s, cx| {
+        let new_tree = tool("new", "plus", "New tree    Ctrl+N", cx, |s, cx| {
             s.open(Scope::Search(PaletteScope::NewTree), false, cx)
         })
-        .h(px(36.))
-        .px(px(11.))
-        .gap(px(8.))
-        .bg(rgb(c.tile))
         .when(launch == Some(Scope::Search(PaletteScope::NewTree)), |r| {
             r.bg(rgb(c.active))
         })
-        .text_color(rgb(c.ink))
-        .child(icon("plus", 16., c.green))
-        .child(
-            div()
-                .flex_1()
-                .font_weight(FontWeight::MEDIUM)
-                .child("New tree"),
-        )
-        .child(c.shortcut("Ctrl N"));
-        let new_session = button("new-session", cx, |s, cx| {
-            s.open(Scope::NewSession, false, cx)
-        })
-        .h(px(32.))
-        .flex_1()
-        .px(px(6.))
-        .gap(px(6.))
-        .when(launch == Some(Scope::NewSession), |r| {
-            r.bg(rgb(c.active)).text_color(rgb(c.ink))
-        })
-        .child(icon("folder", 16., c.muted))
-        .child("New session");
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                s.rail_menu(e.position, cx);
+            }),
+        );
         let hidden = active.map_or(0, |tree| self.organization.hidden(&self.forest, tree).len());
         stack()
             .h_full()
             .w(px(RAIL))
-            .bg(rgb(c.chrome))
-            .border_r_1()
-            .border_color(rgb(c.border))
+            .text_size(px(13.))
             .child(
                 row()
                     .h(px(BAR))
                     .flex_shrink_0()
-                    .pl(px(14.))
-                    .pr(px(8.))
-                    .gap(px(7.))
-                    .child(icon("sapling", 22., c.green))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Canopy"),
-                    )
-                    .child(
-                        button("sessions-search", cx, |s, cx| {
-                            s.open(Scope::Trees, false, cx)
-                        })
-                        .h(px(25.))
-                        .px(px(5.))
-                        .text_size(px(12.))
-                        .text_color(rgb(c.muted))
-                        .child(icon("search", 14., c.muted))
-                        .child("Find"),
-                    )
+                    .px(px(15.))
+                    .gap(px(2.))
+                    .child(mark(20., c))
+                    .child(div().flex_1())
+                    .child(tool(
+                        "sessions-search",
+                        "search",
+                        "Find tabs",
+                        cx,
+                        |s, cx| s.open(Scope::Trees, false, cx),
+                    ))
+                    .child(self.session_target(new_tree, false, cx))
                     .child(Self::collapse(cx)),
             )
             .when(!self.favorites.items().is_empty(), |r| {
                 r.child(self.favorites_row(active, cx))
             })
-            .child(
-                div()
-                    .px(px(9.))
-                    .pt(px(4.))
-                    .pb(px(10.))
-                    .flex_shrink_0()
-                    .child(self.session_target(new_tree, false, cx)),
-            )
             .child(self.tab_list_target(list, cx))
-            .when(!self.mode.overlay() && active.is_some(), |r| {
+            .when(!self.mode.overlay() && hidden > 0, |r| {
                 r.child(
-                    row()
-                        .mx(px(10.))
-                        .h(px(36.))
+                    button("hidden", cx, Self::hidden_menu)
+                        .mx(px(8.))
+                        .h(px(28.))
                         .flex_shrink_0()
-                        .gap(px(5.))
+                        .pl(px(HEAD))
+                        .gap(px(8.))
+                        .rounded(px(8.))
                         .text_size(px(12.))
                         .text_color(rgb(c.muted))
-                        .child(
-                            self.hidden_target(
-                                button("hidden", cx, Self::hidden_menu)
-                                    .h(px(30.))
-                                    .flex_1()
-                                    .px(px(6.))
-                                    .child(icon("hide", 15., c.muted))
-                                    .child("Hidden")
-                                    .child(hidden.to_string()),
-                                cx,
-                            ),
-                        )
-                        .child(Self::map_button(cx)),
+                        .child(icon("hide", 16., c.faint))
+                        .child(format!("{hidden} hidden")),
                 )
             })
-            .child(
-                row()
-                    .h(px(46.))
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(rgb(c.border))
-                    .px(px(10.))
-                    .gap(px(6.))
+            .child(match self.drop_zones(cx) {
+                Some(zones) => self.rail_zones(zones, cx),
+                None => self.rail_foot(active, cx),
+            })
+    }
+
+    fn rail_foot(&self, active: Option<TreeId>, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
+        let link =
+            |id, symbol, name, lit: bool, open: fn(&mut Self, &mut Context<Self>), cx: &mut _| {
+                let color = if lit { c.ink } else { c.muted };
+                clickable(id, cx, open)
+                    .h(px(28.))
+                    .px(px(8.))
+                    .gap(px(7.))
+                    .rounded(px(6.))
                     .text_size(px(12.))
-                    .text_color(rgb(c.muted))
-                    .child(self.session_target(new_session, true, cx))
-                    .child(
-                        button("history", cx, |s, cx| s.open(Scope::History, false, cx))
-                            .h(px(32.))
-                            .px(px(7.))
-                            .child(icon("history", 15., c.muted))
-                            .child("History"),
-                    ),
+                    .text_color(rgb(color))
+                    .map(|b| {
+                        if lit {
+                            b.bg(rgb(c.here)).shadow(c.rest())
+                        } else {
+                            b.hover(|b| b.bg(rgb(c.hover)).text_color(rgb(c.text)))
+                        }
+                    })
+                    .child(icon(symbol, 15., color))
+                    .child(name)
+            };
+        let history = matches!(&self.mode, Mode::Find(p) if p.scope == Scope::History);
+        let map = self.map_in(false);
+        row()
+            .h(px(BAR))
+            .flex_shrink_0()
+            .px(px(8.))
+            .gap(px(2.))
+            .child(
+                link(
+                    "show-map",
+                    "forest",
+                    "Map",
+                    map,
+                    |s, cx| s.toggle_map(false, cx),
+                    cx,
+                )
+                .tooltip(|_, cx| cx.new(|_| Tip("Tree map    Ctrl+E".into())).into())
+                .when(active.is_none(), |b| b.opacity(0.4).cursor_default()),
             )
+            .child(
+                link(
+                    "history",
+                    "history",
+                    "History",
+                    history,
+                    Self::toggle_history,
+                    cx,
+                )
+                .tooltip(|_, cx| cx.new(|_| Tip("History    Ctrl+H".into())).into()),
+            )
+            .child(div().flex_1())
+            .child(
+                tool(
+                    "settings",
+                    "settings",
+                    "Settings    Ctrl+,",
+                    cx,
+                    Self::open_settings,
+                )
+                .when(matches!(self.mode, Mode::Settings(_)), |b| {
+                    b.bg(rgb(c.here)).shadow(c.rest())
+                }),
+            )
+            .child(self.profile_button(cx).ml(px(6.)))
+    }
+
+    fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.mode, Mode::Find(p) if p.scope == Scope::History) {
+            self.dismiss(cx);
+        } else {
+            self.open(Scope::History, false, cx);
+        }
+    }
+
+    /// Takes the footer's place while a page is dragged.
+    fn rail_zones(&self, zones: Zones, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
+        let zone = |id: &'static str, symbol, name| {
+            row()
+                .id(id)
+                .h(px(32.))
+                .flex_1()
+                .justify_center()
+                .gap(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_dashed()
+                .border_color(rgb(c.border))
+                .text_size(px(12.))
+                .text_color(rgb(c.muted))
+                .child(icon(symbol, 14., c.muted))
+                .child(name)
+        };
+        row()
+            .h(px(BAR))
+            .flex_shrink_0()
+            .px(px(8.))
+            .gap(px(6.))
+            .when(zones.tree, |r| {
+                r.child(self.session_target(zone("drop-tree", "plus", "New tree"), false, cx))
+            })
+            .when(zones.session, |r| {
+                r.child(self.session_target(
+                    zone("drop-session", "folder", "New session"),
+                    true,
+                    cx,
+                ))
+            })
+            .when(zones.hide, |r| {
+                r.child(self.hidden_target(zone("drop-hidden", "hide", "Hide"), cx))
+            })
     }
 
     fn group_row(
         &self,
         group: Group,
+        hovered: bool,
+        touch: bool,
         active: Option<TreeId>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1084,9 +1112,11 @@ impl Shell {
         {
             return row()
                 .id(format!("edit-group-{}", member.root()))
-                .h(px(36.))
-                .pl(px(8.))
-                .child(icon("folder", 17., c.green))
+                .h(px(ROW_HEIGHT))
+                .pl(px(18.))
+                .pr(px(9.))
+                .text_size(px(12.))
+                .font_weight(FontWeight(550.))
                 .child(self.inline_name(input, cx))
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
         }
@@ -1098,67 +1128,77 @@ impl Shell {
                 .iter()
                 .map(|&id| self.main_visit(self.forest.tree(id).unwrap())),
         );
-        row()
+        let here = selected && folded;
+        let tip = format!(
+            "New branch in {}",
+            self.forest.tree(destination).unwrap().title
+        );
+        let actions = row()
+            .child(
+                action(format!("add-{}", member.root()), cx, move |s, _, cx| {
+                    s.open(Scope::Branch(destination), false, cx);
+                })
+                .child(icon("plus", 15., c.muted))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()),
+            )
+            .child(
+                action(
+                    format!("group-menu-{}", member.root()),
+                    cx,
+                    move |s, at, cx| {
+                        s.group_menu(destination, at, cx);
+                    },
+                )
+                .child(icon("more", 16., c.muted)),
+            );
+        let summary = row().when(folded, |r| {
+            r.child(
+                c.muted()
+                    .text_size(px(11.))
+                    .child(group.trees.len().to_string()),
+            )
+        });
+        let head = row()
             .id(format!("group-{}", member.root()))
-            .h(px(36.))
-            .gap(px(4.))
+            .h(px(ROW_HEIGHT))
             .pl(px(2.))
-            .pr(px(3.))
+            .pr(px(9.))
             .rounded(px(8.))
             .cursor_pointer()
-            .hover(|r| r.bg(rgb(c.hover)))
-            .when(selected && folded, |r| r.bg(rgb(c.active)))
+            .on_hover(|_, window, _| window.refresh())
+            .text_color(rgb(if here { c.ink } else { c.muted }))
+            .when(hovered, |r| r.bg(rgb(c.hover)))
+            .when(here, |r| r.bg(rgb(c.here)).shadow(c.rest()))
             .when(
                 folded && matches!(self.mode,Mode::Tab(id) if group.trees.contains(&id)),
                 |r| r.border_1().border_color(rgb(c.green)),
             )
-            .when(!folded, |r| r.bg(rgb(c.tile)).rounded_b_none())
             .child(
-                button(format!("fold-group-{}", member.root()), cx, move |s, cx| {
+                clickable(format!("fold-group-{}", member.root()), cx, move |s, cx| {
                     s.organize(None, cx, |o| o.layout.toggle(member));
                 })
-                .pl(px(5.))
-                .pr(px(2.))
                 .h(px(28.))
                 .min_w_0()
-                .child(icon("folder", 17., c.green))
+                .gap(px(4.))
+                .child(
+                    row()
+                        .w(px(18.))
+                        .flex_shrink_0()
+                        .justify_center()
+                        .child(disclosure(folded, 14., c.faint)),
+                )
                 .child(
                     label(group.title)
-                        .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(disclosure(folded, 14., c.muted)),
+                        .text_size(px(12.))
+                        .font_weight(FontWeight(550.)),
+                ),
             )
             .child(div().flex_1())
             .when(folded, |r| {
-                r.child(c.muted().child(group.trees.len().to_string()))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(peek.clone())).into())
-            })
-            .when(folded, |r| {
-                r.child(
-                    button(format!("add-{}", member.root()), cx, move |s, cx| {
-                        s.open(Scope::Branch(destination), false, cx);
-                    })
-                    .size(px(ACTION_WIDTH))
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(icon("plus", 15., c.green))
-                    .tooltip(|_, cx| cx.new(|_| Tip("New branch".into())).into()),
-                )
-            })
-            .child(
-                row()
-                    .id(format!("group-menu-{}", member.root()))
-                    .size(px(23.))
-                    .rounded(px(6.))
-                    .justify_center()
-                    .hover(|r| r.bg(rgb(c.border)))
-                    .child(icon("more", 15., c.muted))
-                    .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        s.group_menu(destination, e.position(), cx);
-                    })),
-            )
+                r.tooltip(move |_, cx| cx.new(|_| Tip(peek.clone())).into())
+            });
+        let fill = if here { c.here } else { c.hover };
+        self.row_actions(head, summary, actions, hovered, touch, fill)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
@@ -1212,6 +1252,7 @@ impl Shell {
         page: PageRow,
         routes: Routes,
         active: bool,
+        own: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = colors(cx);
@@ -1221,10 +1262,11 @@ impl Shell {
             index,
             count,
             folded,
-            grouped,
+            ..
         } = page;
         let t = self.forest.tree(tree).unwrap();
         let first = index == 0;
+        let branches = first && count > 1;
         let item = SidebarItem::Page(id);
         let visit = self.forest.visit(id).unwrap();
         let adding = self.map.as_ref().is_some_and(|m| m.adding)
@@ -1232,14 +1274,17 @@ impl Shell {
             || matches!(&self.mode, Mode::Find(p) if matches!(p.scope, Scope::Third(_)));
         let keyboard = matches!(self.mode, Mode::Row { id: v, .. } if v == id)
             || (first && matches!(self.mode, Mode::Tab(v) if v==tree));
-        let occupied = adding && self.pane_label(id).is_some();
+        let pane = self.pane_label(id);
+        let occupied = adding && pane.is_some();
         let hovered = routes.hovered(id);
-        let fill = if active {
-            1.
-        } else if hovered && !occupied {
-            0.5
+        let pending = self.pending_page.as_ref().is_some_and(|(v, _)| *v == id);
+        let lit = !occupied && (hovered || keyboard || pending);
+        let color = if active {
+            c.ink
+        } else if !occupied && (own || lit) {
+            c.text
         } else {
-            0.
+            c.muted
         };
         let row = row()
             .id(if first {
@@ -1249,76 +1294,51 @@ impl Shell {
             })
             .on_hover(|_, window, _| window.refresh())
             .h(px(ROW_HEIGHT))
-            .pr(px(3.))
             .w_full()
-            .gap(px(3.))
+            .pr(px(9.))
+            .gap(px(8.))
             .rounded(px(8.))
-            .text_size(px(12.5))
-            .when(
-                self.pending_page.as_ref().is_some_and(|(v, _)| *v == id),
-                |r| r.bg(rgb(c.hover)),
-            )
-            .when(grouped, |r| r.bg(rgb(c.tile)).rounded_none())
+            .text_color(rgb(color))
+            .when(lit, |r| r.bg(rgb(c.hover)))
             .when(active, |r| {
-                r.rounded(px(8.))
-                    .text_color(rgb(c.ink))
-                    .font_weight(FontWeight::MEDIUM)
-            })
-            .when(keyboard, |r| r.border_1().border_color(rgb(c.green)))
-            .child(div().absolute().inset_0().rounded(px(8.)).with_spring(
-                "fill",
-                spring(fill),
-                move |d, phase| {
-                    if phase.0 == 0. {
-                        return d;
-                    }
-                    if phase.0 == 1. {
-                        return d.bg(rgb(c.active));
-                    }
-                    let hover = rgb(c.hover);
-                    let accent = hover.blend(rgb(c.green).alpha(0.09));
-                    let tint = |color: gpui::Rgba| {
-                        if phase.0 < 0.5 {
-                            color.alpha(phase.0 * 2.)
-                        } else {
-                            phase.interpolate_between(0.5..=1., color, rgb(c.active))
-                        }
-                    };
-                    d.bg(branches::fade(tint(accent), tint(hover)))
-                },
-            ));
+                r.bg(rgb(c.here))
+                    .shadow(c.rest())
+                    .font_weight(FontWeight(550.))
+            });
+        let start = page.indent() + if first { HEAD } else { CHILD };
         if let Mode::Rename(target, input) = &self.mode
             && (*target == item || (first && *target == SidebarItem::Tree(tree)))
         {
             let mut box_view = stack()
                 .id(format!("rename-page-{id}"))
                 .child(
-                    row.pl(px(8.))
+                    row.pl(px(start))
                         .child(self.visit_icon(visit, 16., cx))
                         .child(self.inline_name(input, cx)),
                 )
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
-            if let Some(chips) = self.rename_chips(*target, 26., cx) {
+            if let Some(chips) = self.rename_chips(*target, start + 24., cx) {
                 box_view = box_view.child(chips);
             }
             return box_view;
         }
         let mut row = row
             .when(!occupied, |r| r.cursor_pointer())
-            .children(
-                page.guide(routes)
-                    .map(|guide| guide.draw(page.indent(), keyboard, c)),
-            )
-            .when(occupied, |r| r.text_color(rgb(c.muted)))
-            .when(
-                self.pending_page.as_ref().is_some_and(|(v, _)| *v == id),
-                |r| r.on_mouse_down_out(cx.listener(|s, _, _, _| s.pending_page = None)),
-            )
+            .children(page.guide(routes).map(|guide| guide.draw(page.indent(), c)))
+            .when(pending, |r| {
+                r.on_mouse_down_out(cx.listener(|s, _, _, _| s.pending_page = None))
+            })
             .on_click(cx.listener(move |s, _, _, cx| {
                 if !adding && s.map.is_none() && !s.mode.overlay() {
                     s.page_click(id, cx);
                 } else if !occupied {
                     s.select_page(id, false, cx)
+                }
+            }))
+            .on_aux_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                if e.is_middle_click() {
+                    cx.stop_propagation();
+                    s.close_item(item, cx);
                 }
             }))
             .on_mouse_down(
@@ -1328,28 +1348,23 @@ impl Shell {
                     s.sidebar_menu(id, e.position, cx)
                 }),
             )
-            .pl(px(2. + page.indent() + if first { 0. } else { 20. }))
-            .when(first && count > 1, |r| {
+            .pl(px(if branches { start - 21. } else { start }))
+            .when(branches, |r| {
                 r.child(
-                    button(format!("fold-{}", tree.root()), cx, move |s, cx| {
+                    clickable(format!("fold-{}", tree.root()), cx, move |s, cx| {
                         s.pending_page = None;
                         s.organize(None, cx, |o| o.toggle_fold(tree));
                     })
                     .w(px(18.))
-                    .h(px(26.))
+                    .h(px(28.))
+                    .mr(px(-5.))
+                    .flex_shrink_0()
                     .justify_center()
-                    .child(disclosure(folded, 15., c.muted)),
-                )
-            })
-            .when(!first || count == 1, |r| {
-                r.child(
-                    super::row().w(px(18.)).justify_center().child(
-                        icon("grip", 12., c.muted)
-                            .when(!first, |i| i.relative().left(px(4.)))
-                            .with_spring("grip", spring(hovered), |icon, t| {
-                                icon.opacity(control_opacity(t))
-                            }),
-                    ),
+                    .child(disclosure(
+                        folded,
+                        14.,
+                        if active { c.ink } else { c.faint },
+                    )),
                 )
             })
             .when(folded, |r| {
@@ -1357,63 +1372,81 @@ impl Shell {
                 r.tooltip(move |_, cx| cx.new(|_| Tip(peek.clone())).into())
             })
             .child(self.visit_icon(visit, 16., cx))
-            .when(self.forest.is_waiting(id), |r| {
-                r.child(div().rounded_full().bg(rgb(c.waiting)).size(px(5.)))
-            })
             .child(
                 label(if first {
                     self.tab_title(t, id)
                 } else {
                     self.page_label(id)
                 })
-                .ml(px(3.))
                 .flex_1(),
             );
-        let summary = super::row()
-            .gap(px(3.))
-            .when(folded, |r| r.child(c.muted().child(count.to_string())))
-            .when(first && t.place.pinned(), |r| {
-                r.child(icon("pinned", 12., c.muted))
-            })
-            .when(first && self.detached_main(tree).is_some(), |r| {
-                r.child(icon("pop-out", 14., c.ink))
-            })
-            .when_some(self.pane_label(id), |r, side| {
-                r.when(occupied, |r| {
+        let pinned =
+            (first && t.place.pinned()) || self.forest.standing(id) == Some(Standing::Pinned);
+        let place = if first && self.detached_main(tree).is_some() {
+            Some("Window")
+        } else {
+            pane
+        };
+        let summary =
+            super::row()
+                .gap(px(6.))
+                .when(folded, |r| {
+                    r.child(c.muted().text_size(px(11.)).child(count.to_string()))
+                })
+                .when(self.tree.audible.contains(&id), |r| {
+                    r.child(icon("speaker", 14., c.voice))
+                })
+                .when(pinned, |r| r.child(icon("pinned", 12., c.faint)))
+                .when(occupied, |r| {
                     r.child(c.muted().text_size(px(11.)).child("Open"))
                 })
-                .child(if matches!(side, "1" | "2" | "3") {
-                    pane_number(side, active, cx)
-                } else {
-                    c.muted().child(side)
+                .children(place.and_then(|place| {
+                    pane_mark(place, 14., if active { c.green } else { c.faint })
+                }))
+                .when(self.forest.is_waiting(id), |r| {
+                    r.child(
+                        super::row()
+                            .size(px(14.))
+                            .justify_center()
+                            .child(div().size(px(6.)).rounded_full().bg(rgb(c.waiting))),
+                    )
+                });
+        if occupied {
+            row = row.child(summary);
+        } else {
+            let actions = super::row()
+                .gap(px(2.))
+                .when(first, |r| {
+                    r.child(
+                        action(format!("branch-{}", tree.root()), cx, move |s, _, cx| {
+                            s.open(Scope::Branch(tree), false, cx);
+                        })
+                        .child(icon("plus", 15., c.muted))
+                        .tooltip(|_, cx| cx.new(|_| Tip("New branch    Ctrl+T".into())).into()),
+                    )
                 })
-            })
-            .when(self.tree.audible.contains(&id), |r| {
-                r.child(icon("speaker", 14., c.voice))
-            })
-            .when(self.forest.standing(id) == Some(Standing::Pinned), |r| {
-                r.child(icon("pinned", 12., c.muted))
-            });
-        if first {
-            let adding_branch = self.mode.launch_scope() == Some(Scope::Branch(tree));
-            let quiet = !adding_branch && !keyboard && self.active().is_none_or(|t| t.id != tree);
-            row = row.child(
-                button(format!("branch-{}", tree.root()), cx, move |s, cx| {
-                    s.open(Scope::Branch(tree), false, cx);
-                })
-                .size(px(ACTION_WIDTH))
-                .flex_shrink_0()
-                .justify_center()
-                .when(adding_branch, |b| b.bg(rgb(c.active)))
-                .child(icon("plus", 15., c.muted).with_spring(
-                    "plus",
-                    spring(!quiet || hovered),
-                    |icon, t| icon.opacity(control_opacity(t)),
-                ))
-                .tooltip(|_, cx| cx.new(|_| Tip("New branch    Ctrl+T".into())).into()),
+                .child(self.more(item, cx))
+                .child(self.close_action(item, cx));
+            let fill = if active { c.here } else { c.hover };
+            row = self.row_actions(
+                row,
+                summary,
+                actions,
+                hovered || keyboard,
+                routes.touch,
+                fill,
             );
         }
-        row = self.row_actions(row, item, summary, hovered, cx);
+        if keyboard {
+            row = row.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(c.green)),
+            );
+        }
         if !adding {
             row = self.draggable_row(row, id, cx);
         }

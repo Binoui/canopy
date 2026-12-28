@@ -1,16 +1,16 @@
-use super::{Colors, KEY_TINT, Pair, SITE_TINT};
+use super::{Colors, Pair};
 
 pub(super) fn daylight(seed: Pair) -> Pair {
     Pair {
-        canvas: if seed.canvas == Colors::DARK.bg {
-            Colors::LIGHT.bg
+        canvas: if seed.canvas == Colors::DARK.canvas() {
+            Colors::LIGHT.canvas()
         } else {
-            tone(seed.canvas, 0.974, 0.54, 0.014)
+            tone(seed.canvas, 0.988, 0.3, 0.007)
         },
         accent: if seed.accent == Colors::DARK.green {
             Colors::LIGHT.green
         } else {
-            tone(seed.accent, 0.465, 1.0, 0.141)
+            tone(seed.accent, 0.52, 1.0, 0.141)
         },
     }
 }
@@ -19,42 +19,62 @@ pub(super) fn resolve(src: Pair, dark: bool) -> Colors {
     let base = if dark { Colors::DARK } else { Colors::LIGHT };
     let lightness = oklab(src.canvas)[0];
     let l = if dark {
-        lightness.clamp(0.08, 0.28)
+        lightness.min(0.28)
     } else {
-        lightness.clamp(0.925, 0.999)
+        lightness.clamp(0.925, 1.0)
     };
-    let bg = if l == lightness {
+    let canvas = if l == lightness {
         src.canvas
     } else {
         tone(src.canvas, l, 1.0, 0.062)
     };
-    if bg == base.bg && src.accent == base.green {
+    if canvas == base.canvas() && src.accent == base.green {
         return base;
     }
 
+    // A nearly white card can't show its hue, so a light shell carries more of it.
+    let [_, a, b] = oklab(canvas);
+    let tint = if dark {
+        1.1
+    } else {
+        (0.016 / a.hypot(b).max(0.00001)).clamp(1.0, 2.6)
+    };
     let neutral = |original, level, chroma| {
-        if bg == base.bg {
+        if canvas == base.canvas() {
             original
         } else {
-            tone(bg, level, chroma, 0.058)
+            tone(canvas, level, chroma * tint, 0.058)
         }
     };
-    let chrome = neutral(base.chrome, l + if dark { 0.039 } else { -0.032 }, 0.97);
-    let tile = if dark {
-        neutral(base.tile, l + 0.089, 1.06)
+    // A black shell still needs a card that stands out from it.
+    let card = if dark { (l + 0.051).max(0.18) } else { l };
+    let step = |up: f64, down: f64| if dark { card + up } else { l - down };
+    let chrome = if dark {
+        canvas
     } else {
-        neutral(base.tile, (l + 0.03).min(0.997), 0.22)
+        neutral(base.chrome, step(0.0, 0.067), 1.0)
     };
-    let hover = neutral(base.hover, l + if dark { 0.134 } else { -0.067 }, 1.04);
-    let border = neutral(base.border, l + if dark { 0.168 } else { -0.115 }, 1.08);
+    let bg = if dark {
+        neutral(base.bg, card, 1.0)
+    } else {
+        canvas
+    };
+    let tile = neutral(base.tile, step(0.047, 0.036), 0.8);
+    let hover = neutral(base.hover, step(0.031, 0.099), 1.1);
+    let border = neutral(base.border, step(0.097, 0.118), 1.1);
 
-    let active_for = |accent| blend(chrome, accent, if dark { 0.177 } else { 0.135 });
+    let active_for = |accent| {
+        if dark {
+            blend(chrome, accent, 0.19)
+        } else {
+            blend(bg, accent, 0.16)
+        }
+    };
     let green = legible(src.accent, dark, |accent| {
-        [bg, chrome, tile, hover]
-            .into_iter()
-            .all(|s| contrast(accent, s) >= 4.55)
-            && contrast(accent, active_for(accent)) >= 4.5
-            && tinted_contrast(bg, accent, KEY_TINT) >= 4.5
+        contrast(accent, bg) >= 4.55
+            && [chrome, tile, hover, active_for(accent)]
+                .into_iter()
+                .all(|s| contrast(accent, s) >= 3.05)
     });
     let active = active_for(green);
     let surfaces = [bg, chrome, tile, hover, active];
@@ -64,21 +84,14 @@ pub(super) fn resolve(src: Pair, dark: bool) -> Colors {
         })
     };
     let text = foreground(
-        neutral(base.text, if dark { 0.958 } else { 0.258 }, 0.37),
+        neutral(base.text, if dark { 0.955 } else { 0.208 }, 0.35),
         7.0,
     );
     let ink = from_oklab(interpolate(
         oklab(green),
         oklab(text),
-        if dark { 0.32 } else { 0.22 },
+        if dark { 0.6 } else { 0.35 },
     ));
-    let sites = base.sites.map(|site| {
-        legible(site, dark, |c| {
-            surfaces
-                .into_iter()
-                .all(|s| tinted_contrast(c, s, SITE_TINT) >= 4.5)
-        })
-    });
 
     Colors {
         bg,
@@ -88,21 +101,22 @@ pub(super) fn resolve(src: Pair, dark: bool) -> Colors {
         border,
         text,
         muted: foreground(
-            neutral(base.muted, if dark { 0.755 } else { 0.447 }, 0.55),
+            neutral(base.muted, if dark { 0.7 } else { 0.471 }, 0.5),
             4.6,
         ),
         faint: foreground(
-            neutral(base.faint, if dark { 0.59 } else { 0.597 }, 0.62),
+            neutral(base.faint, if dark { 0.55 } else { 0.606 }, 0.55),
             3.04,
         ),
         green,
         active,
+        here: if dark { active } else { bg },
         ink: foreground(ink, 5.25),
         selection: blend(hover, green, if dark { 0.25 } else { 0.19 }),
         danger: foreground(base.danger, 4.5),
         waiting: foreground(base.waiting, 3.0),
         voice: foreground(base.voice, 3.0),
-        sites,
+        dark,
     }
 }
 
@@ -167,13 +181,6 @@ fn ratio(a: f64, b: f64) -> f64 {
 
 fn contrast(a: u32, b: u32) -> f64 {
     ratio(luminance(rgb(a)), luminance(rgb(b)))
-}
-
-fn tinted_contrast(fg: u32, bg: u32, tint: f32) -> f64 {
-    let tinted = interpolate(rgb(bg), rgb(fg), tint.into());
-    let continuous = ratio(luminance(rgb(fg)), luminance(tinted));
-    let rounded = contrast(fg, pack(tinted));
-    continuous.min(rounded)
 }
 
 fn oklab(color: u32) -> [f64; 3] {

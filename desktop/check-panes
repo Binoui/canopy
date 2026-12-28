@@ -40,22 +40,22 @@ read -r checks field tick y <<<"$(state)"
 expect '2 draft new 0'
 [[ $(sql 'select current_id from session') == "$second" ]]
 echo 'PASS independent drafts, focus and scroll'
-xdotool mousemove 110 108 mousedown 1 sleep .15 mousemove 1040 440 mouseup 1
+xdotool mousemove 110 60 mousedown 1 sleep .15 mousemove 1040 440 mouseup 1
 key ctrl+alt+Right
 [[ $(sql 'select current_id from session') == "$first" ]]
-"$V" drag 110 108 440 450
+"$V" drag 110 60 440 450
 key ctrl+alt+Right
 [[ $(sql 'select current_id from session') == "$second" ]]
 echo 'PASS both drafts stay in the sidebar for a quick swap and back'
 key ctrl+e
 "$V" shot map window
-"$V" drag 585 410 820 766
+"$V" drag 585 410 792 759
 "$V" shot swapped window
 "$V" click 450 450
 expect '3 draft new 0'
 [[ $(sql 'select current_id from session') == "$second" ]]
 key ctrl+e
-"$V" drag 585 410 648 766
+"$V" drag 585 410 722 759
 echo 'PASS map swaps both pages'
 key ctrl+alt+p
 sleep .6

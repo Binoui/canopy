@@ -94,7 +94,7 @@ pub(crate) fn editor(address: &Address, hint: &'static str, cx: &App) -> Div {
                 .flex_shrink_0()
                 .bg(rgb(c.selection))
                 .when(selection.is_empty(), |s| {
-                    s.w(px(1.)).h(px(21.)).bg(rgb(c.green))
+                    s.w(px(2.)).h(px(19.)).rounded(px(1.)).bg(rgb(c.green))
                 })
                 .child(value[selection.clone()].to_owned()),
         )

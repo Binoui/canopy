@@ -34,9 +34,9 @@ from PIL import Image
 failed = False
 for view in ("unbookmarked", "launcher", "restarted"):
     image = Image.open(Path(sys.argv[1]) / f"{view}.png").convert("RGB")
-    areas = {"tab": (28, 96, 50, 120)}
+    areas = {"tab": (28, 48, 50, 72)}
     if view != "unbookmarked":
-        areas["shortcut"] = (306, 166, 394, 225)
+        areas["shortcut"] = (326, 286, 380, 340)
     for name, area in areas.items():
         tile = image.crop(area)
         found = any(color == (219, 39, 119) for _, color in tile.getcolors(tile.width * tile.height))

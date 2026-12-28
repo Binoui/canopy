@@ -141,8 +141,9 @@ impl Shell {
             row()
                 .id(("prompt", id))
                 .h(px(36.))
-                .px_2()
-                .rounded_md()
+                .flex_shrink_0()
+                .px(px(10.))
+                .rounded(px(8.))
                 .bg(rgb(c.tile))
                 .border_1()
                 .border_color(rgb(if d.focus == Focus::Input {
@@ -160,7 +161,7 @@ impl Shell {
         });
         let mut choice = |name: &'static str, accept| {
             let focus = if accept { Focus::Accept } else { Focus::Cancel };
-            dialog_button(
+            labeled(
                 (name, id),
                 name,
                 accept,
@@ -173,7 +174,8 @@ impl Shell {
             )
         };
         let buttons = row()
-            .gap_2()
+            .flex_shrink_0()
+            .gap(px(8.))
             .justify_end()
             .children(d.cancel.map(|name| choice(name, false)))
             .child(choice(d.accept, true));
@@ -184,7 +186,9 @@ impl Shell {
                 .inset_0()
                 .occlude()
                 .justify_center()
-                .bg(gpui::rgba(0x00000066))
+                .p(px(12.))
+                .rounded(px(CARD - 1.))
+                .bg(c.veil())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, _, _, cx| {

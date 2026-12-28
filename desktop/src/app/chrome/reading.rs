@@ -238,7 +238,7 @@ impl Shell {
             (true, "m") => self.toggle_mute(shift, cx),
             (true, "j") => {
                 if let Some(id) = self.forest.current() {
-                    self.show_downloads(id, cx)
+                    self.show_downloads(id, self.menu_corner(), cx)
                 }
             }
             (true, "f") => self.open_find(cx),
@@ -275,7 +275,8 @@ impl Shell {
 
     /// Whether the find bar or a message has the corner under the toolbar.
     pub(super) fn panel_at_top(&self) -> bool {
-        self.tools.find.is_some() || matches!(self.tools.notice, Some(Notice::Message(_)))
+        self.tools.find.is_some()
+            || (matches!(self.tools.notice, Some(Notice::Message(_))) && !self.map_in(false))
     }
 
     pub(crate) fn reading_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -287,29 +288,34 @@ impl Shell {
             return None;
         }
         let c = colors(cx);
-        let panel = row()
+        let panel = c
+            .panel(12.)
+            .flex()
+            .items_center()
             .absolute()
-            .right(px(12.))
-            .rounded_lg()
-            .bg(rgb(c.chrome))
-            .border_1()
-            .border_color(rgb(c.border))
-            .shadow_lg()
-            .gap_1()
-            .p_2()
+            .gap(px(4.))
+            .min_h(px(44.))
+            .pl(px(14.))
+            .pr(px(8.))
+            .py(px(6.))
+            .text_size(px(13.))
             .occlude();
         let Some(f) = &self.tools.find else {
-            let close = button("close-notice", cx, |s, cx| {
+            let (right, bottom) = if self.map_in(false) {
+                // Above the map's own buttons and in line with them.
+                (GUTTER + 14., GUTTER + map::DOCK + 2.)
+            } else {
+                (CORNER, CORNER)
+            };
+            let panel = panel.right(px(right));
+            let close = tool("close-notice", "close", "Dismiss", cx, |s, cx| {
                 s.tools.notice = None;
                 cx.notify();
-            })
-            .size(px(24.))
-            .justify_center()
-            .child(icon("close", 16., c.muted));
+            });
             return match self.tools.notice.as_ref()? {
                 Notice::Organized(_, message, _) => Some(
                     panel
-                        .bottom(px(12.))
+                        .bottom(px(bottom))
                         .child(*message)
                         .child(
                             button("undo-sidebar", cx, |s, cx| {
@@ -320,18 +326,30 @@ impl Shell {
                                     cx.notify();
                                 }
                             })
-                            .px_2()
-                            .h(px(26.))
+                            .ml(px(6.))
+                            .px(px(10.))
+                            .h(px(28.))
                             .text_color(rgb(c.ink))
+                            .font_weight(FontWeight(550.))
                             .child("Undo"),
                         )
                         .child(close),
                 ),
-                Notice::PanesFull => Some(panel.bottom(px(12.)).child("All three panes are open.")),
+                Notice::PanesFull => Some(
+                    panel
+                        .bottom(px(bottom))
+                        .pr(px(14.))
+                        .child("All three panes are open."),
+                ),
                 Notice::Message(message) => Some(
                     panel
-                        .when(self.mode.overlay(), |s| s.bottom(px(12.)))
-                        .when(!self.mode.overlay(), |s| s.top(px(BAR + 6.)))
+                        .map(|s| {
+                            if self.mode.overlay() || self.map_in(false) {
+                                s.bottom(px(bottom))
+                            } else {
+                                s.top(px(BAR + 6.)).right(px(HANG))
+                            }
+                        })
                         .max_w(px(450.))
                         .child(label(message.clone()))
                         .child(close),
@@ -340,8 +358,9 @@ impl Shell {
                     let (page, tree) = self.reference_details()?;
                     Some(
                         panel
-                            .bottom(px(12.))
+                            .bottom(px(bottom))
                             .w(px(380.))
+                            .py(px(12.))
                             .items_start()
                             .child(
                                 stack()
@@ -349,27 +368,29 @@ impl Shell {
                                     .gap_1()
                                     .child(
                                         label(format!("Reference open in {tree}"))
-                                            .font_weight(FontWeight::SEMIBOLD),
+                                            .font_weight(FontWeight(550.)),
                                     )
                                     .child(label(page).text_color(rgb(c.muted)))
                                     .child(
                                         row()
-                                            .gap_2()
-                                            .mt_1()
-                                            .child(
-                                                button("show-reference", cx, Self::show_reference)
-                                                    .px_2()
-                                                    .h(px(28.))
-                                                    .bg(rgb(c.active))
-                                                    .text_color(rgb(c.ink))
-                                                    .child("Show reference"),
-                                            )
-                                            .child(
-                                                button("dismiss-reference", cx, Self::close_float)
-                                                    .px_2()
-                                                    .h(px(28.))
-                                                    .child("Dismiss reference"),
-                                            ),
+                                            .gap(px(8.))
+                                            .mt(px(6.))
+                                            .child(labeled(
+                                                "show-reference",
+                                                "Show reference",
+                                                true,
+                                                false,
+                                                cx,
+                                                Self::show_reference,
+                                            ))
+                                            .child(labeled(
+                                                "dismiss-reference",
+                                                "Dismiss reference",
+                                                false,
+                                                false,
+                                                cx,
+                                                Self::close_float,
+                                            )),
                                     ),
                             )
                             .child(close),
@@ -385,36 +406,41 @@ impl Shell {
         Some(
             panel
                 .top(px(BAR + 6.))
+                .right(px(HANG))
                 .w(px(340.))
+                .max_w_full()
+                .pl(px(4.))
+                .when(f.focused, |s| s.border_color(rgb(c.green)))
                 .child(
-                    button("query", cx, Self::open_find)
+                    clickable("query", cx, Self::open_find)
                         .flex_1()
                         .min_w_0()
-                        .bg(rgb(c.bg))
-                        .border_1()
-                        .border_color(rgb(if f.focused { c.green } else { c.border }))
-                        .p_2()
+                        .h(px(32.))
+                        .px(px(9.))
+                        .gap(px(9.))
+                        .cursor_text()
+                        .child(icon("search", 15., c.muted))
                         .child(editor(&f.query, "Find in page", cx))
-                        .child(c.muted().child(count)),
+                        .child(c.muted().flex_shrink_0().child(count)),
                 )
-                .child(
-                    button("previous-match", cx, |s, _| s.find(-1))
-                        .p_1()
-                        .child(icon("back", 16., c.text)),
-                )
-                .child(
-                    button("next-match", cx, |s, _| s.find(1))
-                        .p_1()
-                        .child(icon("forward", 16., c.text)),
-                )
-                .child(
-                    button("close-find", cx, |s, cx| {
-                        s.close_find();
-                        cx.notify();
-                    })
-                    .p_1()
-                    .child(icon("close", 16., c.muted)),
-                ),
+                .child(tool(
+                    "previous-match",
+                    "back",
+                    "Previous match",
+                    cx,
+                    |s, _| s.find(-1),
+                ))
+                .child(tool(
+                    "next-match",
+                    "forward",
+                    "Next match    Enter",
+                    cx,
+                    |s, _| s.find(1),
+                ))
+                .child(tool("close-find", "close", "Close    Esc", cx, |s, cx| {
+                    s.close_find();
+                    cx.notify();
+                })),
         )
     }
 }

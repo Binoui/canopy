@@ -682,7 +682,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let r = self.panes.reference.as_ref()?;
-        if r.position != Position::Floating || self.mode.overlay() {
+        if r.position != Position::Floating || self.mode.screen() {
             return None;
         }
         let (title, _) = self.reference_details()?;
@@ -746,42 +746,48 @@ impl Shell {
             .absolute()
             .left(rect.left() - origin.x)
             .top(rect.top() - origin.y)
-            .w(rect.size.width)
-            .h(rect.size.height)
-            .bg(rgb(c.bg))
-            .flex()
-            .flex_col()
-            .overflow_hidden();
-        if let Some(visit) = self.reference_visit().filter(|v| self.is_native(*v)) {
-            let first = !self.has_window_reference() && self.panes.maximized.is_some();
-            return pane
-                .child(self.pane_header(visit, None, rect, first, cx))
-                .child(self.native_pane(visit, cx));
-        }
-        let Some(doc) = self.reference_doc() else {
-            return pane
+            .w(rect.size.width);
+        let view = content_bounds(rect);
+        let visit = self.reference_visit();
+        let first = !self.has_window_reference() && self.panes.maximized.is_some();
+        let content = if let Some(visit) = visit.filter(|v| self.is_native(*v)) {
+            self.native_pane(visit, cx).size_full()
+        } else if let Some(doc) = self.reference_doc() {
+            self.web_view(doc, view, CARD, window, cx)
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
                 .gap_2()
+                .text_color(rgb(c.muted))
                 .child("Opening page…")
                 .child(
                     div()
                         .id("cancel-reference")
                         .cursor_pointer()
-                        .rounded_md()
+                        .rounded(px(8.))
                         .px_3()
                         .py_1()
                         .bg(rgb(c.tile))
-                        .hover(|s| s.bg(rgb(c.hover)))
+                        .hover(|s| s.bg(rgb(c.border)))
                         .child("Cancel")
                         .on_click(cx.listener(|s, _, _, cx| s.close_float(cx))),
-                );
+                )
         };
-        let Some(visit) = self.reference_visit() else {
-            return pane;
+        let header = match visit {
+            Some(visit) => self
+                .pane_header(visit, self.reference_doc(), rect, first, cx)
+                .into_any_element(),
+            None => div().h(px(BAR)).into_any_element(),
         };
-        let first = !self.has_window_reference() && self.panes.maximized.is_some();
-        pane.child(self.pane_header(visit, Some(doc), rect, first, cx))
-            .child(self.web_view(doc, content_bounds(rect), window, cx))
+        let marked = visit.is_some_and(|visit| self.marked(Some(visit)));
+        pane.child(header).child(
+            card(content, marked, cx)
+                .w(view.size.width)
+                .h(view.size.height),
+        )
     }
 }

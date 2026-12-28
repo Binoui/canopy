@@ -105,10 +105,9 @@ impl Editor {
             _ => false,
         };
         self.scroll.scroll_to_item(match control {
-            Preview | Auto => 0,
-            Presets => 1,
-            Canvas | Accent => 2,
-            _ => 3,
+            Preview | Auto | Presets => 0,
+            Canvas | Accent => 1,
+            _ => 2,
         });
     }
 
@@ -275,14 +274,9 @@ fn control(
     action: Action,
     cx: &mut Context<Shell>,
 ) -> Stateful<Div> {
-    let c = colors(cx);
-    button(name, cx, move |s, cx| s.theme_action(action, cx))
-        .h(px(32.))
-        .px_3()
-        .border_1()
-        .border_color(rgb(if focused { c.green } else { c.border }))
-        .bg(rgb(c.tile))
-        .child(name)
+    labeled(name, name, false, focused, cx, move |s, cx| {
+        s.theme_action(action, cx)
+    })
 }
 
 impl Editor {
@@ -294,70 +288,68 @@ impl Editor {
         } else {
             "Apply"
         };
-        let heading = frame().mb_4().child(
+        let mut preview = segments(c);
+        for (dark, title, mark) in [(true, "Dark", "moon"), (false, "Light", "sun")] {
+            let on = self.dark == dark;
+            preview = preview.child(
+                clickable(title, cx, move |s, cx| {
+                    s.theme_action(Action::Show(dark), cx)
+                })
+                .px(px(11.))
+                .h(px(28.))
+                .gap(px(6.))
+                .border_1()
+                .border_color(if on && self.focus == Preview {
+                    rgb(c.green).into()
+                } else {
+                    gpui::transparent_black()
+                })
+                .map(|s| {
+                    if on {
+                        s.bg(rgb(c.active)).text_color(rgb(c.ink))
+                    } else {
+                        s.text_color(c.soft()).hover(|s| s.bg(rgb(c.border)))
+                    }
+                })
+                .child(icon(mark, 15., if on { c.ink } else { c.muted }))
+                .child(title),
+            );
+        }
+        let heading = frame().px_0().child(
             row()
-                .gap_2()
+                .gap(px(8.))
                 .flex_wrap()
-                .child(
-                    label("Themes")
-                        .text_size(px(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex_1(),
-                )
+                .child(preview)
+                .when(!self.dark, |s| {
+                    s.child(if self.recipe.light.is_some() {
+                        control(
+                            "Use automatic light",
+                            self.focus == Auto,
+                            Action::Activate(Auto),
+                            cx,
+                        )
+                        .into_any_element()
+                    } else {
+                        c.muted().child("Automatic light").into_any_element()
+                    })
+                })
+                .child(div().flex_1())
                 .child(control(
                     "Cancel",
                     self.focus == Cancel,
                     Action::Activate(Cancel),
                     cx,
                 ))
-                .child(
-                    control(apply, self.focus == Apply, Action::Activate(Apply), cx)
-                        .bg(rgb(if valid { c.green } else { c.tile }))
-                        .text_color(rgb(if valid { c.bg } else { c.muted }))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(self.focus == Apply, |b| {
-                            b.border_2().border_color(rgb(c.text))
-                        }),
-                ),
-        );
-        let mut preview = row()
-            .gap_1()
-            .flex_wrap()
-            .child(label("Preview").font_weight(FontWeight::SEMIBOLD).mr_2());
-        for (dark, title, mark) in [(true, "Dark", "moon"), (false, "Light", "sun")] {
-            let on = self.dark == dark;
-            preview = preview.child(
-                button(title, cx, move |s, cx| {
-                    s.theme_action(Action::Show(dark), cx)
-                })
-                .px_3()
-                .h(px(31.))
-                .border_1()
-                .bg(rgb(if on { c.active } else { c.tile }))
-                .border_color(rgb(if on && self.focus == Preview {
-                    c.green
-                } else {
-                    c.border
-                }))
-                .text_color(rgb(if on { c.ink } else { c.muted }))
-                .child(icon(mark, 16., if on { c.ink } else { c.muted }))
-                .child(title),
-            );
-        }
-        if !self.dark {
-            preview = preview.child(if self.recipe.light.is_some() {
-                control(
-                    "Use automatic light",
-                    self.focus == Auto,
-                    Action::Activate(Auto),
+                .child(labeled(
+                    apply,
+                    apply,
+                    valid,
+                    self.focus == Apply,
                     cx,
-                )
-                .into_any_element()
-            } else {
-                c.muted().ml_2().child("Automatic light").into_any_element()
-            });
-        }
-        let mut swatches = row().w_full().flex_wrap().gap_2();
+                    |s, cx| s.theme_action(Action::Activate(Apply), cx),
+                )),
+        );
+        let mut swatches = row().w_full().flex_wrap().gap(px(8.));
         for swatch in &self.swatches {
             let choice = swatch.choice;
             let selected = choice == self.source;
@@ -373,7 +365,7 @@ impl Editor {
                 .flex_1()
                 .min_w(px(88.))
                 .h(px(76.))
-                .p_2()
+                .p(px(10.))
                 .rounded(px(10.))
                 .border_1()
                 .border_color(rgb(if selected { c.green } else { c.border }))
@@ -397,18 +389,19 @@ impl Editor {
                 )
                 .child(
                     label(name)
+                        .text_size(px(12.))
                         .text_color(rgb(pair.accent))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .font_weight(FontWeight(550.)),
                 ),
             );
         }
         let inputs = row()
             .w_full()
-            .gap_3()
+            .gap(px(12.))
             .flex_wrap()
             .child(self.color_input(Canvas, cx))
             .child(self.color_input(Accent, cx));
-        let mut actions = row().gap_2().flex_wrap();
+        let mut actions = row().gap(px(8.)).flex_wrap();
         for (item, title) in [(Reset, "Reset"), (Copy, "Copy JSON"), (Paste, "Paste JSON")] {
             actions = actions.child(control(
                 title,
@@ -420,10 +413,11 @@ impl Editor {
         let note = if let Some(message) = &self.feedback {
             message.clone()
         } else if let Some(pair) = self.inputs() {
-            if pair.canvas != c.bg || pair.accent != c.green {
+            if pair.canvas != c.canvas() || pair.accent != c.green {
                 format!(
                     "For contrast, Canopy shows #{:06X} and #{:06X}. Canopy saves the values you enter.",
-                    c.bg, c.green
+                    c.canvas(),
+                    c.green
                 )
             } else if self.choice() != self.source {
                 if self
@@ -439,7 +433,7 @@ impl Editor {
                 "Choose a theme or edit its colors to make your own.".into()
             }
         } else {
-            "Enter six hex digits, for example #5CDEAE.".into()
+            "Enter six hex digits, for example #3FCF7D.".into()
         };
         let end_drag = |s: &mut Shell, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Shell>| {
             if let Some(e) = s.theme_editor() {
@@ -448,8 +442,11 @@ impl Editor {
         };
         stack()
             .size_full()
-            .p(px(24.))
+            .px(px(24.))
+            .py(px(12.))
+            .gap(px(8.))
             .items_center()
+            .text_size(px(13.))
             .child(heading)
             .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, _, cx| {
                 if event.dragging()
@@ -470,13 +467,13 @@ impl Editor {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .gap_4()
-                    .child(frame().child(preview))
-                    .child(frame().child(swatches))
-                    .child(frame().child(inputs))
+                    .gap(px(16.))
+                    .child(stack().flex_shrink_0().child(swatches))
+                    .child(stack().flex_shrink_0().child(inputs))
                     .child(
-                        frame()
-                            .gap_3()
+                        stack()
+                            .flex_shrink_0()
+                            .gap(px(12.))
                             .child(
                                 c.muted()
                                     .when(!valid, |s| s.text_color(rgb(c.danger)))
@@ -503,13 +500,14 @@ impl Editor {
         } else {
             c.border
         };
-        let entry = button(name, cx, move |s, cx| {
+        let entry = clickable(name, cx, move |s, cx| {
             s.theme_action(Action::Activate(field), cx)
         })
         .w_full()
-        .h(px(40.))
-        .gap_2()
-        .px_2()
+        .h(px(38.))
+        .gap(px(9.))
+        .px(px(8.))
+        .rounded(px(9.))
         .cursor_text()
         .border_1()
         .border_color(rgb(border))
@@ -531,11 +529,11 @@ impl Editor {
         let mut panel = stack()
             .flex_1()
             .min_w(px(170.))
-            .gap_2()
-            .p_3()
+            .gap(px(8.))
+            .p(px(14.))
             .rounded(px(12.))
             .bg(rgb(c.chrome))
-            .child(label(name).font_weight(FontWeight::SEMIBOLD))
+            .child(label(name).font_weight(FontWeight(550.)))
             .child(entry);
         for (label, shift) in [("R", 16), ("G", 8), ("B", 0)] {
             panel = panel.child(Self::slider(field, value, label, shift, cx));

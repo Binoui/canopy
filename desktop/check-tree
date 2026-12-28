@@ -55,14 +55,14 @@ for _ in {1..80}; do
     sleep .1
 done
 (( colors > 1 )) || { echo "Start page did not paint" >&2; exit 1; }
-"$V" click 1145 193
+"$V" click 1099 276
 "$V" type "http://127.0.0.1:$PORT/p/Acorn"
 "$V" shot 00-add window
-"$V" click 331 217
+"$V" click 1099 146
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
 "$V" key ctrl+l
 "$V" type "http://127.0.0.1:$PORT/p/Orchard"
-"$V" click 601 111
+"$V" click 700 178
 "$V" dispatch key Return
 expect_page Orchard 01-root 1
 root=$(sql 'SELECT current_id FROM session')
@@ -111,11 +111,11 @@ diff -u "$EVIDENCE/before.txt" "$EVIDENCE/after.txt"
 "$V" key ctrl+d
 "$V" key ctrl+t
 "$V" shot 11-start window
-"$V" click 198 21
-"$V" click 1120 204
+"$V" click 175 22
+"$V" click 1080 142
 "$V" type 'Remember both branches'
 "$V" shot 11-note window
-"$V" click 456 212
+"$V" click 1099 146
 [[ $(sql "SELECT note FROM tree_state WHERE root_id='$root'") == "Remember both branches" ]]
 "$V" key ctrl+n
 "$V" dispatch type "http://127.0.0.1:$PORT/p/Meadow"
@@ -151,7 +151,7 @@ expect_page 'Orchard 1' 20-restored 16
 [[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
 "$V" key ctrl+k
 "$V" type 'Orchard 2'
-"$V" dispatch click 621 262
+"$V" dispatch click 621 169
 expect_page 'Orchard 2' 22-result-click 17
 "$V" dispatch key ctrl+shift+w
 expect_page Meadow 23-last-tree 18
@@ -164,7 +164,7 @@ expect_page Meadow 23-last-tree 18
 [[ $(sql "SELECT parent_id FROM visits WHERE title='Orchard 2'") == "$root" ]]
 [[ $(sql "SELECT count(*) FROM captures WHERE title='Field notes'") == 0 ]]
 [[ $(sql 'SELECT title FROM visits JOIN session ON id = current_id') == Meadow ]]
-"$V" click 490 165
+"$V" click 538 146
 "$V" shot 23-undo-leaf window
 [[ $(sql "SELECT parent_id FROM visits JOIN captures ON visit_id=visits.id WHERE visits.title='Orchard 1' AND captures.title='Field notes'") == "$root" ]]
 "$V" key Escape
@@ -172,7 +172,7 @@ expect_page Meadow 23-last-tree 18
 timeout 10 xdotool search --sync --onlyvisible --name '^Canopy$' >/dev/null
 "$V" shot 24-empty window
 [[ -z $(sql 'SELECT current_id FROM session') ]]
-"$V" click 1220 21
+"$V" click 113 778
 "$V" shot 25-history window
 xdotool keydown Shift_L key Delete sleep 0.15 key Delete keyup Shift_L
 sleep 0.4
@@ -180,7 +180,7 @@ sleep 0.4
 [[ $(sql "SELECT count(*) FROM visits WHERE title='Meadow'") == 0 ]]
 [[ $(sql 'SELECT count(*) FROM visits') == 3 ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 2 ]]
-"$V" click 360 165
+"$V" click 538 146
 "$V" shot 25-undo window
 "$V" type Meadow
 [[ $(sql "SELECT place FROM visits JOIN tree_state ON root_id=id WHERE title='Meadow'") == history ]]
@@ -190,9 +190,9 @@ expect_page Meadow 26-history-restore 19
 meadow=$(sql 'SELECT current_id FROM session')
 [[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 2 ]]
-"$V" click 96 65
+"$V" click 205 22
 "$V" shot 26-tab-choices window
-"$V" dispatch click 532 242
+"$V" dispatch click 588 328
 expect_page Acorn 26-bookmark-tab 20
 [[ $(sql "SELECT parent_id IS NULL AND branch_start=0 FROM visits WHERE title='Acorn'") == 1 ]]
 "$V" dispatch key ctrl+w
@@ -218,7 +218,7 @@ expect_tabs "$willow" "$willow"
 "$V" key Return
 "$V" shot 30-saved window
 [[ $(sql 'SELECT count(*) FROM visit_events') == 24 ]]
-"$V" dispatch click 463 147
+"$V" dispatch click 450 132
 expect_page 'Orchard 1' 31-source 25
 [[ $(sql 'SELECT count(*) FROM visits') == 6 ]]
 "$V" key ctrl+n

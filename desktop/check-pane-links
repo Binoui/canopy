@@ -26,8 +26,7 @@ sleep .5
 [[ $(sql 'select current_id from session') == "$origin" ]]
 echo 'PASS Open beside and keyboard focus'
 "$V" key ctrl+comma
-"$V" key shift+Tab
-"$V" key Return
+"$V" click 1042 628
 sleep .4
 [[ $(cat "$profile/experimental-page-windows") == off ]]
 "$V" key Escape

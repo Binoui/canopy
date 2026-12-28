@@ -28,7 +28,7 @@ page_title=$(xdotool getwindowname "$id")
 [[ $(xdotool getwindowname "$id") == "$page_title" ]]
 "$V" key ctrl+d
 [[ $(sql 'select count(*) from bookmarks') == 1 ]]
-"$V" click 1258 21
+"$V" click 241 778
 "$V" key F2
 "$V" type Perso
 "$V" key Return

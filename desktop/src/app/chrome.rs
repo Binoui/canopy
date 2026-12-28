@@ -24,7 +24,12 @@ pub(crate) mod vault;
 pub(crate) mod waiting;
 pub(crate) use fields::edit;
 pub(super) use fields::editor;
-pub(crate) use theme::{Themes, colors};
+pub(crate) use theme::{Colors, Themes, colors};
+
+/// How far a panel under the bar stays from the window's edge, so it hangs inside the page card.
+const HANG: f32 = GUTTER + 6.;
+/// The same for a message in the bottom corner.
+const CORNER: f32 = GUTTER + 12.;
 
 fn qr_image(code: qrcode::QrCode, side: f32) -> impl IntoElement {
     use gpui::{canvas, fill, point, size};
@@ -61,6 +66,18 @@ fn label(text: impl Into<gpui::SharedString>) -> Div {
     div().min_w_0().truncate().child(text.into())
 }
 
+/// The bar above a page. Its sides share the free space, so the middle stays centered.
+pub(super) fn header_bar(start: Div, middle: impl IntoElement, end: Div) -> Div {
+    let side = |side: Div| side.flex().flex_1().flex_shrink_0().items_center();
+    row()
+        .w_full()
+        .h(px(BAR))
+        .flex_shrink_0()
+        .child(side(start).pl(px(4.)))
+        .child(middle)
+        .child(side(end).justify_end())
+}
+
 fn button(
     id: impl Into<gpui::ElementId>,
     cx: &mut Context<Shell>,
@@ -86,6 +103,26 @@ fn clickable(
         }))
 }
 
+/// A square button with a symbol, for bars and rows.
+pub(super) fn tool(
+    id: impl Into<gpui::ElementId>,
+    symbol: &str,
+    tip: &'static str,
+    cx: &mut Context<Shell>,
+    action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+) -> Stateful<Div> {
+    let color = colors(cx).muted;
+    button(id, cx, action)
+        .size(px(28.))
+        .flex_shrink_0()
+        .justify_center()
+        .rounded(px(6.))
+        .child(icon(symbol, 16., color))
+        .when(!tip.is_empty(), |button| {
+            button.tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        })
+}
+
 pub(super) fn canopy(width: f32, cx: &App) -> gpui::Svg {
     svg()
         .data(include_bytes!("chrome/canopy.svg").as_slice())
@@ -93,6 +130,36 @@ pub(super) fn canopy(width: f32, cx: &App) -> gpui::Svg {
         .h(px(width / 2.))
         .flex_shrink_0()
         .text_color(rgb(colors(cx).green))
+}
+
+/// The logo without its tile.
+fn mark(size: f32, c: theme::Colors) -> Div {
+    let green = rgb(c.green);
+    let layer = |shape: gpui::Svg, color| shape.absolute().size(px(size)).text_color(color);
+    div()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .child(layer(
+            svg().data(include_bytes!("chrome/mark.svg").as_slice()),
+            rgb(0x0b0c0b).blend(green.alpha(0.74)),
+        ))
+        .child(layer(
+            drawing(
+                r#"<g fill="currentColor" stroke="none"><circle cx="314" cy="150" r="52"/><circle cx="62" cy="252" r="52"/></g>"#,
+                384.,
+                394.,
+            ),
+            green,
+        ))
+        .child(layer(
+            drawing(
+                r#"<circle cx="128" cy="68" r="58" fill="currentColor" stroke="none"/>"#,
+                384.,
+                394.,
+            ),
+            rgb(c.ink),
+        ))
 }
 
 pub(super) fn enter_address(id: &'static str, cx: &mut Context<Shell>) -> Stateful<Div> {
@@ -112,25 +179,24 @@ pub(super) fn enter_address(id: &'static str, cx: &mut Context<Shell>) -> Statef
         .child(icon("search", 16., c.bg))
         .child("Enter address")
         .child(
-            c.shortcut("Ctrl L")
-                .bg(rgb(c.bg).alpha(theme::KEY_TINT))
-                .text_color(rgb(c.bg))
-                .border_0(),
+            div()
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.))
+                .child("Ctrl L"),
         )
 }
 
-pub(crate) fn pane_number(number: &'static str, focused: bool, cx: &gpui::App) -> Div {
-    let c = colors(cx);
-    row()
-        .justify_center()
-        .size(px(19.))
-        .flex_shrink_0()
-        .rounded(px(6.))
-        .bg(rgb(if focused { c.green } else { c.hover }))
-        .text_color(rgb(if focused { c.bg } else { c.text }))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(11.))
-        .child(number)
+/// Where a page is open, drawn like the button that puts it there.
+pub(crate) fn pane_mark(place: &str, size: f32, color: u32) -> Option<gpui::Svg> {
+    let symbol = match place {
+        "1" => "focus-left",
+        "2" => "focus-right",
+        "3" => "focus-third",
+        "Floating" => "float",
+        "Window" => "pop-out",
+        _ => return None,
+    };
+    Some(icon(symbol, size, color))
 }
 
 pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
@@ -184,14 +250,14 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         "hide" => {
             r#"<path d="M3 3l18 18M10 5q7-1 12 7l-3 4m-3 2Q8 21 2 12l4-5m3 2a4 4 0 0 0 6 6" stroke-width="1.7"/>"#
         }
-        "grip" => {
-            r#"<path d="M8 5h.1M16 5h.1M8 12h.1M16 12h.1M8 19h.1M16 19h.1" stroke-width="3.5"/>"#
-        }
         "focus-left" => {
             r#"<rect x="2" y="4" width="20" height="16" rx="2" stroke-width="1.6"/><path d="M5 7h6v10H5z" fill="currentColor"/>"#
         }
         "focus-right" => {
             r#"<rect x="2" y="4" width="20" height="16" rx="2" stroke-width="1.6"/><path d="M13 7h6v10h-6z" fill="currentColor"/>"#
+        }
+        "focus-third" => {
+            r#"<rect x="2" y="4" width="20" height="16" rx="2" stroke-width="1.6"/><path d="M13 12.5h6V17h-6z" fill="currentColor"/>"#
         }
         "cycle" => {
             r#"<path d="M3 11V9a3 3 0 0 1 3-3h14m-4-4 4 4-4 4M21 13v2a3 3 0 0 1-3 3H4m4-4-4 4 4 4" stroke-width="1.8"/>"#
@@ -212,9 +278,6 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         }
         "session" => {
             r#"<path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5" stroke-width="1.7"/>"#
-        }
-        "sapling" => {
-            r#"<path d="M12 21V9m0 9c0-5-7-2-7-8m7 6c0-5 7-2 7-8" stroke-width="2"/><g fill="currentColor" stroke="none"><circle cx="12" cy="5.5" r="3.5"/><path d="M7.5 12C3 12 1 9 1 5q6.5 0 6.5 7M16.5 11Q16.5 4 23 4q0 7-6.5 7"/></g>"#
         }
         "forest" => {
             r#"<path d="M5 12h14M7 12c5 0 4-8 10-8M7 12c5 0 4 8 10 8" stroke-width="2"/><g fill="currentColor" stroke="none"><circle cx="4" cy="12" r="3.3"/><circle cx="18" cy="4" r="3"/><circle cx="20" cy="12" r="3"/><circle cx="18" cy="20" r="3"/></g>"#
@@ -253,23 +316,23 @@ fn drawing(body: &str, w: f32, h: f32) -> gpui::Svg {
 
 impl theme::Colors {
     pub(super) fn monogram(self, url: &Url, size: f32) -> Div {
-        let site = site_key(url);
-        let color = rgb(self.site(site));
         row()
             .justify_center()
             .size(px(size))
             .flex_shrink_0()
             .rounded(px(size * 0.26))
-            .bg(color.alpha(theme::SITE_TINT))
-            .text_size(px((size * 0.65).round()))
+            .bg(rgb(self.tile))
+            .border_1()
+            .border_color(rgb(self.border))
+            .text_size(px((size * 0.62).round()))
             .line_height(px(size))
             .font_weight(FontWeight::BOLD)
-            .text_color(color)
-            .child(site_initial(site))
+            .text_color(rgb(self.muted))
+            .child(site_initial(site_key(url)))
     }
 }
 
-fn count(n: usize) -> String {
+pub(super) fn count(n: usize) -> String {
     format!("{n} page{}", if n == 1 { "" } else { "s" })
 }
 
@@ -302,7 +365,7 @@ impl Shell {
         let capture = self.capture.label(self.document);
         let location = self.location_label();
         let sharing = usize::from(capture.is_some()) + usize::from(location.is_some());
-        let width = width - if self.collapsed { 26. } else { 0. };
+        let width = width - if self.collapsed { 28. } else { 0. };
         let available = (width - 320.) / sharing.max(1) as f32;
         let compact = available < 115.;
         let label_width = if compact { 16. } else { available.min(280.) };
@@ -333,11 +396,13 @@ impl Shell {
         };
         let bar = bar
             .when(self.collapsed, |s| {
-                s.child(
-                    Self::collapse(cx)
-                        .flex_shrink_0()
-                        .tooltip(|_, cx| cx.new(|_| Tip("Show sidebar".into())).into()),
-                )
+                s.child(tool("column", "column", "Show sidebar", cx, |s, cx| {
+                    s.collapsed = false;
+                    if !s.mode.overlay() {
+                        s.mode = Mode::Read;
+                    }
+                    cx.notify();
+                }))
             })
             .when_some(capture, |s, label| {
                 s.child(service(
@@ -363,261 +428,147 @@ impl Shell {
         )
     }
 
-    pub(super) fn toolbar(&self, side: f32, cx: &mut Context<Self>) -> Div {
+    /// The bar above anything that is not a pane: a screen, the map or a page still on its way.
+    pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
-        let bar = row()
-            .absolute()
-            .left(px(side))
-            .right_0()
-            .top_0()
-            .h(px(BAR))
-            .bg(rgb(c.chrome))
-            .px(px(8.))
-            .border_b_1()
-            .border_color(rgb(c.border));
-        let (bar, width) = self.toolbar_start(bar, self.requested.0 as f32, cx);
-        let narrow = width < 752.;
-        let title = match &self.mode {
-            Mode::Find(p) if p.quick() => Some(("Quick Open", "search")),
-            Mode::Find(p) => Some((
-                p.scope.title(),
-                match p.scope {
-                    Scope::History => "history",
-                    Scope::Trees => "session",
-                    Scope::Search(PaletteScope::NewTree)
-                    | Scope::Branch(_)
-                    | Scope::InSession(_)
-                    | Scope::NewSession => "file",
-                    _ => "search",
-                },
-            )),
-            Mode::Reader(_) => Some(("Saved text", "file")),
-            Mode::Sync(_) => Some(("Sync", "cycle")),
-            Mode::Settings(_) => Some(("Settings", "settings")),
-            Mode::Vault(_) => Some(("Passwords", "key")),
-            Mode::Edit { draft, .. } => Some((
-                draft.title(),
-                match draft {
-                    Draft::Note(_) => "file",
-                    Draft::Bookmark => "bookmark",
-                },
-            )),
-            _ => None,
-        };
-        if let Some((title, symbol)) = title {
-            let mut heading = row().h(px(33.)).px(px(7.)).gap(px(5.));
-            heading = heading
-                .child(icon(symbol, 16., c.green))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
-            if let Mode::Find(p) = &self.mode
-                && p.launching()
-            {
-                let destination = match p.scope {
-                    Scope::Branch(id) => self
-                        .forest
-                        .tree(id)
-                        .map(|tree| format!("New branch in {}", tree.title)),
-                    Scope::InSession(id) => self
-                        .organization
-                        .layout
-                        .group(id)
-                        .map(|g| format!("New tree in {}", g.title)),
-                    Scope::NewSession => Some("New session".into()),
-                    _ => Some("New tree".into()),
-                };
-                if let Some(text) = destination {
-                    heading = heading.child(c.muted().child("·")).child(
-                        c.muted()
-                            .max_w(px(if narrow { 145. } else { 350. }))
-                            .truncate()
-                            .child(text),
-                    );
-                }
-            }
-            return bar
-                .child(
-                    heading.when(self.current().is_some() || title != "New page", |d| {
-                        d.child(
-                            button("dismiss", cx, Self::dismiss)
-                                .size(px(20.))
-                                .justify_center()
-                                .child(icon("close", 15., c.muted)),
-                        )
-                    }),
-                )
-                .child(div().flex_1())
-                .when(title != "Settings", |bar| {
-                    bar.child(Self::settings_button(cx))
-                })
-                .when(title != "Sync", |bar| bar.child(self.sync_button(cx)))
-                .when(side == 0. && title != "History", |s| {
-                    s.child(
-                        button("history", cx, |s, cx| s.open(Scope::History, false, cx))
-                            .h(px(28.))
-                            .px(px(10.))
-                            .child(icon("history", 14., c.muted))
-                            .child("History"),
-                    )
-                });
+        let (mut start, width) = self.toolbar_start(div(), self.requested.0 as f32, cx);
+        if self.mode.screen() || self.map_in(false) {
+            return self.screen_bar(start, cx);
         }
-        if self.map_in(false) {
-            let adding = self.map.as_ref().is_some_and(|m| m.adding);
-            return bar
-                .gap_2()
-                .child(
-                    button("return-page", cx, Self::close_map)
-                        .h(px(30.))
-                        .px_2()
-                        .child(icon("back", 16., c.ink))
-                        .child(if adding { "Cancel" } else { "Back to page" }),
-                )
-                .child(c.shortcut("Esc"))
-                .when(adding && narrow, |s| s.child(c.muted().child("Pane 3")))
-                .child(div().flex_1())
-                .child(
-                    button("map-address", cx, |s, cx| s.search(false, cx))
-                        .h(px(30.))
-                        .px_2()
-                        .child(icon("search", 14., c.muted))
-                        .child("Enter address")
-                        .child(c.shortcut("Ctrl L")),
-                );
-        }
+        let title = |text: String| label(text).text_size(px(13.)).font_weight(FontWeight(550.));
         let reference = self.reference_input();
         let page = self.focused_page();
-        let text = if reference.is_none()
-            && let Some(load) = self.loading.as_ref().filter(|l| l.placement.is_some())
-        {
-            format!("Opening {}…", load.url)
-        } else if reference.is_none()
-            && (self.error.is_some() || (self.loading.is_some() && self.form_question().is_none()))
-        {
-            self.location().to_owned()
+        let waiting = self.error.is_some()
+            || self
+                .loading
+                .as_ref()
+                .is_some_and(|load| load.placement.is_some() || self.form_question().is_none());
+        let (site, name, detail) = if reference.is_none() && waiting {
+            let address = self.location().to_owned();
+            let url = Url::parse(&address).ok();
+            let name = url.as_ref().map_or(address, |url| site_key(url).to_owned());
+            let detail = self.error.is_none().then(|| "Opening…".to_owned());
+            (url, name, detail)
+        } else if let Some(page) = page {
+            match tab_kind(&page.url) {
+                TabKind::Web => (
+                    Some(page.url.clone()),
+                    site_key(&page.url).to_owned(),
+                    (width >= 620.).then(|| page.label().to_owned()),
+                ),
+                _ => (Some(page.url.clone()), page.label().to_owned(), None),
+            }
         } else {
-            page.map(|v| match tab_kind(&v.url) {
-                TabKind::Web => format!("{} · {}", site_key(&v.url), v.label()),
-                TabKind::Note => format!("Note · {}", v.label()),
-                TabKind::Image => format!("Image · {}", v.label()),
-            })
-            .unwrap_or_else(|| "Search or enter an address".into())
+            (None, "Search or enter an address".into(), None)
         };
-        let mut bar = bar
+        start = start
+            .children(self.history_buttons(None, page, cx))
+            .child(tool("reload", "reload", "Reload    Ctrl+R", cx, |s, cx| {
+                s.page_command(Act::Reload, cx)
+            }));
+        let middle = button("search", cx, Self::quick_address)
+            .min_w_0()
+            .h(px(28.))
+            .px(px(10.))
+            .gap(px(8.))
+            .rounded(px(6.))
+            .child(match &site {
+                Some(url) => self.site_icon(url, 16., cx),
+                None => icon("search", 16., c.muted).into_any_element(),
+            })
+            .child(title(name))
             .children(
-                self.history_buttons(None, page, cx)
-                    .map(|button| button.w(px(32.)).h(px(28.))),
-            )
-            .child(
-                button("reload", cx, |s, cx| s.page_command(Act::Reload, cx))
-                    .size(px(30.))
-                    .flex_shrink_0()
-                    .justify_center()
-                    .tooltip(|_, cx| cx.new(|_| Tip("Reload    Ctrl+R".into())).into())
-                    .child(icon("reload", 15., c.muted)),
-            )
-            .when(
-                self.collapsed && self.panes.enabled && self.document.is_some(),
-                |bar| bar.child(Self::map_button(cx)),
-            )
-            .child(
-                button("search", cx, Self::quick_address)
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(28.))
-                    .bg(rgb(c.bg))
-                    .border_1()
-                    .border_color(rgb(c.border))
-                    .px(px(8.))
-                    .gap(px(8.))
-                    .text_color(rgb(c.muted))
-                    .child(icon("search", 14., c.muted))
-                    .child(label(text).flex_1())
-                    .when(!narrow, |s| s.child(c.shortcut("Ctrl K"))),
-            )
-            .child(div().w(px(6.)).flex_shrink_0())
+                detail.map(|detail| label(detail).text_size(px(12.)).text_color(rgb(c.muted))),
+            );
+        let end = div()
+            .children(self.playing_button(cx))
+            .children(self.sound_button(cx))
+            .children(self.scale_button(cx))
+            .children(self.login_button(width < 820., cx))
+            .child(self.waiting_button(width < 340., cx))
             .when(self.reference_is_main(), |bar| {
                 bar.child(
                     button("dock", cx, Self::dock_float)
                         .h(px(28.))
-                        .px_2()
+                        .px(px(9.))
+                        .rounded(px(6.))
                         .child("Dock"),
                 )
             })
-            .child(self.waiting_button(false, cx))
-            .children(self.playing_button(cx))
-            .children(self.sound_button(cx))
-            .children(self.scale_button(cx));
-        if narrow {
-            return bar.children(self.login_button(true, cx)).child(
-                button("more", cx, Self::toolbar_menu)
-                    .size(px(32.))
-                    .justify_center()
-                    .when(self.menu.is_none(), |s| {
-                        s.tooltip(|_, cx| cx.new(|_| Tip("More actions".into())).into())
-                    })
-                    .child("•••"),
-            );
+            .child(tool(
+                "more",
+                "more",
+                self.more_tip(),
+                cx,
+                Self::toolbar_menu,
+            ))
+            .when(self.collapsed, |end| end.child(self.profile_button(cx)));
+        header_bar(start, middle, end)
+    }
+
+    /// Nothing while a menu is open, so the tooltip cannot cover it.
+    pub(super) fn more_tip(&self) -> &'static str {
+        if self.menu.is_none() {
+            "More actions"
+        } else {
+            ""
         }
-        if let Some(page) = page.filter(|p| tab_kind(&p.url) == TabKind::Web) {
-            let id = page.id;
-            let pinned = self.forest.standing(id) == Some(Standing::Pinned);
-            let saved = self.bookmarks.iter().any(|b| b.url == page.url);
-            let (title, edit) = self.favorites.toggle(page);
-            let favorite = matches!(edit, FavoriteEdit::Remove(_));
-            bar = bar
-                .child(
-                    button("pin", cx, move |s, cx| s.change(Change::PinPage(id), cx))
-                        .h(px(28.))
-                        .px(px(7.))
-                        .child(icon("pinned", 16., if pinned { c.ink } else { c.text }))
-                        .tooltip(move |_, cx| {
-                            cx.new(|_| Tip(if pinned { "Unpin page" } else { "Pin page" }.into()))
-                                .into()
-                        }),
-                )
-                .child(
-                    button("favorite", cx, move |s, cx| {
-                        if s.loading.is_none() {
-                            s.edit_favorite(edit.clone(), cx);
-                        }
-                    })
-                    .size(px(30.))
-                    .flex_shrink_0()
-                    .justify_center()
-                    .tooltip(move |_, cx| cx.new(|_| Tip(title.into())).into())
-                    .child(icon(
-                        "favorite",
-                        17.,
-                        if favorite { c.ink } else { c.muted },
-                    )),
-                )
-                .child(
-                    button("bookmark", cx, move |s, cx| {
-                        s.change(Change::Bookmark(id), cx)
-                    })
-                    .size(px(30.))
-                    .flex_shrink_0()
-                    .justify_center()
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| {
-                            Tip(if saved {
-                                "Remove bookmark"
-                            } else {
-                                "Bookmark page"
-                            }
-                            .into())
-                        })
-                        .into()
-                    })
-                    .child(icon(
-                        "bookmark",
-                        16.,
-                        if saved { c.ink } else { c.muted },
-                    )),
-                );
+    }
+
+    /// The bar above a screen or the map, which cover the pages in either window.
+    pub(super) fn screen_bar(&self, start: Div, cx: &mut Context<Self>) -> Div {
+        if !self.mode.screen() {
+            return self.map_bar(start, cx);
         }
-        bar.child(Self::settings_button(cx))
-            .children(self.login_button(narrow, cx))
-            .child(self.sync_button(cx))
+        let start = start.when(self.current().is_some() || !self.mode.launching(), |s| {
+            s.child(tool("leave", "back", "Back    Esc", cx, Self::leave_screen))
+        });
+        let title = label(self.screen_title())
+            .px(px(10.))
+            .text_size(px(13.))
+            .font_weight(FontWeight(550.));
+        header_bar(start, title, div())
+    }
+
+    /// Goes back one step, like Escape.
+    fn leave_screen(&mut self, cx: &mut Context<Self>) {
+        if let Mode::Settings(form) = &mut self.mode
+            && form.leave_part()
+        {
+            cx.notify();
+        } else if matches!(self.mode, Mode::Vault(_)) {
+            self.leave_vault(cx);
+        } else {
+            self.dismiss(cx);
+        }
+    }
+
+    /// What the bar calls the screen that covers the pages.
+    fn screen_title(&self) -> String {
+        let title = match &self.mode {
+            Mode::Find(p) if p.launching() => match p.scope {
+                Scope::Branch(id) => {
+                    let tree = self.forest.tree(id);
+                    return tree.map_or("New branch".into(), |t| {
+                        format!("New branch in {}", t.title)
+                    });
+                }
+                Scope::InSession(id) => {
+                    let group = self.organization.layout.group(id);
+                    return group.map_or("New tree".into(), |g| format!("New tree in {}", g.title));
+                }
+                Scope::NewSession => "New session",
+                _ => "New tree",
+            },
+            Mode::Find(p) => p.scope.title(),
+            Mode::Reader(_) => "Saved text",
+            Mode::Sync(_) => "Sync",
+            Mode::Settings(form) => form.title(),
+            Mode::Vault(form) => form.title(),
+            Mode::Edit { draft, .. } => draft.title(),
+            _ => "",
+        };
+        title.into()
     }
 
     pub(super) fn history_available(
@@ -671,58 +622,14 @@ impl Shell {
         .children(self.login_button(width < 820., cx))
     }
 
-    fn map_button(cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = colors(cx);
-        button("show-map", cx, |s, cx| s.toggle_map(false, cx))
-            .h(px(24.))
-            .px(px(6.))
-            .gap(px(4.))
-            .flex_shrink_0()
-            .bg(rgb(c.active))
-            .text_color(rgb(c.ink))
-            .tooltip(|_, cx| cx.new(|_| Tip("Tree map    Ctrl+E".into())).into())
-            .child(icon("forest", 13., c.ink))
-            .child("Map")
-    }
-
-    fn settings_button(cx: &mut Context<Self>) -> Stateful<Div> {
-        button("settings", cx, Self::open_settings)
-            .size(px(30.))
-            .justify_center()
-            .flex_shrink_0()
-            .child(icon("settings", 17., colors(cx).text))
-            .tooltip(|_, cx| cx.new(|_| Tip("Settings    Ctrl+,".to_owned())).into())
-    }
-
-    fn sync_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = colors(cx);
-        use canopy::sync::State;
-        let color = match self.sync_status.state {
-            State::Off => c.muted,
-            State::Working => 0x7dbcf7,
-            State::UpToDate { .. } => c.green,
-            _ => 0xf2b56c,
-        };
-        button("sync", cx, Self::open_sync)
-            .h(px(28.))
-            .flex_shrink_0()
-            .px(px(8.))
-            .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
-            .child("Sync")
-    }
-
     fn collapse(cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = colors(cx);
-        button("column", cx, |s, cx| {
-            s.collapsed = !s.collapsed;
+        tool("column", "column", "Hide sidebar", cx, |s, cx| {
+            s.collapsed = true;
             if !s.mode.overlay() {
                 s.mode = Mode::Read;
             }
             cx.notify();
         })
-        .size(px(26.))
-        .justify_center()
-        .child(icon("column", 15., c.muted))
     }
 }
 
@@ -731,59 +638,119 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         div()
-            .rounded_md()
-            .px_2()
-            .py_1()
+            .rounded(px(7.))
+            .px(px(8.))
+            .py(px(5.))
             .bg(rgb(c.tile))
+            .text_size(px(12.))
             .text_color(rgb(c.text))
             .border_1()
             .border_color(rgb(c.border))
+            .shadow_md()
             .child(self.0.clone())
     }
 }
 
-fn dialog_button(
+/// A panel's name and the button that closes it.
+fn panel_head(
+    title: impl Into<gpui::SharedString>,
+    id: &'static str,
+    cx: &mut Context<Shell>,
+    close: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+) -> Div {
+    row()
+        .child(
+            label(title)
+                .flex_1()
+                .text_size(px(13.))
+                .font_weight(FontWeight(550.)),
+        )
+        .child(tool(id, "close", "Close", cx, close).size(px(24.)))
+}
+
+/// A button with a name, for dialogs and forms. `accept` marks the answer to expect.
+fn labeled(
     id: impl Into<gpui::ElementId>,
-    name: &'static str,
+    name: impl Into<gpui::SharedString>,
     accept: bool,
     focused: bool,
     cx: &mut Context<Shell>,
     action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
     let c = colors(cx);
-    button(id, cx, action)
-        .px_3()
+    let (fill, over, text) = if accept {
+        let over = rgb(c.active).blend(rgb(c.green).alpha(0.16));
+        (rgb(c.active), over, c.ink)
+    } else {
+        (rgb(c.tile), rgb(c.border), c.text)
+    };
+    clickable(id, cx, action)
+        .flex_shrink_0()
+        .px(px(12.))
         .h(px(32.))
-        .bg(rgb(if accept { c.active } else { c.tile }))
+        .rounded(px(8.))
+        .bg(fill)
+        .hover(move |s| s.bg(over))
         .border_1()
-        .border_color(rgb(if focused { c.green } else { c.border }))
-        .child(name)
+        .border_color(if focused { rgb(c.green) } else { fill })
+        .text_size(px(13.))
+        .text_color(rgb(text))
+        .font_weight(FontWeight(550.))
+        .child(label(name))
+}
+
+/// The knob of a setting that is on or off.
+pub(super) fn switch(on: bool, cx: &App) -> Div {
+    let c = colors(cx);
+    let (track, knob) = if on {
+        (c.green, c.bg)
+    } else {
+        (c.border, c.muted)
+    };
+    row()
+        .flex_shrink_0()
+        .w(px(32.))
+        .h(px(19.))
+        .px(px(3.))
+        .rounded_full()
+        .bg(rgb(track))
+        .when(on, |s| s.justify_end())
+        .child(div().size(px(13.)).rounded_full().bg(rgb(knob)))
 }
 
 fn dialog_card(title: impl Into<gpui::SharedString>, cx: &App) -> Div {
-    stack()
+    colors(cx)
+        .panel(14.)
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .min_h_0()
         .w(px(380.))
         .max_w_full()
         .max_h_full()
-        .p_4()
-        .gap_3()
-        .bg(rgb(colors(cx).chrome))
-        .rounded_lg()
-        .shadow_lg()
-        .child(label(title).text_base().font_weight(FontWeight::SEMIBOLD))
+        .p(px(18.))
+        .gap(px(12.))
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .child(
+            label(title)
+                .flex_shrink_0()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
 }
 
 impl Shell {
     pub(super) fn form_dialog(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (id, proceed) = self.form_question()?;
         let mut choice = |name: &'static str, accept| {
-            dialog_button(name, name, accept, proceed == accept, cx, move |s, cx| {
+            labeled(name, name, accept, proceed == accept, cx, move |s, cx| {
                 s.answer_form(id, accept);
                 cx.notify();
             })
         };
         let buttons = row()
-            .gap_2()
+            .gap(px(8.))
             .justify_end()
             .child(choice("Cancel", false))
             .child(choice("Continue", true));
@@ -793,7 +760,7 @@ impl Shell {
                 .inset_0()
                 .occlude()
                 .justify_center()
-                .bg(gpui::rgba(0x00000066))
+                .bg(colors(cx).veil())
                 .id("form-scrim")
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.answer_form(id, false);

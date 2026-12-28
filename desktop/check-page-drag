@@ -13,17 +13,17 @@ origin=$(current)
 queued=$(sql 'select id from visits where opened_at is null')
 [[ -n $queued ]]
 
-xdotool mousemove 110 140 mousedown 1 sleep .15 mousemove 960 340 sleep .2 mouseup 1
+xdotool mousemove 110 92 mousedown 1 sleep .15 mousemove 960 340 sleep .2 mouseup 1
 expect 'Zoom 100'
 [[ $(sql 'select id from visits where opened_at is null') == "$queued" ]]
 echo 'PASS sidebar drops respect the saved opt-out'
 "$V" key ctrl+comma
-"$V" key shift+Tab
-"$V" key Return
+"$V" shot settings window
+"$V" click 1042 628
 "$V" key Escape
 [[ $(cat "$profile/experimental-page-windows") == on ]]
 
-xdotool mousemove 110 140 mousedown 1 sleep .15 mousemove 140 140 sleep .15 mousemove 470 390 sleep .25
+xdotool mousemove 110 92 mousedown 1 sleep .15 mousemove 140 92 sleep .15 mousemove 470 390 sleep .25
 "$V" shot drag-left window
 xdotool mousemove 1060 338 sleep .25
 "$V" shot drag-right window
@@ -37,7 +37,7 @@ echo 'PASS the preview follows the pointer and clears on Escape'
 [[ $(current) == "$origin" && $(sql 'select id from visits where opened_at is null') == "$queued" ]]
 echo 'PASS Escape leaves the page waiting'
 
-"$V" drag 110 140 1060 338
+"$V" drag 110 92 1060 338
 expect Target
 [[ $(current) == "$queued" ]]
 "$V" shot beside window
@@ -46,26 +46,29 @@ expect 'Zoom 100'
 [[ $(current) == "$origin" ]]
 echo 'PASS the sidebar opens the waiting page on the right'
 
-"$V" drag 283 20 1080 360
+"$V" drag 513 22 1080 360
 "$V" key ctrl+alt+Left
 expect Target
 [[ $(current) == "$queued" ]]
 "$V" key ctrl+alt+Right
 expect 'Zoom 100'
 [[ $(current) == "$origin" && $(sql 'select count(*) from visits') == 2 ]]
-echo 'PASS the grip swaps both pages without new visits'
+echo 'PASS dragging a title swaps both pages without new visits'
 
 "$V" key ctrl+alt+shift+s
-"$V" click 283 20
+"$V" click 1230 22
+"$V" shot more window
+"$V" key m
+"$V" key Return
 "$V" shot chooser window
 "$V" click 921 420
 timeout 5 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' >/dev/null
 echo 'PASS the page placement menu offers a separate window'
 "$V" key ctrl+alt+p
-"$V" click 110 140
+"$V" click 110 92
 expect Target
 "$V" key ctrl+alt+shift+s
-"$V" drag 283 20 110 778
+"$V" drag 768 22 110 778
 "$V" type Work
 "$V" key Return
 expect Target
@@ -73,5 +76,5 @@ expect Target
 [[ $(sql "select count(*) from tree_state where place='tab'") == 1 ]]
 [[ $(sql "select count(*) from visits where parent_id is null") == 1 ]]
 [[ $(sql "select json_extract(readfile('$profile/sessions.json'),'\$[0].Group.title')") == Work ]]
-echo 'PASS the page handle groups the whole tree and keeps the selected visit'
+echo 'PASS dragging a title to the sidebar groups the whole tree and keeps the selected visit'
 close_window

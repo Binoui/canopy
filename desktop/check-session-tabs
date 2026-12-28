@@ -67,7 +67,7 @@ expect "Start 2"
 extra=$(sql "SELECT id FROM visits WHERE parent_id='$first' AND opened_at IS NULL")
 [[ -n $extra ]]
 tabs "$first" "$second" "$extra"
-"$V" click 110 172 middle
+"$V" click 110 124 middle
 tabs "$first" "$second"
 "$V" key ctrl+l
 "$V" dispatch type "$("$V" url Reading)"
@@ -97,7 +97,7 @@ branch_state() {
 }
 undo_move() {
     "$V" shot "$1" window
-    "$V" click 1208 766
+    "$V" click 1191 758
     for _ in {1..20}; do
         if [[ $(branch_state) == "$prior" ]]; then return; fi
         sleep .1
@@ -115,7 +115,7 @@ saved=$(sql 'SELECT current_id FROM session')
 "$V" dispatch key ctrl+w
 expect Hotels
 prior=$(branch_state)
-"$V" drag 110 140 110 172
+"$V" drag 110 92 110 124
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$queued'") == "$hotel" ]]
 undo_move moved-branch
 "$V" dispatch key ctrl+shift+t
@@ -126,16 +126,16 @@ expect Hotels
 echo 'PASS Undo restores the nested branch and Ctrl+Shift+T reopens the last closed tab'
 
 before=$(trail)
-"$V" drag 110 172 110 95
+"$V" drag 110 124 110 47
 jq -e --arg a "$root" --arg b "$hotel" '[.[].Tree] == [$b,$a]' "$sessions"
-"$V" drag 110 108 110 184
+"$V" drag 110 60 110 136
 jq -e --arg a "$root" --arg b "$hotel" '[.[].Tree] == [$a,$b]' "$sessions"
-"$V" click 18 108
+"$V" click 18 60
 jq -e --arg tree "$root" '.folded == [$tree]' "$sidebar"
 expect Hotels
-"$V" drag 110 140 110 108
+"$V" drag 110 92 110 60
 jq -e --arg a "$root" --arg b "$hotel" '.[0].Group | .trees == [$a,$b] and .title == "New session"' "$sessions"
-"$V" click 98 110 right
+"$V" click 98 60 right
 "$V" key Down Down Return
 "$V" type Trip
 "$V" key Return
@@ -145,7 +145,7 @@ expect Hotels
 "$V" shot grouped window
 echo 'PASS folding, instant grouping and inline rename preserve the selected page and every parent'
 
-"$V" click 98 110 right
+"$V" click 98 60 right
 "$V" key Down Return
 "$V" dispatch type "$("$V" url Flights)"
 "$V" dispatch key Return
@@ -177,7 +177,7 @@ expect Hotels
 grouped
 echo 'PASS New tree in session adds a root, Ctrl+N stays standalone and Map reopens a closed member'
 
-"$V" click 18 110
+"$V" click 18 60
 expect Hotels
 jq -e '.[0].Group.folded' "$sessions"
 "$V" quit
@@ -190,16 +190,16 @@ jq -e --arg tree "$root" '.folded == [$tree]' "$sidebar"
 jq -e '.[0].Group.folded' "$sessions"
 "$V" shot restored window
 before=$(trail)
-"$V" drag 105 145 105 110
+"$V" drag 105 92 105 60
 jq -e --arg d "$news" '.[0].Group.trees[3] == $d and (. | length == 1)' "$sessions"
-"$V" drag 110 239 110 65
+"$V" drag 110 188 205 22
 grouped
-"$V" click 240 110
+"$V" click 230 60
 "$V" key Down Down Return
 "$V" type Travel
 "$V" key Return
 jq -e '.[0].Group.title == "Travel"' "$sessions"
-"$V" click 240 110
+"$V" click 230 60
 "$V" key Down Down Down Return
 jq -e --arg a "$root" --arg b "$hotel" --arg c "$flight" --arg d "$news" \
     '[.[].Tree] == [$a,$b,$c,$d]' "$sessions"
@@ -208,12 +208,12 @@ expect Hotels
 tabs "$first" "$second"
 echo 'PASS folds survive restart and moving, renaming and ungrouping preserve tabs and history'
 
-"$V" click 110 140 right
+"$V" click 110 92 right
 "$V" key n n Return
 "$V" type Weekend
 "$V" key Return
 jq -e --arg tree "$hotel" '.[1].Group | .title == "Weekend" and .trees == [$tree]' "$sessions"
-"$V" click 110 208
+"$V" click 205 92
 "$V" dispatch type "$("$V" url Ferry)"
 "$V" dispatch key Return
 expect Ferry
@@ -232,7 +232,7 @@ echo 'PASS right-click creates a session, New branch and Ctrl+T keep the chosen 
 
 "$V" resize 1280 800
 prior=$(branch_state)
-xdotool mousemove 110 240 sleep .2 mousedown 1 sleep .15 mousemove 108 220 sleep .12 mousemove 110 198 sleep .5
+xdotool mousemove 110 188 sleep .2 mousedown 1 sleep .15 mousemove 108 168 sleep .12 mousemove 110 146 sleep .5
 "$V" shot reorder-preview window
 [[ $(branch_state) == "$prior" ]]
 xdotool mouseup 1 sleep .45
@@ -242,34 +242,34 @@ expect Rail
 tab_title() {
     magick "$EVIDENCE/$1.png" -crop "36x16+94+$2" +repage -colorspace gray -threshold 50% -format '%#' info:
 }
-[[ $(tab_title branches 200) == "$(tab_title reorder-preview 232)" ]]
-[[ $(tab_title reorder-preview 232) == "$(tab_title reordered 232)" ]]
+[[ $(tab_title branches 148) == "$(tab_title reorder-preview 180)" ]]
+[[ $(tab_title reorder-preview 180) == "$(tab_title reordered 180)" ]]
 echo 'PASS Ferry slides below Rail before release and Undo restores the original order'
 
-"$V" drag 110 208 110 305
+"$V" drag 110 156 110 220
 expect Rail
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$ferry'") == "$flight" ]]
 jq -e --arg t "$flight" --arg b "$ferry" --arg a "$hotel" --arg c "$rail" \
     '.tabs[$t] == [$t,$b] and .tabs[$a] == [$a,$c]' "$sidebar"
 prior=$(branch_state)
-xdotool mousemove 110 309 mousedown 1 sleep .15 mousemove 108 278 sleep .15 mousemove 110 176 sleep .4
+xdotool mousemove 110 220 mousedown 1 sleep .15 mousemove 108 189 sleep .15 mousemove 110 124 sleep .4
 "$V" shot branch-preview window
-xdotool mousemove 110 240 sleep .3 key Escape sleep .15 mouseup 1 sleep .25
+xdotool mousemove 110 168 sleep .3 key Escape sleep .15 mouseup 1 sleep .25
 [[ $(branch_state) == "$prior" ]]
-"$V" drag 110 309 110 240
+"$V" drag 110 220 110 168
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$ferry'") == "$hotel" ]]
 jq -e --arg h "$hotel" --arg r "$rail" --arg f "$ferry" '.tabs[$h] == [$h,$r,$f]' "$sidebar"
 undo_move branch-in-session
 echo 'PASS a branch can land on the session preview and both Escape and Undo restore the sidebar'
-"$V" drag 110 208 110 293
+"$V" drag 110 156 110 205
 expect Rail
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$rail'") == "$flight" ]]
 jq -e --arg t "$flight" --arg b "$ferry" --arg c "$rail" '.tabs[$t] == [$t,$c,$b]' "$sidebar"
 undo_move inserted-branch
 expect Rail
-"$V" drag 110 208 110 293
+"$V" drag 110 156 110 205
 "$V" shot transferred window
-"$V" click 188 176
+"$V" click 179 124
 "$V" dispatch type "$("$V" url Boat)"
 "$V" dispatch key Return
 expect Boat
@@ -286,14 +286,14 @@ mountain=$(sql 'SELECT current_id FROM session')
 jq -e --arg m "$mountain" '.[-1].Group.trees == [$m]' "$sessions"
 "$V" click 110 510 right
 "$V" key Down Down Return
-"$V" dispatch click 110 277
+"$V" dispatch click 110 188
 expect Flights
 [[ $(sql "SELECT count(*) FROM visits WHERE title='Flights' AND parent_id IS NULL") == 2 ]]
 jq -e '.[-1].Group.title != .[-2].Group.title' "$sessions"
 echo 'PASS right-clicking empty space starts a session with a new address or a sidebar choice'
 boat=$(sql "SELECT id FROM visits WHERE title='Boat'")
 prior=$(branch_state)
-"$V" drag 110 208 110 65
+"$V" drag 110 156 205 22
 jq -e --arg b "$boat" '.[-1].Tree == $b' "$sessions"
 [[ $(sql "SELECT parent_id IS NULL FROM visits WHERE id='$boat'") == 1 ]]
 expect Flights

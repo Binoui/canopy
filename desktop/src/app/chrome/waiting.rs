@@ -18,7 +18,7 @@ const PREVIEW: gpui::Size<f32> = gpui::Size {
     height: 216.,
 };
 const ACTIONS: f32 = 54.;
-const RADIUS: f32 = 11.;
+const RADIUS: f32 = 12.;
 
 const ARRIVED: Duration = Duration::from_millis(4000);
 const ASKED: Duration = Duration::from_millis(6000);
@@ -133,7 +133,7 @@ fn window_bounds(
     let width = px(WIDTH).min(view.width - px(24.));
     let left = (button.right() + px(8.) - width)
         .max(pages_left + px(8.))
-        .min(view.width - px(12.) - width)
+        .min(view.width - px(HANG) - width)
         .max(px(12.));
     let height = HEAD + ROW * pages.clamp(1, ROWS) as f32 + 2. * PAD;
     Bounds::new(
@@ -352,10 +352,8 @@ impl Shell {
             .gap(px(6.))
             .flex_shrink_0()
             .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(c.border))
-            .bg(rgb(if open { c.hover } else { c.tile }))
-            .hover(|s| s.bg(rgb(c.hover)))
+            .bg(rgb(if open { c.border } else { c.tile }))
+            .hover(|s| s.bg(rgb(c.border)))
             .cursor_pointer()
             .on_hover(cx.listener(|s, over: &bool, _, cx| s.waiting_hover(Part::Button, *over, cx)))
             .on_click(cx.listener(|s, _, _, cx| {
@@ -415,17 +413,12 @@ impl Shell {
         let shown = self.waiting.state.open && !pages.is_empty() && !cx.has_active_drag();
         let c = colors(cx);
         let card = move |bounds: Bounds<Pixels>| {
-            div()
+            c.panel(RADIUS)
                 .absolute()
                 .left(bounds.left())
                 .w(bounds.size.width)
                 .h(bounds.size.height)
                 .overflow_hidden()
-                .rounded(px(RADIUS))
-                .bg(rgb(c.chrome))
-                .border_1()
-                .border_color(rgb(c.border))
-                .shadow_lg()
         };
         let shell = cx.entity();
         let top = bounds.top();
@@ -631,7 +624,11 @@ impl Shell {
                 stack()
                     .flex_1()
                     .when(hovered, |d| d.pr(px(ACTIONS)))
-                    .child(label(self.page_label(id)).line_height(px(17.)))
+                    .child(
+                        label(self.page_label(id))
+                            .text_size(px(13.))
+                            .line_height(px(17.)),
+                    )
                     .child(
                         label(if self.background.loading(id) {
                             format!("{site} · Loading…")
@@ -696,8 +693,6 @@ impl Shell {
                 .justify_center()
                 .gap(px(6.))
                 .px(px(22.))
-                .rounded(px(RADIUS - 1.))
-                .bg(rgb(c.bg))
                 .child(self.visit_icon(visit, 30., cx))
                 .child(
                     div()
@@ -711,10 +706,10 @@ impl Shell {
                     c.muted()
                         .max_w_full()
                         .truncate()
-                        .text_size(px(11.5))
+                        .text_size(px(11.))
                         .child(address),
                 )
-                .child(c.muted().text_size(px(11.5)).child(state)),
+                .child(c.muted().text_size(px(11.)).child(state)),
         )
     }
 }
@@ -789,7 +784,7 @@ mod tests {
         let place = |x, pages| window_bounds(button(x), view, px(264.), pages, 0.);
         assert_eq!(place(1100., 1).right(), px(1168.));
         assert_eq!(place(1100., 1).top(), px(BAR + GAP));
-        assert_eq!(place(1250., 1).right(), px(1268.));
+        assert_eq!(place(1250., 1).right(), px(1280. - HANG));
         assert_eq!(place(400., 1).left(), px(272.));
         assert_eq!(place(1100., 40).size, place(1100., ROWS).size);
         let small = window_bounds(button(10.), size(px(200.), px(180.)), px(0.), 40, 52.);

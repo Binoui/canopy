@@ -336,7 +336,17 @@ impl Host {
     }
 }
 
-fn avatar(entry: &Entry, size: f32) -> Div {
+/// Black or white, whichever reads better on a colour.
+fn letter_on(color: u32) -> u32 {
+    let part = |shift: u32| f32::from((color >> shift) as u8);
+    if part(16) * 0.299 + part(8) * 0.587 + part(0) * 0.114 > 140. {
+        0x0b0c0b
+    } else {
+        0xffffff
+    }
+}
+
+fn avatar(entry: &Entry, size: f32, fill: u32, letter: u32) -> Div {
     div()
         .size(px(size))
         .rounded_full()
@@ -344,10 +354,10 @@ fn avatar(entry: &Entry, size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgb(entry.color()))
-        .text_color(rgb(0x102225))
-        .text_size(px(size * 0.48))
-        .font_weight(FontWeight::BOLD)
+        .bg(rgb(fill))
+        .text_color(rgb(letter))
+        .text_size(px((size * 0.46).round()))
+        .font_weight(FontWeight::SEMIBOLD)
         .child(
             entry
                 .name()
@@ -367,22 +377,29 @@ impl Shell {
 
     pub(super) fn profile_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let host = self.host.upgrade().unwrap();
-        let entry = host.read(cx).profiles.active();
-        let hover = chrome::colors(cx).hover;
+        let profiles = &host.read(cx).profiles;
+        let entry = profiles.active();
+        let c = chrome::colors(cx);
         let tip = format!("{} · Switch profile    Ctrl+Shift+P", entry.name());
+        // A colour only helps to tell profiles apart.
+        let (fill, letter) = if profiles.entries().len() > 1 {
+            (entry.color(), letter_on(entry.color()))
+        } else {
+            (c.hover, c.text)
+        };
         div()
             .id("profiles")
-            .size(px(32.))
+            .size(px(28.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .rounded_full()
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(hover)))
+            .hover(move |s| s.bg(rgb(c.border)))
             .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.clone())).into())
             .on_click(cx.listener(|s, _, w, cx| s.show_profiles(w, cx)))
-            .child(avatar(entry, 24.))
+            .child(avatar(entry, 24., fill, letter))
     }
 }
 
@@ -392,30 +409,27 @@ impl Render for Host {
             return self.browser.as_ref().unwrap().clone().into_any_element();
         };
         let c = chrome::colors(cx);
-        let row = || div().flex().items_center().gap_3();
+        let row = || div().flex().items_center().gap(px(12.));
         let action = |id: &'static str| {
             row()
                 .id(id)
-                .rounded(px(7.))
+                .rounded(px(8.))
                 .h(px(32.))
-                .px_3()
+                .px(px(12.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(c.hover)))
         };
-        let mut card = div()
+        let mut card = c
+            .panel(14.)
             .flex()
             .flex_col()
             .w(px(416.))
-            .p_6()
-            .gap_3()
-            .bg(rgb(c.chrome))
-            .border_1()
-            .border_color(rgb(c.border))
-            .rounded(px(16.));
+            .p(px(20.))
+            .gap(px(12.));
         let title = |label: &'static str| {
             div()
                 .flex_1()
-                .text_xl()
+                .text_size(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(label)
         };
@@ -427,16 +441,11 @@ impl Render for Host {
                 } else {
                     "Add profile"
                 }))
-                .child(
-                    row()
-                        .h(px(42.))
-                        .px_3()
-                        .bg(rgb(c.bg))
-                        .border_1()
-                        .border_color(rgb(c.green))
-                        .rounded(px(8.))
-                        .child(chrome::editor(&edit.name, "Profile name", cx)),
-                )
+                .child(c.field().h(px(40.)).px(px(12.)).child(chrome::editor(
+                    &edit.name,
+                    "Profile name",
+                    cx,
+                )))
                 .child(
                     row()
                         .justify_end()
@@ -480,9 +489,9 @@ impl Render for Host {
                 rows = rows.child(
                     row()
                         .id(("profile", i))
-                        .h(px(56.))
-                        .px_3()
-                        .rounded(px(9.))
+                        .h(px(52.))
+                        .px(px(12.))
+                        .rounded(px(8.))
                         .cursor_pointer()
                         .when(i == picker.index, |s| s.bg(rgb(c.active)))
                         .hover(move |s| s.bg(rgb(c.hover)))
@@ -490,17 +499,17 @@ impl Render for Host {
                             h.picker.as_mut().unwrap().index = i;
                             h.choose(window, cx);
                         }))
-                        .child(avatar(p, 32.))
+                        .child(avatar(p, 32., p.color(), letter_on(p.color())))
                         .child(
                             div()
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight(550.))
                                 .child(p.name().to_owned()),
                         )
                         .when(active, |s| {
-                            s.child(div().text_xs().text_color(rgb(c.ink)).child(
+                            s.child(div().text_size(px(12.)).text_color(rgb(c.ink)).child(
                                 if self.browser.is_some() {
                                     "Current"
                                 } else {
@@ -511,7 +520,7 @@ impl Render for Host {
                         .child(
                             div()
                                 .id(("rename-profile", i))
-                                .text_xs()
+                                .text_size(px(12.))
                                 .text_color(rgb(c.muted))
                                 .py_2()
                                 .px_1()
@@ -538,22 +547,7 @@ impl Render for Host {
                 .child(
                     action("ask")
                         .child(div().flex_1().child("Ask at startup"))
-                        .child(
-                            div()
-                                .w(px(32.))
-                                .h(px(18.))
-                                .px(px(3.))
-                                .flex()
-                                .items_center()
-                                .rounded_full()
-                                .bg(rgb(if ask { c.green } else { c.border }))
-                                .when(ask, |s| s.justify_end())
-                                .child(div().size(px(12.)).rounded_full().bg(rgb(if ask {
-                                    c.bg
-                                } else {
-                                    c.muted
-                                }))),
-                        )
+                        .child(chrome::switch(ask, cx))
                         .on_click(cx.listener(|h, _, _, cx| h.toggle(cx))),
                 );
         }
@@ -567,10 +561,10 @@ impl Render for Host {
             .flex()
             .items_center()
             .justify_center()
-            .font_family("Inter Variable")
-            .text_size(px(14.))
+            .font_family(super::FONT)
+            .text_size(px(13.))
             .text_color(rgb(c.text))
-            .bg(rgb(c.bg))
+            .bg(rgb(c.chrome))
             .child(card)
             .into_any_element()
     }

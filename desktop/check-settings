@@ -31,13 +31,13 @@ echo 'PASS live theme, preset, invalid input and custom search'
 load "$url/privacy" Blocked
 [[ $(cat "$RUN/port.requests") == control ]]
 settings
-"$V" click 492 473
+"$V" click 1042 419
 expect Allowed
 [[ $(grep -c tracker "$RUN/port.requests") == 1 ]]
 load "http://127.0.0.1:$other/privacy" Blocked
 [[ $(grep -c tracker "$RUN/port.requests") == 1 ]]
 settings
-"$V" click 492 400
+"$V" click 1042 353
 key Escape
 "$V" click 422 214
 expect "Allowed live"
@@ -46,7 +46,7 @@ open_window "$url/privacy"
 expect Allowed
 [[ $(sql 'select theme_mode from session') == light ]]
 settings
-"$V" click 492 400
+"$V" click 1042 353
 key Escape
 close_window
 open_window "http://127.0.0.1:$other/privacy"
@@ -54,10 +54,10 @@ expect Blocked
 load "$url/privacy" Allowed
 echo 'PASS warm blocking, global toggle and exact port exception'
 settings
-"$V" click 492 545
+"$V" click 497 511
 [[ $(cat "$profile/login-helper") == off ]]
-"$V" click 540 603
-"$V" click 1095 134
+"$V" click 988 568
+"$V" click 1080 82
 "$V" type "$url"
 key Tab
 "$V" type tester
@@ -75,9 +75,9 @@ key Return
 vault_count() { sqlite3 -readonly -cmd '.timeout 1500' "$profile/logins.sqlite3" "select count(*) from items where kind='login' and gone_ms is null"; }
 [[ $(vault_count) == 1 ]]
 "$V" shot vault window
-"$V" click 1101 229
+"$V" click 1100 178
 [[ $(vault_count) == 0 ]]
-"$V" click 1100 181
+"$V" click 1098 130
 [[ $(vault_count) == 1 ]]
 close_window
 open_window "$url/login"
@@ -86,7 +86,7 @@ key ctrl+shift+l
 sleep .5
 [[ $(state) == Login ]]
 settings
-"$V" click 556 545
+"$V" click 575 511
 key Escape
 key ctrl+shift+l
 expect Filled
