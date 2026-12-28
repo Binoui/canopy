@@ -68,7 +68,7 @@ fn scalar(stroke: &Keystroke) -> u32 {
 }
 
 // CEF's portable keyboard flags. GPUI omits Shift from shifted punctuation.
-fn flags(window: &Window, mods: Modifiers) -> u32 {
+pub(super) fn flags(window: &Window, mods: Modifiers) -> u32 {
     u32::from(window.capslock().on)
         | (u32::from(mods.shift || window.modifiers().shift) << 1)
         | (u32::from(mods.control) << 2)

@@ -83,6 +83,7 @@ impl LivePage {
 pub enum Act {
     Resume,
     Go(Url, NavigationTarget),
+    NewChild(Url, VisitId),
     Back,
     Forward,
     Reload,
@@ -725,6 +726,12 @@ impl View {
                 check_address(&url)?;
                 browser.navigate(navigation, url, target).map(Some)
             }
+            Act::NewChild(url, parent) => {
+                check_address(&url)?;
+                browser
+                    .navigate(navigation, url, NavigationTarget::ChildOf(parent))
+                    .map(Some)
+            }
             Act::Back => {
                 step = back;
                 let Some(shown) = navigation.current.as_ref() else {
@@ -932,11 +939,7 @@ impl Tree {
     }
 
     pub fn queue(&mut self, url: Url) -> Result<Option<VisitId>> {
-        self.queue_link(url, "")
-    }
-
-    pub fn queue_link(&mut self, url: Url, text: &str) -> Result<Option<VisitId>> {
-        self.view.queue(&mut self.browser, url, text)
+        self.view.queue(&mut self.browser, url, "")
     }
 
     /// Records where a page nobody has opened yet is now, including its own redirects. It stays
