@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+open_window "$url/resize/left"
+expect 'left 1008 0 0'
+
+xdotool mousemove 260 400 mousedown 1 sleep .1 mousemove 396 320
+expect 'left 872 0 0'
+[[ ! -e "$profile/sidebar-width.json" ]]
+xdotool mousemove 296 450
+expect 'left 972 0 0'
+xdotool mousemove 396 400 mouseup 1
+expect 'left 872 0 0'
+"$V" click 500 400
+expect 'left 872 1 100'
+echo 'PASS the sidebar follows the grab point and the page receives local clicks'
+
+xdotool mousemove 398 400 mousedown 1 sleep .1 mousemove 1100 400
+expect 'left 410 1 100'
+xdotool key Escape mouseup 1
+expect 'left 872 1 100'
+echo 'PASS the page stays usable at the limit and Escape restores the width'
+
+"$V" resize 740 600
+expect 'left 410 1 100'
+"$V" click 320 400
+"$V" resize 1280 800
+expect 'left 872 1 100'
+"$V" click 371 22
+expect 'left 1264 1 100'
+"$V" click 26 22
+expect 'left 872 1 100'
+echo 'PASS a narrow window and hiding the sidebar keep the preferred width'
+
+load "$url/target" Target
+"$V" key ctrl+1
+expect 'left 872 1 100'
+close_window
+open_window "$url/resize/right"
+expect 'right 872 0 0'
+echo 'PASS the preferred width survives switching tabs and restarting'
+
+xdotool mousemove 396 400 mousedown 1 mousemove 246 400 mouseup 1
+expect 'right 1022 0 0'
+xdotool mousemove 246 400 click --repeat 2 --delay 90 1
+expect 'right 1008 0 0'
+close_window
+open_window "$url/resize/left"
+expect 'left 1008 0 0'
+echo 'PASS quick release uses the final position and double-click restores the default'
+close_window

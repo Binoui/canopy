@@ -443,7 +443,7 @@ impl Shell {
             .w_full()
             .mt(px(4.))
             .h(px(rows as f32 * LINE))
-            .max_h(px((self.requested.1 as f32
+            .max_h(px((f32::from(self.main_page_bounds.size.height)
                 - if narrow { 430. } else { 306. })
             .max(120.)));
             lower = lower.child(

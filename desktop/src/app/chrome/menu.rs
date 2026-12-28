@@ -276,8 +276,7 @@ impl Shell {
 
     /// Where a menu hangs from the last button in the bar.
     pub(super) fn menu_corner(&self) -> (f32, f32) {
-        let left = if self.collapsed { GUTTER } else { RAIL };
-        (left + self.requested.0 as f32 - 250., BAR - 4.)
+        (f32::from(self.main_page_bounds.right()) - 250., BAR - 4.)
     }
 
     pub(super) fn toolbar_menu(&mut self, cx: &mut Context<Self>) {

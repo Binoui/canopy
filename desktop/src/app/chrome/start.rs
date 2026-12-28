@@ -163,7 +163,7 @@ impl Shell {
         let Mode::Find(p) = &self.mode else {
             return container;
         };
-        self.palette_view(p, self.requested.0, cx)
+        self.palette_view(p, f32::from(self.main_page_bounds.size.width) as u32, cx)
     }
 
     pub(in crate::app) fn palette_view(
@@ -296,7 +296,7 @@ impl Shell {
             .shadow(c.float())
             .occlude()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-            .child(self.field(p, self.requested.0, cx));
+            .child(self.field(p, f32::from(self.main_page_bounds.size.width) as u32, cx));
         if p.start() && !self.is_private() {
             let all = p.bookmark_scroll().is_some();
             panel = panel.child(
@@ -570,7 +570,7 @@ impl Shell {
                 let depth = std::iter::successors(Some(v), |v| self.forest.visit(v.parent?))
                     .take(7)
                     .count();
-                let narrow = self.requested.0 < 600;
+                let narrow = self.main_page_bounds.size.width < px(600.);
                 let indent = if narrow {
                     12. * depth as f32
                 } else {

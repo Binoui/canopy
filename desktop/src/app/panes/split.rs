@@ -2,7 +2,7 @@ use gpui::{Bounds, Pixels, point, px, size};
 
 /// Wide enough to grab between two pages.
 pub(super) const GAP: Pixels = px(10.);
-const MIN_WIDTH: Pixels = px(200.);
+pub(super) const MIN_WIDTH: Pixels = px(200.);
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "f32")]
