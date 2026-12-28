@@ -65,15 +65,22 @@ Click the folder to fold or expand the session. Drag a tree onto the folder to j
 
 ### Pin sites, trees and sessions above your tabs
 
-Open **Bookmarks** at the top of the sidebar or **New page**. Drag a bookmark to **Pin**, which appears at the top of the sidebar as you drag. You can also drag a tree or a session folder there. For the same actions in menus, choose **Pin site** on a bookmark or page, **Pin tree** under **Tree options**, or **Pin session** on a folder.
+Open **Bookmarks** at the top of the sidebar or **New page**. Start dragging a bookmark and drop it on **Pin** above the tabs. You can also drop a tree or a session folder there. Dropping a pane’s page title pins the site.
 
-- A site icon takes you back to the last page you visited on that site in its tree. If you followed a link from a video to a discussion on another site, the pin returns to the video. The discussion stays in the tree. When you’re already on the site, a house appears as you point at the icon. Click to open the saved address, or right-click and choose **Open saved address** at any time.
-- A tree pin resumes its last page. A session pin resumes the last tree and page you used in that session. Point at either pin to preview its pages or trees, then click one to jump there.
-- Click the active tree or session pin to see its fitted map. A tree pin shows just that tree, even inside a session. Pick a page on the map, or click the pin again or press **Esc** to return.
+To pin from a menu, choose **Pin site** on a bookmark or page, **Pin tree** under **Tree options**, or **Pin session** on a folder.
+
+- A **site** pin returns to the last page you visited on that site in its tree. If you followed a link from a video to a discussion on another site, the pin returns to the video. The discussion stays in the tree. When you’re already on the site, a house appears as you point at the icon. Click to open the saved address, or right-click and choose **Open saved address** at any time. If the tree is closed or open on another device, the saved address opens in a new tree. The pin follows the new tree once the page loads.
+- A **tree** pin resumes its last page. A **session** pin resumes the last tree and page you used in that session, even if you closed the tree. If that tree is open on another device, Canopy tries the next most recent tree you can open here.
+- Point at a tree or session pin to preview its pages or trees, then click one to jump there. Click the active pin to see its fitted map. A tree pin shows just that tree, even inside a session. Pick a page on the map, or click the pin again or press **Esc** to return.
 
 Inactive pinned trees and sessions fold into their tiles. Closing a tree leaves its pin in place. You can restart Canopy without reopening it. Right-click a pin to move it or choose **Unpin** to remove just the shortcut. Drag one pin onto another to reorder them.
 
-Drag a standalone tree from the tab list onto a pinned session to move it there while you keep reading. Drop it on another standalone tree’s pin and choose **Group both in a pinned session** to replace that pin with a folder. Press **Esc** to cancel, or click **Undo** after the move.
+Drag a standalone tree from the tab list onto a pinned session to move it there while you keep reading. Drop it on another open standalone tree’s pin to choose between two actions.
+
+- **Group both in a pinned session** replaces the target pin with a folder. If the tree you dragged already had a pin, it keeps it.
+- **Pin separately** adds a pin for the tree you dragged if it doesn’t already have one. The trees stay independent.
+
+**Cancel** is selected by default. Press **Esc** to cancel, or click **Undo** after a move. If every tree in a session has its own pin and the folder is hidden, right-click an open member’s pin and choose **Session options** to manage the session.
 
 Canopy keeps this order on the current device in `favorites.json`. Existing site favorites keep their order, followed by any trees you had pinned. Sidebar pins leave your bookmarks, six new-page shortcuts and pinned pages in their own places.
 

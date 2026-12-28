@@ -17,6 +17,7 @@ visit_history() { sql 'SELECT id,parent_id,url FROM visits ORDER BY id'; }
 position() {
     xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
     "$V" resize 1280 800
+    "$V" keyup Shift_L
 }
 position
 "$V" open "$("$V" url Alpha)"
@@ -24,8 +25,9 @@ a=$(current)
 "$V" key ctrl+d
 "$V" resize 740 700
 "$V" key ctrl+t
-"$V" drag 350 199 65 22
+"$V" drag 355 313 65 22
 jq -e --arg a "$a" 'length == 1 and .[0].anchor == $a' "$pins"
+[[ $(current) == "$a" && $(sql 'SELECT count(*) FROM visits') == 1 ]]
 "$V" key Escape
 position
 "$V" drag 110 117 64 22
@@ -57,6 +59,19 @@ before=$(visit_history)
 "$V" shot offer window
 "$V" key Escape
 jq -e 'all(.[];has("Tree"))' "$sessions"
+"$V" drag 110 117 130 62
+"$V" key Return
+jq -e 'all(.[];has("Tree"))' "$sessions"
+jq -e --arg a "$a" 'length == 2 and .[1].Tree == $a' "$pins"
+"$V" drag 110 117 130 62
+"$V" key Up Return
+jq -e 'all(.[];has("Tree"))' "$sessions"
+jq -e --arg a "$a" --arg b "$b" 'length == 3 and .[1].Tree == $a and .[2].Tree == $b' "$pins"
+[[ $(current) == "$c" && $(visit_history) == "$before" ]]
+"$V" click 68 104 right
+"$V" key End Return
+jq -e 'length == 2' "$pins"
+echo 'PASS grouping defaults to Cancel and Pin separately leaves both trees independent'
 group() {
     "$V" drag 110 117 130 62
     "$V" key Home Return
@@ -78,6 +93,10 @@ echo 'PASS grouping needs confirmation, filing keeps focus and Undo restores mem
 
 "$V" key shift+F6 Right Down Down Return
 [[ $(current) == "$b" ]]
+"$V" drag 110 117 130 62
+jq -e --arg a "$a" --arg b "$b" '.[0].Group.trees == [$a,$b]' "$sessions"
+jq -e 'length == 2 and .[1].Session != null' "$pins"
+[[ $(current) == "$b" && $(visit_history) == "$before" ]]
 "$V" click 130 62
 "$V" shot session-map window
 "$V" key ctrl+f

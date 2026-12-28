@@ -11,19 +11,24 @@ source "$CANOPY_RUN/run.env"
 export DISPLAY="$DISPLAY_NUM"
 position() {
     xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
-    "$V" resize 735 700
+    "$V" resize 740 700
+    "$V" keyup Shift_L
 }
 sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
 title() { sql 'SELECT title FROM session JOIN visits ON current_id=id'; }
+expect_site() {
+    jq -e --arg url "$base/Favorite_proof" --arg id "$1" \
+        'length == 1 and .[0].home == $url and .[0].anchor == $id' "$RUN/data/favorites.json"
+}
 icon() {
     "$V" shot "$1" window
     python3 - "$EVIDENCE/$1.png" "$1" <<'PY'
 from PIL import Image
 import sys
 area = {
-    "bookmark-restored": (306, 166, 394, 225),
+    "bookmark-restored": (280, 265, 430, 378),
     "header-bookmarks": (108, 151, 185, 202),
-}.get(sys.argv[2], (8, 42, 256, 96))
+}.get(sys.argv[2], (8, 44, 67, 80))
 rail = Image.open(sys.argv[1]).convert("RGB").crop(area)
 if not any(color == (219, 39, 119) for _, color in rail.getcolors(rail.width * rail.height)):
     sys.exit("The saved site's pink favicon is missing in " + sys.argv[2])
@@ -36,8 +41,10 @@ home=$(sql 'SELECT current_id FROM session')
 "$V" shot empty window
 "$V" key ctrl+d
 "$V" key ctrl+t
-"$V" click 350 199 right
-"$V" click 410 219
+"$V" click 355 313 right
+"$V" key Return
+expect_site "$home"
+[[ $(sql 'SELECT count(*) FROM visits') == 1 ]]
 icon bookmarked
 "$V" click 37 67
 [[ $(title) == "Favorite proof" ]]
@@ -48,17 +55,22 @@ echo "PASS a bookmark can also appear above the tabs"
 "$V" key End Return
 [[ ! -e "$RUN/data/favorites.json" ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
-"$V" click 690 20
-"$V" key End Up Up Up Return
+"$V" key shift+F10 p Return
+expect_site "$home"
+[[ $(sql 'SELECT count(*) FROM visits') == 1 ]]
 icon added
 "$V" click 430 301
 [[ $(title) == "Favorite proof 1" ]]
+video=$(sql 'SELECT current_id FROM session')
+[[ $(sql "SELECT parent_id FROM visits WHERE id='$video'") == "$home" ]]
 "$V" open "$base/Other"
+other=$(sql 'SELECT current_id FROM session')
 [[ $(title) == "Other" ]]
+[[ $(sql "SELECT count(*) FROM visits WHERE id='$other' AND parent_id IS NULL") == 1 ]]
 "$V" click 36 66
 [[ $(title) == "Favorite proof 1" ]]
 [[ $(sql 'SELECT count(*) FROM visits') == 3 ]]
-video=$(sql 'SELECT current_id FROM session')
+[[ $(sql 'SELECT current_id FROM session') == "$video" ]]
 "$V" key ctrl+l
 "$V" type "http://discussion.localhost:$PORT/p/Discussion"
 "$V" key Return
@@ -81,21 +93,21 @@ icon restored
 icon header-bookmarks
 "$V" key Escape
 "$V" key ctrl+2
-[[ $(title) == Other ]]
+[[ $(title) == Other && $(sql 'SELECT current_id FROM session') == "$other" ]]
 "$V" click 36 66 right
 "$V" shot tile-menu window
 "$V" key Home Return
 [[ $(sql 'SELECT current_id FROM session') == "$home" && $(sql 'SELECT count(*) FROM visits') == 4 ]]
 echo "PASS favorite icon survives restart and the saved address opens from its menu"
 "$V" key ctrl+shift+w
-[[ $(title) == Other ]]
+[[ $(title) == Other && $(sql 'SELECT current_id FROM session') == "$other" ]]
 "$V" click 36 66
 fresh=$(sql 'SELECT current_id FROM session')
 [[ $fresh != "$home" && $(title) == "Favorite proof" ]]
 [[ $(sql "SELECT place FROM tree_state WHERE root_id='$home'") == history ]]
 [[ $(sql "SELECT parent_id FROM visits WHERE id='$discussion'") == "$video" ]]
 [[ $(sql "SELECT count(*) FROM visits WHERE id='$fresh' AND parent_id IS NULL") == 1 ]]
-[[ $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[0]["anchor"])' "$RUN/data/favorites.json") == "$fresh" ]]
+expect_site "$fresh"
 "$V" click 36 66 right
 "$V" key Home Return
 [[ $(sql 'SELECT current_id FROM session') == "$fresh" && $(sql 'SELECT count(*) FROM visits') == 5 ]]
