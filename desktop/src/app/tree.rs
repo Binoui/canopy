@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use canopy::{
     browser::{
         ArchiveReceipt, BookmarkDraft, BranchReceipt, Browser, ClosedTab, Deleted, Document,
-        ForestScope, Landing, Move, MoveOutcome, MoveSet, MoveTo, Navigation, NavigationTarget,
+        ForestScope, Landing, MoveOutcome, MoveSet, MoveTo, Navigation, NavigationTarget,
         PageInTree, PendingTarget, Place, SessionVerb, Sound, Standing, Step, TabKind,
         TabPlacement, TreeId, Visibility, VisitId, VisitState,
         policy::{StartupPage, clicked_route, same_open_tree, startup_choice},
@@ -252,7 +252,6 @@ impl Draft {
 
 pub enum Change {
     PinPage(VisitId),
-    PinTree(TreeId),
     Bookmark(VisitId),
     Close(TreeId),
     ClosePage(VisitId),
@@ -1077,14 +1076,6 @@ impl Tree {
             Change::PinPage(id) => {
                 browser.set_later(id, forest.standing(id) != Some(Standing::Pinned))?;
             }
-            Change::PinTree(id) => {
-                let pinned = forest
-                    .tree(id)
-                    .context("Tree no longer exists")?
-                    .place
-                    .pinned();
-                landing = browser.place_tree(id, Move::Pin(!pinned))?;
-            }
             Change::Close(id) => {
                 let Some((tab, next)) = browser.close_tab(id)? else {
                     return Ok(landing);
@@ -1204,7 +1195,10 @@ fn check_address(url: &Url) -> Result<()> {
 mod tests {
     use super::*;
 
-    use canopy::address::{Destination, destination};
+    use canopy::{
+        address::{Destination, destination},
+        browser::Move,
+    };
 
     #[test]
     fn delayed_wake_preserves_audio_grace_and_later_freezes() {

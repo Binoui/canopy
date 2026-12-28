@@ -712,6 +712,8 @@ impl Shell {
             cx.notify();
         }
         if !window.is_window_active() {
+            let had_preview = self.pin_preview.is_some();
+            self.hide_pin_preview();
             if let Mode::Sync(form) = &mut self.mode
                 && form.hide_pairing()
             {
@@ -721,7 +723,7 @@ impl Shell {
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();
             let dismissed = self.panes.menu.take().is_some() | self.menu.take().is_some();
-            if dismissed || resized {
+            if dismissed || resized || had_preview {
                 cx.notify();
             }
             return;

@@ -11,6 +11,7 @@ export DISPLAY="$DISPLAY_NUM"
 position() {
     xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
     "$V" resize 1280 800
+    "$V" keyup Shift_L
 }
 sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
 cursor() { sql 'SELECT title FROM session JOIN visits ON current_id=id'; }
@@ -25,6 +26,19 @@ expect_current() {
     exit 1
 }
 position
+pins="$RUN/data/favorites.json"
+first=$(sql "SELECT id FROM visits WHERE title LIKE 'Ask HN · %'")
+jq -e --arg a "$first" \
+    --arg b "$(sql "SELECT id FROM visits WHERE title='canopy · Pull requests'")" \
+    'map(.Tree) == [$a,$b]' "$pins"
+"$V" shot imported-pins window
+"$V" click 185 62 right
+"$V" key End Return
+jq -e --arg a "$first" 'map(.Tree) == [$a]' "$pins"
+"$V" click 70 62 right
+"$V" key End Return
+[[ ! -e "$pins" && $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 20 ]]
+echo 'PASS legacy pins keep their order and unpinning restores the original rows'
 "$V" shot sessions window
 sidebar="$RUN/data/sidebar.json"
 sessions="$RUN/data/sessions.json"
@@ -169,7 +183,6 @@ echo 'PASS cancelling, reordering and dropping a tab onto Hidden preserve histor
 "$V" doctor
 position
 "$V" shot resumed window
-xdotool search --onlyvisible --name Canopy windowfocus --sync
 expect_current "$shared"
 expect_tabs "$last" "$root" "$shared" "$async"
 jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"

@@ -47,11 +47,7 @@ impl Shell {
         let closes = |visit| match *change {
             Change::ClosePage(id) => visit == id,
             Change::Close(tree) => self.forest.tree_of(visit) == Some(tree),
-            Change::PinPage(_)
-            | Change::PinTree(_)
-            | Change::Bookmark(_)
-            | Change::MoveTab(_)
-            | Change::Undo => false,
+            Change::PinPage(_) | Change::Bookmark(_) | Change::MoveTab(_) | Change::Undo => false,
         };
         self.live_pages
             .iter()

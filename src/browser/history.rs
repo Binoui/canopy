@@ -60,6 +60,23 @@ impl Browser {
         Ok(arrivals)
     }
 
+    pub fn last_shown_among(
+        &self,
+        visits: impl IntoIterator<Item = VisitId>,
+    ) -> Result<Option<VisitId>> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT MAX(id) FROM visit_events WHERE visit_id=?1 AND device IS NULL",
+        )?;
+        let mut latest: Option<(i64, VisitId)> = None;
+        for visit in visits {
+            let order: Option<i64> = query.query_row([visit.to_string()], |row| row.get(0))?;
+            if let Some(order) = order.filter(|&next| latest.is_none_or(|(last, _)| next > last)) {
+                latest = Some((order, visit));
+            }
+        }
+        Ok(latest.map(|(_, visit)| visit))
+    }
+
     pub fn last_event_tree(&self, forest: &ForestProjection) -> Result<Option<TreeId>> {
         let id: Option<String> = self
             .connection

@@ -376,6 +376,9 @@ impl Shell {
                 .id("quick-backdrop")
                 .absolute()
                 .inset_0()
+                .when(cx.has_active_drag() && !self.collapsed, |d| {
+                    d.left(self.main_page_bounds.left())
+                })
                 .occlude()
                 .items_center()
                 .bg(c.veil())

@@ -63,13 +63,27 @@ Point at a session and click its **+** to add a branch to its active tree. In an
 
 Click the folder to fold or expand the session. Drag a tree onto the folder to join it. To take a tree out, drag it below the list or onto **New tree**, which appears at the bottom of the sidebar while you drag. Choose **Ungroup** on the folder to release all its trees in place.
 
-### Keep favorite sites above your tabs
+### Pin sites, trees and sessions above your tabs
 
-Choose **Add to favorites** from a page’s **…** menu. You can also right-click a page in the sidebar or a bookmark on **New page**. The first favorite adds a row above the tabs. A letter stands in for a missing site icon.
+Open **Bookmarks** at the top of the sidebar or **New page**. Start dragging a bookmark and drop it on **Pin** above the tabs. You can also drop a tree or a session folder there. Dropping a pane’s page title pins the site.
 
-Click a favorite to resume its open tree where you left off. If the tree has closed, Canopy opens the saved address in a standalone tab. To go straight to the original page, right-click the favorite and choose **Open saved address**.
+To pin from a menu, choose **Pin site** on a bookmark or page, **Pin tree** under **Tree options**, or **Pin session** on a folder.
 
-Right-click a favorite to move it left or right or to remove it. Removing the last one hides the row. Your bookmarks and pinned pages stay as they were. Canopy saves favorites in `favorites.json` on this device.
+- A **site** pin returns to the last page you visited on that site in its tree. If you followed a link from a video to a discussion on another site, the pin returns to the video. The discussion stays in the tree. While you’re on that site in the linked tree, point at the pin or focus it with the keyboard to see a house. Click to open the saved address, or right-click and choose **Open saved address** at any time. If the tree is closed or open on another device, the saved address opens in a new tree. The pin follows the new tree once the page loads.
+- A **tree** pin resumes its last page. If the tree is open on another device, use **Find tabs** to continue here.
+- A **session** pin resumes the last tree and page you used in that session, even if you closed the tree. If that tree is open on another device, Canopy tries the next most recent tree you can open here.
+- Point at a tree or session pin to preview its pages or trees, then click one to jump there. Click the active pin to see its fitted map. A tree pin shows just that tree, even inside a session. Pick a page on the map, or click the pin again or press **Esc** to return.
+
+Inactive pinned trees and sessions fold into their tiles. Closing a tree leaves its pin in place. You can restart Canopy without reopening it. Right-click a pin to move it or choose **Unpin** to remove just the shortcut. Drag one pin onto another to reorder them.
+
+Drag a standalone tree from the tab list onto a pinned session to move it there while you keep reading. Drop it on another open standalone tree’s pin to open a menu.
+
+- **Group both in a pinned session** replaces the target pin with a folder. The tree you dragged keeps its own pin if it already had one.
+- **Pin separately** appears only if the tree you dragged is unpinned. It adds a pin and keeps the trees independent.
+
+**Cancel** is selected by default. Press **Esc** to cancel, or click **Undo** after a move. If every tree in a session has its own pin and the folder is hidden, right-click an open member’s pin and choose **Session options** to manage the session.
+
+Canopy keeps this order on the current device in `favorites.json`. Existing site favorites keep their order, followed by any trees you had pinned. Sidebar pins leave your bookmarks, six new-page shortcuts and pinned pages in their own places.
 
 ### Organize tabs
 
@@ -92,7 +106,7 @@ Launching again brings the existing window forward. Each supplied URL opens in a
 
 Canopy fills six shortcuts automatically. It counts the days you visited each bookmark over the past 30 days, breaking ties by the last visit day and then by when you saved it. With no visits, your newest bookmarks come first. Under **More bookmarks**, click **Newest** to switch to **A to Z**.
 
-To keep a shortcut in place, click its pin. Drag a bookmark onto a shortcut to put it there, or choose **Arrange**, select a bookmark and click a position. Unpin it to let Canopy choose again. Pins and sort order stay on this device in `launcher.json`. They are separate from sidebar favorites. Tabs show the page’s site icon when available. Bookmarks and favorites use the same local icons and show a letter when an icon is missing.
+To keep a shortcut in place, click its pin. Drag a bookmark onto a shortcut to put it there, or choose **Arrange**, select a bookmark and click a position. Unpin it to let Canopy choose again. Pins and sort order stay on this device in `launcher.json`. They are separate from sidebar pins. Tabs show the page’s site icon when available. Bookmarks and site pins use the same local icons and show a letter when an icon is missing.
 
 **Often visited** shows up to three pages you visited on at least two different days in the past month. Each row shows how often you came back. Click the bookmark icon to save the page or **×** to dismiss it. Canopy counts days in UTC.
 
@@ -112,6 +126,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+1** to **Ctrl+9**, **F6** | Switch trees by number, or focus the tree list and use the arrow keys and Enter. |
 | **Ctrl+Shift+E** | Focus the active tree’s pages. Use Up, Down and Enter to open one. |
 | **F2**, **Shift+F10** | Rename the selected row or open its menu. |
+| **Shift+F6** | Focus the pins. Use **Left** and **Right** to choose, **Enter** to open, **Down** to preview a tree or session, and **Shift+F10** for the menu. **Alt+Left** and **Alt+Right** move the pin. |
 | **Ctrl+D**, **Ctrl+Shift+K** | Toggle a bookmark or pin the page in its tree. |
 | **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close the focused tab. Add Shift while reading to close the whole tree. |
 | **Ctrl+Shift+L** or the key button | Fill the saved login for this site. If several accounts match, choose one. |
@@ -172,7 +187,7 @@ Drop a web link inside the reading area to choose **Left**, **Right**, **Float**
 - Click a page to focus it. The sidebar and map show which side each page is on. The green line under a pane’s title marks the page that receives **Back**, **Forward**, **Reload** and **Ctrl+L**. Use **Ctrl+Alt+Left** and **Ctrl+Alt+Right** to switch sides, or choose **Focus next pane** in the pane menu. The cycle button stays visible while maximized. Scrolling leaves keyboard focus where it was.
 - Choose another page in the same tree from the sidebar, map or search. It opens in the focused pane. If the page is already visible, Canopy focuses its pane.
 - On the map, drag a card to **Left**, **Right**, or **Float**, or choose a destination for the selected page. Drop a visible page on the opposite side to swap the two pages.
-- After closing a session, press **Ctrl+Shift+T** to restore its position, pin and available panes. Opening the session from **History** starts a fresh layout.
+- After closing a tree, press **Ctrl+Shift+T** to restore its position and available panes. Opening the tree from **History** starts a fresh layout.
 
 **Use another screen**
 
@@ -355,7 +370,7 @@ Run `desktop/check-continuity` to seed a private GTK forest and open it twice th
 
 Run `desktop/check-launcher` to check suggestions across days, saving and dismissing pages, arranging shortcuts, and opening them with **Ctrl+K** after a restart.
 
-Run `desktop/check-presentation` with Python Xlib to check for blank frames across five links and ten session switches. Run `desktop/check-favorites` with Pillow to check favorites and bookmark shortcuts. Run `desktop/check-site-icons` to check a cross-origin icon in the sidebar and New session before and after restart.
+Run `desktop/check-presentation` with Python Xlib to check for blank frames across five links and ten session switches. Run `desktop/check-favorites` with Pillow and `jq` to check site pins, returning from an off-site link and bookmark shortcuts. Run `desktop/check-pins` with `jq` to check pin order, previews, grouping, undo, maps and restart. Run `desktop/check-site-icons` to check a cross-origin icon in the sidebar and New session before and after restart.
 
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 

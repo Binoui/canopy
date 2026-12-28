@@ -1,4 +1,4 @@
-use crate::app::{Shell, chrome, panes::Placement, surfaces::page_peek};
+use crate::app::{PinScope, Shell, chrome, panes::Placement, surfaces::page_peek};
 use canopy::{
     browser::{TabKind, VisitId},
     map::{FlowCard, FlowMap, Room, flow_trees},
@@ -23,6 +23,7 @@ const OPEN_DURATION: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub(super) struct Map {
     pub(super) detached: bool,
+    scope: Option<PinScope>,
     pub(super) origin: Option<VisitId>,
     pub(super) adding: bool,
     hovered: Option<VisitId>,
@@ -62,6 +63,21 @@ struct Choice {
 }
 
 impl Map {
+    fn group<'a>(
+        &self,
+        layout: &'a canopy::layout::Layout,
+        tree: canopy::browser::TreeId,
+    ) -> Option<&'a canopy::layout::Group> {
+        if self.adding {
+            return None;
+        }
+        match self.scope {
+            Some(PinScope::Tree(_)) => None,
+            Some(PinScope::Session(id)) => layout.session(id).filter(|g| g.trees.contains(&tree)),
+            None => layout.group(tree),
+        }
+    }
+
     fn find(&self, count: usize, cx: &mut Context<Shell>) -> Option<Div> {
         let searching = !self.query.text().is_empty();
         let typing = searching || self.finding;
@@ -445,23 +461,39 @@ impl Shell {
     }
 
     pub(super) fn toggle_map(&mut self, detached: bool, cx: &mut Context<Self>) {
+        self.toggle_map_scope(detached, None, cx);
+    }
+
+    pub(super) fn toggle_map_scope(
+        &mut self,
+        detached: bool,
+        scope: Option<PinScope>,
+        cx: &mut Context<Self>,
+    ) {
         self.exit_fullscreen(true, cx);
-        if self.map_in(detached) {
-            self.close_map(cx);
-            return;
+        let current = self.map.as_ref().filter(|map| map.detached == detached);
+        if current.is_some_and(|map| scope.is_none() || scope == map.scope) {
+            return self.close_map(cx);
         }
         if self.active().is_none() {
             return;
         }
-        let origin = self.focused_page().map(|page| page.id);
+        let origin = current
+            .and_then(|m| m.origin)
+            .or_else(|| self.focused_page().map(|page| page.id));
         self.blur_reference();
         self.panes.menu = None;
         self.mode = super::Mode::Read;
         self.map = Some(Map {
             detached,
+            scope,
             origin,
             selected: origin,
-            framing: Framing::Opening(Instant::now()),
+            framing: if scope.is_some() {
+                Framing::Fit
+            } else {
+                Framing::Opening(Instant::now())
+            },
             ..Default::default()
         });
         cx.notify();
@@ -507,11 +539,7 @@ impl Shell {
                 .child("No open pages");
         };
         let viewport = point(width, (height - DOCK).max(1.));
-        let group = self
-            .organization
-            .layout
-            .group(tree.id)
-            .filter(|_| !map.adding);
+        let group = map.group(&self.organization.layout, tree.id);
         let trees = group.map_or(std::slice::from_ref(&tree.id), |g| g.trees.as_slice());
         let layout = flow_trees(
             &self.forest,
@@ -785,7 +813,9 @@ impl Shell {
                 if this.panes.menu.is_some()
                     || this.menu.is_some()
                     || this.focused_reference().is_some()
-                    || matches!(this.mode, super::Mode::Row { .. })
+                    || matches!(this.mode, super::Mode::Row { .. } | super::Mode::Pin(_))
+                    || (this.pin_preview.is_some() && event.keystroke.key == "escape")
+                    || (event.keystroke.modifiers.shift && event.keystroke.key == "f6")
                 {
                     return;
                 }
@@ -856,7 +886,7 @@ impl Shell {
             .and_then(|id| self.forest.tree(id))
             .or_else(|| self.active())
         {
-            let group = self.organization.layout.group(tree.id);
+            let group = map.and_then(|m| m.group(&self.organization.layout, tree.id));
             let pages = group.map_or(tree.page_count, |group| {
                 let trees = group.trees.iter().filter_map(|&id| self.forest.tree(id));
                 trees.map(|tree| tree.page_count).sum()
@@ -1328,6 +1358,52 @@ fn map_zoom(framing: Framing, camera: Camera, width: f32, cx: &mut Context<Shell
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_pin_limits_the_map_to_one_member_while_session_and_default_include_its_sibling()
+    -> anyhow::Result<()> {
+        use canopy::{
+            browser::{Browser, ForestScope},
+            layout::Layout,
+        };
+
+        let mut browser = Browser::in_memory()?;
+        browser.add_roots(&["https://a.test/".parse()?, "https://b.test/".parse()?])?;
+        let forest = browser.forest(ForestScope::All)?;
+        let a = forest.tabs()[0].id;
+        let b = forest.tabs()[1].id;
+        let mut layout = Layout::default();
+        layout.reconcile(&forest);
+        layout.create(&[a, b], "Work".into());
+        let session = PinScope::Session(layout.group(a).unwrap().id);
+        let cards = |scope| {
+            let map = Map {
+                scope,
+                ..Default::default()
+            };
+            let trees = map
+                .group(&layout, a)
+                .map_or(std::slice::from_ref(&a), |g| g.trees.as_slice());
+            flow_trees(
+                &forest,
+                a,
+                trees,
+                Some(a.root()),
+                Room {
+                    width: 900.,
+                    height: 600.,
+                },
+            )
+            .cards
+            .into_iter()
+            .map(|card| card.visit)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(cards(Some(PinScope::Tree(a))), [a.root()]);
+        assert_eq!(cards(Some(session)), [a.root(), b.root()]);
+        assert_eq!(cards(None), [a.root(), b.root()]);
+        Ok(())
+    }
 
     fn choice(id: u8, x: f32, y: f32) -> Choice {
         Choice {
