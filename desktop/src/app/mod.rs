@@ -2913,11 +2913,9 @@ fn step(index: usize, back: bool, len: usize) -> usize {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.collapsed
-            || self.pin_preview_lost_focus()
-            || cx.has_active_drag()
-            || self.menu.is_some()
-            || (window.window_handle() == self.main_window && !window.is_window_active())
+        if (self.pin_timer.is_some() || self.pin_preview.is_some())
+            && (self.pin_preview_blocked(cx)
+                || (window.window_handle() == self.main_window && !window.is_window_active()))
         {
             self.hide_pin_preview();
         }

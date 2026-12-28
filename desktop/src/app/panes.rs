@@ -712,6 +712,7 @@ impl Shell {
             cx.notify();
         }
         if !window.is_window_active() {
+            self.hide_pin_preview();
             if let Mode::Sync(form) = &mut self.mode
                 && form.hide_pairing()
             {

@@ -149,7 +149,8 @@ fn legacy_sites_and_tree_pins_survive_migration_reorder_and_close() -> Result<()
     assert_eq!(pins.items(), [session, first, tb, ta]);
     assert!(!forest.tree(a).unwrap().place.is_tab());
     assert_eq!(
-        PinScope::Tree(a).destination(&tree.browser, &forest, &Layout::default())?,
+        PinScope::Tree(a)
+            .destination(&tree.browser, &forest, &Layout::default(), |t| t.last_visit)?,
         Some(a.root())
     );
     Ok(())
@@ -185,7 +186,7 @@ fn site_resumes_the_last_view_on_its_host_then_reuses_the_exact_saved_address() 
         matches!(site.destination(true, &tree.browser, &forest, None)?, Some(Act::Select(id)) if id == linked.root())
     );
     assert_eq!(
-        PinScope::Tree(linked).destination(&tree.browser, &forest, &layout)?,
+        PinScope::Tree(linked).destination(&tree.browser, &forest, &layout, |t| t.last_visit)?,
         Some(reddit)
     );
     tree.change(&forest, Change::Close(linked))?;
@@ -332,7 +333,7 @@ fn grouping_replaces_one_tile_and_session_resume_tracks_membership() -> Result<(
     assert_eq!(tree.forest()?.current(), Some(c.root()));
     assert_eq!(tree.forest()?.visit(child).unwrap().parent, Some(b.root()));
     assert_eq!(
-        session.destination(&tree.browser, &forest, &next)?,
+        session.destination(&tree.browser, &forest, &next, |t| t.last_visit)?,
         Some(child)
     );
     pins.edit(dir.path(), PinEdit::Add(Pin::Scope(PinScope::Tree(a))))?;
@@ -348,20 +349,138 @@ fn grouping_replaces_one_tile_and_session_resume_tracks_membership() -> Result<(
     assert!(pins.group(&mut next, c, a).is_none());
     next.move_to(c, Some(a));
     assert_eq!(
-        session.destination(&tree.browser, &forest, &next)?,
+        session.destination(&tree.browser, &forest, &next, |t| t.last_visit)?,
         Some(c.root())
     );
     next.move_to(c, None);
     next.rename(a, "Project".into());
     assert_eq!(session.title(&forest, &next), Some("Project"));
     assert_eq!(
-        session.destination(&tree.browser, &forest, &next)?,
+        session.destination(&tree.browser, &forest, &next, |t| t.last_visit)?,
         Some(child)
     );
     assert_eq!(
         pins.after_layout(&next, &layout).unwrap(),
         [saved("https://example.test/")]
     );
-    assert_eq!(session.destination(&tree.browser, &forest, &layout)?, None);
+    assert_eq!(
+        session.destination(&tree.browser, &forest, &layout, |t| t.last_visit)?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn the_last_session_member_survives_closure_and_restart_without_opening_its_siblings() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("forest.sqlite3");
+    let mut tree = Tree::open(&path)?;
+    let older = open(&mut tree, "https://older.test/")?;
+    let recent = open(&mut tree, "https://recent.test/")?;
+    tree.commit(false, web_url("https://recent.test/child")?)?;
+    let child = tree.current().unwrap().visit;
+    let outside = open(&mut tree, "https://other.test/")?;
+    let mut layout = Layout::default();
+    let forest = tree.forest()?;
+    layout.reconcile(&forest);
+    layout.create(&[older, recent], "Project".into());
+    let session = PinScope::Session(layout.group(recent).unwrap().id);
+    let main = |t: &TreeSummary| t.id.root();
+    for scope in [PinScope::Tree(recent), session] {
+        assert_eq!(
+            scope.destination(&tree.browser, &forest, &layout, main)?,
+            Some(recent.root())
+        );
+    }
+    assert_eq!(
+        session.preview_pages(&forest, &layout, main),
+        [older.root(), recent.root()]
+    );
+    tree.change(&forest, Change::Close(recent))?;
+    assert_eq!(
+        session.destination(&tree.browser, &tree.forest()?, &layout, main)?,
+        Some(child)
+    );
+    tree.change(&tree.forest()?, Change::Close(older))?;
+    drop(tree);
+    let mut tree = Tree::open(&path)?;
+    let forest = tree.forest()?;
+    layout.reconcile(&forest);
+    let visit = session
+        .destination(&tree.browser, &forest, &layout, main)?
+        .unwrap();
+    assert_eq!(visit, child);
+    assert_eq!(forest.current(), Some(outside.root()));
+    assert_eq!(forest.tabs().len(), 1);
+    let url = tree.act(Act::Select(visit))?.unwrap();
+    tree.commit(true, url)?;
+    let forest = tree.forest()?;
+    assert_eq!(forest.current(), Some(child));
+    assert!(forest.tree(recent).unwrap().place.is_tab());
+    assert!(!forest.tree(older).unwrap().place.is_tab());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_member_neither_claims_a_site_nor_blocks_session_resume() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("forest.sqlite3");
+    let mut tree = Tree::open(&path)?;
+    let local = open(&mut tree, "https://local.test/")?;
+    let remote = open(&mut tree, "https://remote.test/")?;
+    open(&mut tree, "https://other.test/")?;
+    let mut layout = Layout::default();
+    layout.reconcile(&tree.forest()?);
+    layout.create(&[local, remote], "Project".into());
+    let session = PinScope::Session(layout.group(remote).unwrap().id);
+    rusqlite::Connection::open(&path)?.execute(
+        "UPDATE tree_state SET holder='00000000000000000000000001', place='elsewhere', position=NULL WHERE root_id=?1",
+        [remote.root().to_string()],
+    )?;
+    let forest = tree.forest()?;
+    let site = Site::new(
+        web_url("https://remote.test/")?,
+        "Remote".into(),
+        Some(remote.root()),
+    );
+    for saved in [true, false] {
+        assert!(
+            matches!(site.destination(saved, &tree.browser, &forest, None)?, Some(Act::Go(url, NavigationTarget::Root)) if url == site.home)
+        );
+    }
+    assert_eq!(
+        session.destination(&tree.browser, &forest, &layout, |t| t.last_visit)?,
+        Some(local.root())
+    );
+    assert!(
+        forest
+            .tree(remote)
+            .unwrap()
+            .place
+            .open_elsewhere()
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn previews_leave_out_waiting_and_dismissed_links() -> Result<()> {
+    let mut tree = Tree::open(Path::new(":memory:"))?;
+    let root = open(&mut tree, "https://a.test/")?;
+    let dismissed = tree.queue(web_url("https://a.test/dismissed")?)?.unwrap();
+    tree.browser.dismiss(dismissed)?;
+    let waiting = tree.queue(web_url("https://a.test/waiting")?)?.unwrap();
+    tree.commit(false, web_url("https://a.test/child")?)?;
+    let child = tree.current().unwrap().visit;
+    let forest = tree.forest()?;
+    assert!(forest.visit(dismissed).unwrap().dismissed_at.is_some());
+    assert!(forest.is_waiting(waiting));
+    let scope = PinScope::Tree(root);
+    assert_eq!(
+        scope.preview_pages(&forest, &Layout::default(), |t| t.last_visit),
+        [root.root(), child]
+    );
     Ok(())
 }

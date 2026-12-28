@@ -194,19 +194,18 @@ impl Shell {
             }
             Pin::Scope(scope) => {
                 let scope = *scope;
-                let title = scope
-                    .title(&self.forest, &self.organization.layout)
-                    .unwrap_or("Unavailable")
-                    .to_owned();
+                let name = scope.title(&self.forest, &self.organization.layout);
+                let title = name.unwrap_or("Unavailable").to_owned();
                 let symbol = match scope {
                     PinScope::Tree(_) => "branch",
                     PinScope::Session(_) => "folder",
                 };
                 let tile = tile
+                    .when(name.is_none(), |t| t.opacity(0.5))
                     .child(icon(symbol, 16., if active { c.ink } else { c.muted }))
                     .child(label(title.clone()))
                     .on_hover(cx.listener(move |s, over: &bool, window, cx| {
-                        if !window.last_input_was_touch() {
+                        if window.is_window_active() && !window.last_input_was_touch() {
                             s.hover_pin((*over).then_some(scope), cx);
                         }
                     }));
@@ -305,11 +304,24 @@ impl Shell {
         }))
     }
 
-    pub(in crate::app) fn pin_preview_lost_focus(&self) -> bool {
-        self.pin_preview.as_ref().is_some_and(|p| {
-            p.focus.is_some()
-                && !matches!(self.mode, Mode::Pin(Pin::Scope(scope)) if scope == p.scope)
-        })
+    pub(in crate::app) fn pin_preview_blocked(&self, cx: &App) -> bool {
+        self.collapsed
+            || self.mode.overlay()
+            || self.menu.is_some()
+            || self.panes.menu.is_some()
+            || self.popup.is_some()
+            || self.auth.is_some()
+            || self.form_question().is_some()
+            || self.focused_dialog().is_some()
+            || cx.has_active_drag()
+            || self.pin_preview.as_ref().is_some_and(|p| {
+                !self.pins.contains(p.scope)
+                    || p.scope
+                        .title(&self.forest, &self.organization.layout)
+                        .is_none()
+                    || (p.focus.is_some()
+                        && !matches!(self.mode, Mode::Pin(Pin::Scope(scope)) if scope == p.scope))
+            })
     }
 
     pub(in crate::app) fn hide_pin_preview(&mut self) {
@@ -322,10 +334,7 @@ impl Shell {
             return;
         }
         self.pin_timer = None;
-        if cx.has_active_drag()
-            || self.menu.is_some()
-            || (scope.is_none() && self.pin_preview.is_none())
-        {
+        if self.pin_preview_blocked(cx) || (scope.is_none() && self.pin_preview.is_none()) {
             return;
         }
         self.pin_timer = Some(cx.spawn(async move |this, cx| {
@@ -336,10 +345,10 @@ impl Shell {
             }))
             .await;
             let _ = this.update(cx, |s, cx| {
-                if cx.has_active_drag() || s.menu.is_some() || s.collapsed {
+                s.pin_timer = None;
+                if s.pin_preview_blocked(cx) {
                     return;
                 }
-                s.pin_timer = None;
                 s.pin_preview = scope
                     .filter(|&target| {
                         s.pins.contains(target)
@@ -356,23 +365,9 @@ impl Shell {
     }
 
     fn preview_pages(&self, scope: PinScope) -> Vec<VisitId> {
-        match scope {
-            PinScope::Tree(tree) => self
-                .forest
-                .tree(tree)
-                .into_iter()
-                .flat_map(|tree| self.forest.session_pages(tree.id))
-                .map(|(page, _)| page.id)
-                .collect(),
-            PinScope::Session(id) => self
-                .organization
-                .layout
-                .session(id)
-                .into_iter()
-                .flat_map(|group| &group.trees)
-                .filter_map(|&id| self.forest.tree(id).map(|t| t.last_visit))
-                .collect(),
-        }
+        scope.preview_pages(&self.forest, &self.organization.layout, |t| {
+            self.main_visit(t)
+        })
     }
 
     pub(super) fn show_pin_preview(&mut self, key: PinKey, cx: &mut Context<Self>) {
@@ -404,7 +399,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let preview = self.pin_preview.as_ref()?;
-        if self.menu.is_some() || cx.has_active_drag() || !window.is_window_active() {
+        if !window.is_window_active() {
             return None;
         }
         let c = colors(cx);
@@ -514,9 +509,11 @@ impl Shell {
         alt: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if key == "escape" && self.pin_preview.is_some() {
-            self.hide_pin_preview();
-            return true;
+        if key == "escape" {
+            self.pin_timer = None;
+            if self.pin_preview.take().is_some() {
+                return true;
+            }
         }
         if shift
             && !alt

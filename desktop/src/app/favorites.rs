@@ -115,14 +115,29 @@ impl Site {
     }
 }
 
-pub(super) fn viewed_pages(
-    forest: &ForestProjection,
-    tree: TreeId,
-) -> impl Iterator<Item = &Visit> {
+fn viewed_pages(forest: &ForestProjection, tree: TreeId) -> impl Iterator<Item = &Visit> {
     forest
         .session_pages(tree)
         .map(|(page, _)| page)
         .filter(|page| page.state == VisitState::Opened && page.dismissed_at.is_none())
+}
+
+fn resume_page(
+    tree: &TreeSummary,
+    forest: &ForestProjection,
+    main_visit: impl FnOnce(&TreeSummary) -> VisitId,
+) -> VisitId {
+    if tree.place.is_tab() {
+        let main = main_visit(tree);
+        if forest.tree_of(main) == Some(tree.id)
+            && forest
+                .visit(main)
+                .is_some_and(|p| p.state == VisitState::Opened && p.dismissed_at.is_none())
+        {
+            return main;
+        }
+    }
+    tree.last_visit
 }
 
 impl PinScope {
@@ -140,22 +155,56 @@ impl PinScope {
         }
     }
 
-    pub fn destination(
+    fn destination(
         self,
         browser: &Browser,
         forest: &ForestProjection,
         layout: &Layout,
+        main_visit: impl FnOnce(&TreeSummary) -> VisitId,
     ) -> Result<Option<VisitId>> {
-        match self {
-            Self::Tree(id) => Ok(forest.tree(id).map(|t| t.last_visit)),
+        let tree = match self {
+            Self::Tree(id) => forest.tree(id),
             Self::Session(id) => {
                 let Some(group) = layout.session(id) else {
                     return Ok(None);
                 };
-                let trees = group.trees.iter().filter_map(|&id| forest.tree(id));
-                let latest = browser.last_shown_among(trees.clone().map(|t| t.last_visit))?;
-                Ok(latest.or_else(|| trees.max_by_key(|t| t.last_event_at).map(|t| t.last_visit)))
+                let members = group.trees.iter().filter_map(|&id| forest.tree(id));
+                let local = members
+                    .clone()
+                    .filter(|t| t.place.open_elsewhere().is_none());
+                browser
+                    .last_shown_among(local.map(|t| t.last_visit))?
+                    .and_then(|id| forest.tree_of(id))
+                    .and_then(|id| forest.tree(id))
+                    .or_else(|| {
+                        members
+                            .max_by_key(|t| (t.place.open_elsewhere().is_none(), t.last_event_at))
+                    })
             }
+        };
+        Ok(tree.map(|t| resume_page(t, forest, main_visit)))
+    }
+
+    pub fn preview_pages(
+        self,
+        forest: &ForestProjection,
+        layout: &Layout,
+        main_visit: impl Fn(&TreeSummary) -> VisitId,
+    ) -> Vec<VisitId> {
+        match self {
+            Self::Tree(id) => forest
+                .tree(id)
+                .into_iter()
+                .flat_map(|t| viewed_pages(forest, t.id))
+                .map(|page| page.id)
+                .collect(),
+            Self::Session(id) => layout
+                .session(id)
+                .into_iter()
+                .flat_map(|group| &group.trees)
+                .filter_map(|&id| forest.tree(id))
+                .map(|tree| resume_page(tree, forest, &main_visit))
+                .collect(),
         }
     }
 }
@@ -479,7 +528,12 @@ impl Shell {
             ),
             Pin::Scope(scope) if active => return self.toggle_map_scope(false, Some(*scope), cx),
             Pin::Scope(scope) => scope
-                .destination(&self.tree.browser, &self.forest, &self.organization.layout)
+                .destination(
+                    &self.tree.browser,
+                    &self.forest,
+                    &self.organization.layout,
+                    |t| self.main_visit(t),
+                )
                 .and_then(|id| {
                     Ok(Some(Act::Select(
                         id.context("This pin is no longer available.")?,
