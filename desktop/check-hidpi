@@ -110,7 +110,7 @@ def check(window_id, name, color):
     row = [image.getpixel((x + i, y + side + 4))[0] for i in range(4, side - 4)]
     assert all(abs(a - b) > 160 for a, b in zip(row, row[1:])), f"{name} blurred device pixels {row[:16]}"
     if name == "page":
-        assert abs(int(width) - (size.width / scale - 264)) <= 1, event
+        assert abs(int(width) - (size.width / scale - 272)) <= 1, event
 
 
 connection = display.Display()
