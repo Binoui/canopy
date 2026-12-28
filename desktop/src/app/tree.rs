@@ -86,6 +86,7 @@ pub enum Act {
     Back,
     Forward,
     Reload,
+    HardReload,
     Select(VisitId),
     FormReturn(EntryId),
 }
@@ -98,6 +99,7 @@ impl Act {
                 | Self::Forward
                 | Self::FormReturn(_)
                 | Self::Reload
+                | Self::HardReload
                 | Self::Go(_, NavigationTarget::ChildOf(_))
         )
     }
@@ -119,6 +121,7 @@ pub enum Target {
     Reload {
         document: u32,
         scroll: i64,
+        bypass_cache: bool,
     },
     Load {
         scroll: i64,
@@ -711,6 +714,7 @@ impl View {
         let mut wanted = None;
         let navigation = &mut self.navigation;
         let mut step = Step::Switch;
+        let bypass_cache = matches!(act, Act::HardReload);
         let url = match act {
             Act::Resume => match startup_choice(browser)?.page {
                 StartupPage::Reload => browser.reload(navigation),
@@ -778,7 +782,7 @@ impl View {
                     .restore_with_step(navigation, bound.visit, step)
                     .map(Some)
             }
-            Act::Reload => {
+            Act::Reload | Act::HardReload => {
                 step = Step::Reload;
                 browser.reload(navigation)
             }
@@ -796,6 +800,7 @@ impl View {
                     Some(page) => Target::Reload {
                         document: page.document,
                         scroll: Self::saved_scroll(browser, visit)?,
+                        bypass_cache,
                     },
                     None => Self::cold_restore(browser, visit)?,
                 }

@@ -1649,11 +1649,15 @@ void Session::Input(const std::string &line) {
         return;
     }
     int scroll;
-    if (sscanf(line.c_str(), "reload %d %d %d %n", &request, &document, &scroll, &offset) == 3 && request > 0) {
-        if (active->navigation_.document() != document)
+    if ((command == "reload" || command == "hard-reload") &&
+        sscanf(line.c_str(), "%*s %d %d %d %n", &request, &document, &scroll, &offset) == 3 && request > 0) {
+        const bool hard = command == "hard-reload";
+        auto page = hard ? Focused() : active.get();
+        if (!page || !page->browser_ || page->closing_ || page->navigation_.document() != document)
             return Navigation::reject(request, ERR_FAILED);
-        active->restore_y_ = scroll;
-        active->navigation_.load(active->browser_, request, line.substr(offset), true);
+        page->restore_y_ = scroll;
+        page->navigation_.load(page->browser_, request, line.substr(offset),
+                               hard ? Navigation::LoadMode::HardReload : Navigation::LoadMode::Reload);
         return;
     }
     const bool unseen = sscanf(line.c_str(), "preload %d %n", &request, &offset) == 1;
