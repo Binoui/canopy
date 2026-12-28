@@ -6,6 +6,7 @@ mod cli;
 mod closing;
 mod column;
 mod favorites;
+mod forms;
 mod history;
 mod imports;
 mod keyboard;
@@ -210,6 +211,8 @@ impl Shell {
                 themes: chrome::Themes::load(&dir),
                 blocking,
                 provider,
+                forms: forms::Forms::load(&dir),
+                suggestions: None,
                 permissions: chrome::permissions::Permissions::load(&dir),
                 panes: panes::Panes::load(&dir),
                 organization,
@@ -488,6 +491,8 @@ struct Shell {
     imports: imports::Imports,
     logins: logins::LoginsUi,
     login_panel: Option<chrome::passwords::Panel>,
+    forms: forms::Forms,
+    suggestions: Option<chrome::suggestions::Menu>,
     permissions: chrome::permissions::Permissions,
     sync_status: canopy::sync::Status,
     sync_message: Option<String>,
@@ -1795,6 +1800,14 @@ impl Shell {
                 self.found(active, count);
                 return Ok(());
             }
+            Event::Form {
+                document,
+                origin,
+                action,
+            } => {
+                self.form_event(document, origin, action);
+                return Ok(());
+            }
             Event::Fields { .. } | Event::Sent { .. } | Event::Filled { .. } => {
                 self.login_event(event, cx);
                 return Ok(());
@@ -2240,6 +2253,9 @@ impl Shell {
         }
         if key == "escape" && !ctrl && !alt && self.widget.is_some() {
             return self.page_key(event, window, cx);
+        }
+        if self.suggestion_key(event) {
+            return;
         }
         if self.fullscreen_in(window).is_some() {
             if self.menu_key(key, ctrl || alt, cx) {

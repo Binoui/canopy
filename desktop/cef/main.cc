@@ -712,6 +712,10 @@ class Page final : public CefClient,
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
             logins_->attach(browser);
             if (mode_ == Mode::Browser) {
+                logins_->active_form = [this](int document) {
+                    return session_.active == this && !session_.native && AcceptsInput() &&
+                           navigation_.document() == document;
+                };
                 navigation_observer_ = browser->GetHost()->AddDevToolsMessageObserver(this);
                 worker_observer_ = WorkerNotifications::attach(browser);
             }
@@ -922,6 +926,8 @@ class Page final : public CefClient,
                 popup_->logins_->enable(popup_->browser_, popup_->popup_document_, logins_enabled_);
             else
                 logins_->enable(browser_, navigation_.document(), logins_enabled_);
+        } else if (mode_ == Mode::Browser && line.starts_with("form-fill ")) {
+            logins_->fill(browser_, navigation_.document(), std::string_view(line).substr(10), true);
         } else if (mode_ == Mode::Browser && line.starts_with("fill ")) {
             auto page = popup_ && popup_->browser_ ? popup_.get() : this;
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,

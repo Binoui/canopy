@@ -1,9 +1,13 @@
 constexpr char loginScript[] = R"js(
-function () {
+function ({logins, forms}) {
     if (window !== top || !isSecureContext || self.origin !== location.origin) return;
-    globalThis.canopyLoginsEnabled = true;
+    globalThis.canopyLoginsEnabled = logins;
     const emit = globalThis.canopyLoginEvent;
     const send = (event, data) => emit(JSON.stringify({...data, event, origin: location.origin}));
+    if (forms && !globalThis.__canopyForms) {
+        @FORM_FIELDS@
+    }
+    if (!logins) return;
     const report = () => globalThis.__canopyLogins.report();
     if (Object.hasOwn(globalThis, '__canopyLogins')) return report();
     const webkit = {messageHandlers: {
@@ -13,6 +17,7 @@ function () {
             send('fields', {username, password, asks});
         }},
         canopyLoginSent: {postMessage(raw) {
+            if (!globalThis.canopyLoginsEnabled) return;
             const {username, password} = JSON.parse(raw);
             if (password && password.length <= 16384 && username.length <= 4096)
                 send('sent', {username, password});

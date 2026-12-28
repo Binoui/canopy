@@ -131,7 +131,13 @@ impl Shell {
         });
     }
 
+    pub(super) fn accepts_suggestions(&self, document: u32) -> bool {
+        self.keyboard.marked.is_none()
+            && self.keyboard_target() == Some(InputTarget::Active(document))
+    }
+
     pub(super) fn blur_keyboard(&mut self) {
+        self.suggestions = None;
         if let Some(target) = self.keyboard.focus.take() {
             self.send_input(target, Input::Blur);
         }

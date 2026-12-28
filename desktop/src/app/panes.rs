@@ -1140,6 +1140,7 @@ impl Shell {
         view.when(hand, |view| view.cursor_pointer())
             .child(image(frame))
             .children(self.widget_view(doc, target))
+            .children(self.suggestion_menu(doc, w, h, cx))
             .when(
                 self.panes.link.is_some() && self.pressed == Some(doc),
                 |view| {
@@ -1188,6 +1189,7 @@ impl Shell {
                     s.blur_pane_launcher();
                     s.mode = Mode::Read;
                     s.login_panel = None;
+                    s.suggestions = None;
                     s.focus_page();
                     s.panes.link = None;
                     s.pressed = Some(doc);
@@ -1240,6 +1242,9 @@ impl Shell {
                 }
             }))
             .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {
+                if s.suggestions.take().is_some() {
+                    cx.notify();
+                }
                 let (x, y) = local(e.position);
                 if e.modifiers.control {
                     if s.document == Some(doc) {

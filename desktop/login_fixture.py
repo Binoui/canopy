@@ -597,6 +597,34 @@ onclick="alert('From the frame')">Frame</button>""")
             return self.page("Hung", """
 <button style="position:fixed;inset:0" onclick="document.title='Stuck';setTimeout(()=>{for(;;);},300)">Hang</button>
 <script>onbeforeunload = e => e.preventDefault()</script>""")
+        if self.path.startswith("/forms"):
+            return self.page("Contact", """
+<form>
+  <input name="destination" placeholder="Destination" autofocus>
+  <input name="full" autocomplete="shipping name" placeholder="Name">
+  <input name="mail" type="email" autocomplete="shipping email" placeholder="Email">
+  <input name="city" autocomplete="shipping address-level2" placeholder="City">
+  <input name="code" autocomplete="one-time-code" placeholder="Verification code">
+  <input name="card" autocomplete="cc-number" placeholder="Card number">
+  <input name="ignored" autocomplete="off" placeholder="Leave out">
+  <input name="bill" autocomplete="billing email" placeholder="Billing email">
+  <input name="invisible" autocomplete="shipping tel" style="opacity:0">
+  <button>Submit</button>
+</form>
+<script>
+const form = document.forms[0];
+const values = () => [...form.querySelectorAll('input')].map(field => field.value || '_').join('/');
+form.oninput = event => {
+    if (location.pathname == '/forms/change' && event.target.name == 'full' && !event.isTrusted)
+        form.elements.mail.hidden = true;
+    document.title = values();
+};
+form.onsubmit = event => {
+    event.preventDefault();
+    document.title = 'Sent ' + values();
+    form.reset();
+};
+</script>""")
         if self.path == "/dropdowns":
             return self.page("Dropdowns", """
 <style>
