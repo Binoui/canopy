@@ -44,7 +44,7 @@ impl Schedule {
 }
 
 impl Shell {
-    fn reading<'a>(
+    pub(super) fn reading<'a>(
         active: Option<u32>,
         tree: &'a tree::View,
         panes: &'a panes::Panes,

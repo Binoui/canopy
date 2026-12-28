@@ -42,7 +42,7 @@ use palette::{HistoryAction, Palette, Presentation, Scope};
 
 use address::Address;
 use anyhow::{Context as _, Result, bail, ensure};
-use canopy_desktop::page::{EntryId, Event, Page, Update};
+use canopy_desktop::page::{EntryId, Event, LinkDestination, Page, Update};
 use canopy_desktop::profile::Profile;
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -1767,10 +1767,34 @@ impl Shell {
                 document,
                 url,
                 text,
-            } if self.document == Some(document) && self.loading.is_none() => {
-                if let Ok(url) = canopy::address::web_url(&url) {
-                    let visit = self.tree.queue_link(url, &text)?;
-                    self.queued(visit, true, cx)?;
+                destination,
+            } => {
+                let Some(view) = Self::reading(
+                    self.document.filter(|_| self.loading.is_none()),
+                    &self.tree.view,
+                    &self.panes,
+                    document,
+                ) else {
+                    return Ok(());
+                };
+                let (Some(source), Ok(url)) = (view.current(), canopy::address::web_url(&url))
+                else {
+                    return Ok(());
+                };
+                let focused = self.popup.is_none() && self.page_input() == Some(document);
+                match destination {
+                    LinkDestination::Child if focused => {
+                        self.page_command(Act::NewChild(url, source.visit), cx);
+                    }
+                    LinkDestination::Window
+                        if focused && self.panes.enabled && self.panes.reference.is_none() =>
+                    {
+                        self.place_link(source.visit, url, panes::Placement::Window, cx);
+                    }
+                    _ => {
+                        let visit = view.queue(&mut self.tree.browser, url, &text)?;
+                        self.queued(visit, true, cx)?;
+                    }
                 }
                 return Ok(());
             }

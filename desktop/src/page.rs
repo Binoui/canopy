@@ -130,6 +130,15 @@ pub enum Leaving {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkDestination {
+    #[default]
+    Later,
+    Child,
+    Window,
+}
+
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
@@ -286,6 +295,8 @@ pub enum Event {
     Queue {
         document: u32,
         url: String,
+        #[serde(default)]
+        destination: LinkDestination,
         #[serde(default)]
         text: String,
     },

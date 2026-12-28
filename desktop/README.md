@@ -22,6 +22,8 @@ If a site warns you about unsaved changes, choose **Stay** to keep editing. Choo
 
 Click **+** above the tabs or press **Ctrl+N** to start a fresh tree. Point at a tree and click its **+** to add a branch there. **Ctrl+T** adds a branch to the current tree. Both shortcuts open **New page**. Switch between them to change the destination without losing your search.
 
+**Ctrl+Shift+click** opens a link in a new tab under the current page and switches to it. **Shift+click** opens the link in a separate window. If **Page windows** is off or a reference occupies the extra pane, the link goes to **Later**.
+
 Middle-click or **Ctrl+click** a link to open a linked tab in the background. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened.
 
 The page you are reading stays in front, and a small window at the top right lists the tree's waiting pages. It folds after a few seconds into a button with their icons and a count. Point at the button to see the list again:

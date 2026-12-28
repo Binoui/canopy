@@ -664,11 +664,8 @@ impl Shell {
             }
             Action::CopySelection => self.edit_page("c", false, cx),
             Action::Paste => self.edit_page("v", false, cx),
-            Action::Open(url, target @ NavigationTarget::ChildOf(_)) => {
-                self.navigate(Act::Go(url, target), cx);
-                if let Some(load) = &mut self.loading {
-                    load.replace_tab = None;
-                }
+            Action::Open(url, NavigationTarget::ChildOf(parent)) => {
+                self.page_command(Act::NewChild(url, parent), cx);
             }
             Action::Open(url, target) => self.navigate(Act::Go(url, target), cx),
             Action::Download(url) => self.page.send(format!("download {url}")),

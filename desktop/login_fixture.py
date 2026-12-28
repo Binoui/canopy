@@ -247,6 +247,31 @@ note.addEventListener('compositionend', () => { ends++; report(); });
 note.onfocus = secret.onfocus = report;
 </script>""")
             return
+        if self.path == "/done-detached":
+            return self.page("window", """
+<a style="position:fixed;inset:0" href="/done-reference" target="_blank">Reference</a>""")
+        if self.path == "/link-clicks":
+            return self.page("Links", """
+<style>h2{display:none}body{margin:0}a,button{display:block;width:300px;height:60px;margin:0}</style>
+<a href="/done-control">Control</a>
+<a href="/done-middle">Middle</a>
+<a href="/done-blank" target="_blank">Blank</a>
+<a href="/done-handled" onclick="event.preventDefault()">Handled</a>
+<a href="/done-child">Child</a>
+<a href="/done-detached">Window</a>
+<button onclick="window.open('/clicks/popup','login','width=480,height=350')">Sign in</button>
+<a href="/done-normal">Normal</a>
+<script>
+let events;
+onfocus = () => { if (document.title === 'popup 0 _') document.title = 'Returned'; };
+for (const type of ['mousedown', 'mouseup', 'click', 'auxclick']) {
+    addEventListener(type, e => {
+        if (type === 'mousedown') events = [];
+        events.push(type + (e.ctrlKey ? '+ctrl' : '') + (e.shiftKey ? '+shift' : ''));
+        if (type.endsWith('click')) document.title = events.join(' ');
+    });
+}
+</script>""")
         if self.path == "/mouse-buttons":
             return self.page("Mouse buttons", """
 <script>

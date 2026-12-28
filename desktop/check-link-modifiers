@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+current() { sql 'select current_id from session'; }
+click() { xdotool mousemove 400 "$1" sleep .15 "${@:2}"; }
+later() {
+    [[ $(current) == "$source_id" ]]
+    [[ $(sql "select count(*) from visits where parent_id='$source_id' and url='$url/done-$1'
+        and opened_at is null") == 1 ]]
+}
+opened() {
+    expect "$1"
+    [[ $(sql "select parent_id from visits join session on current_id=id
+        where opened_at is not null and later_at is null") == "$source_id" ]]
+}
+
+open_window "$url/link-clicks"
+expect Links
+source_id=$(current)
+click 260 keydown ctrl keydown shift click 1 keyup shift keyup ctrl
+expect 'mousedown+ctrl+shift mouseup+ctrl+shift click+ctrl+shift'
+[[ $(sql 'select count(*) from visits') == 1 ]]
+click 440 click 1
+expect 'popup 0 _'
+[[ $(sql 'select count(*) from visits') == 1 ]]
+"$V" key ctrl+w
+expect Returned
+
+click 320 keydown ctrl keydown shift click 1 keyup shift keyup ctrl
+opened child
+child=$(current)
+jq -e --arg root "$source_id" --arg child "$child" \
+    '.tabs[$root] | index($root) != null and index($child) != null' "$profile/sidebar.json"
+"$V" key ctrl+Tab
+expect 'mousedown+ctrl+shift mouseup+ctrl+shift click+ctrl+shift'
+[[ $(current) == "$source_id" ]]
+click 80 keydown ctrl click 1 keyup ctrl
+expect 'mousedown+ctrl mouseup+ctrl click+ctrl'
+later control
+click 140 click 2
+expect 'mousedown mouseup auxclick'
+later middle
+click 200 click 1
+expect 'mousedown mouseup click'
+later blank
+click 380 keydown shift click 1 keyup shift
+opened window
+window_id=$(current)
+popup=$(timeout 8 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' | head -1)
+xdotool windowmove "$popup" 640 100 windowfocus "$id"
+"$V" key ctrl+alt+Left
+expect 'mousedown+shift mouseup+shift click+shift'
+[[ $(current) == "$source_id" ]]
+click 500 click 1
+opened normal
+[[ $(sql 'select count(*) from visits where opened_at is null') == 3 ]]
+
+root=$source_id
+load "$url/link-clicks" Links
+source_id=$(current)
+click 380 keydown shift click 1 keyup shift
+expect 'mousedown+shift mouseup+shift click+shift'
+later detached
+
+xdotool windowfocus "$popup" mousemove --window "$popup" 120 200 sleep .3 \
+    keydown ctrl keydown shift click 1 keyup shift keyup ctrl
+for _ in {1..80}; do
+    child=$(sql "select id from visits where parent_id='$window_id' and url='$url/done-reference'
+        and opened_at is not null and later_at is null")
+    [[ -z $child ]] || break
+    sleep .15
+done
+[[ -n $child ]]
+[[ $(current) == "$source_id" ]]
+jq -e --arg root "$root" --arg child "$child" --arg parent "$window_id" \
+    '.tabs[$root] | index($parent) != null and index($child) != null' "$profile/sidebar.json"
+xdotool windowfocus "$id"
+close_window
+
+echo off > "$profile/experimental-page-windows"
+open_window "$url/link-clicks"
+expect Links
+source_id=$(current)
+click 380 keydown shift click 1 keyup shift
+expect 'mousedown+shift mouseup+shift click+shift'
+later detached
+if xdotool search --onlyvisible --name 'Canopy.*Page window' >/dev/null; then exit 1; fi
+close_window
