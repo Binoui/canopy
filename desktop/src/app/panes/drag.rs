@@ -224,36 +224,41 @@ impl Shell {
             {
                 return;
             }
-            if !s.dragging_tree(*drag) {
+            let tree = drag.source;
+            if !s.forest.tree(tree).is_some_and(|t| t.place.is_tab())
+                || (drag.sidebar && s.visible_page(drag.visit).is_none())
+            {
+                return;
+            }
+            if !drag.sidebar || !s.dragging_tree(*drag) {
                 if let Some(page) = s.forest.visit(drag.visit) {
                     let site = Site::new(page.url.clone(), page.label().into(), Some(page.id));
                     s.edit_pin(PinEdit::Add(Pin::Site(site)), cx);
                 }
                 return;
             }
-            let tree = drag.source;
-            if s.organization.layout.group(tree).is_none() {
-                match target {
-                    Some(Pin::Scope(PinScope::Session(id)))
-                        if s.pins.contains(PinScope::Session(id)) =>
-                    {
-                        if let Some(group) = s.organization.layout.session(id)
-                            && let Some(&member) = group.trees.first()
-                        {
-                            s.move_tree(tree, Some(member), cx);
-                        }
+            let layout = &s.organization.layout;
+            match &target {
+                Some(Pin::Scope(PinScope::Session(id))) => {
+                    if layout.group(tree).is_some() {
                         return;
                     }
-                    Some(Pin::Scope(PinScope::Tree(id)))
-                        if tree != id
-                            && s.pins.contains(PinScope::Tree(id))
-                            && s.organization.layout.group(id).is_none()
-                            && s.forest.tree(id).is_some() =>
+                    if s.pins.contains(PinScope::Session(*id))
+                        && let Some(group) = layout.session(*id)
+                        && let Some(&member) =
+                            group.trees.iter().find(|&&id| s.forest.tree(id).is_some())
                     {
-                        return s.offer_pin_group(tree, id, window.mouse_position(), cx);
+                        s.move_tree(tree, Some(member), cx);
+                    } else {
+                        s.notice("This session is no longer available.".into());
+                        cx.notify();
                     }
-                    _ => {}
+                    return;
                 }
+                Some(Pin::Scope(PinScope::Tree(id))) if tree != *id => {
+                    return s.offer_pin_group(tree, *id, window.mouse_position(), cx);
+                }
+                _ => {}
             }
             s.edit_pin(PinEdit::Add(Pin::Scope(PinScope::Tree(tree))), cx);
         }))

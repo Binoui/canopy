@@ -316,7 +316,7 @@ fn grouping_replaces_one_tile_and_session_resume_tracks_membership() -> Result<(
         [Entry::Tree(b), Entry::Tree(c)]
     );
     let mut next = layout.clone();
-    let changed = pins.group(&mut next, b, a).unwrap();
+    let changed = pins.group(&forest, &mut next, b, a).unwrap();
     assert!(layout.group(a).is_none());
     layout.update_sessions(&mut tree.browser, &next)?;
     pins.save(dir.path(), changed)?;
@@ -346,7 +346,7 @@ fn grouping_replaces_one_tile_and_session_resume_tracks_membership() -> Result<(
         [Entry::Tree(c)]
     );
     pins.edit(dir.path(), PinEdit::Remove(Pin::Scope(PinScope::Tree(a))))?;
-    assert!(pins.group(&mut next, c, a).is_none());
+    assert!(pins.group(&forest, &mut next, c, a).is_none());
     next.move_to(c, Some(a));
     assert_eq!(
         session.destination(&tree.browser, &forest, &next, |t| t.last_visit)?,
@@ -433,6 +433,10 @@ fn a_remote_member_neither_claims_a_site_nor_blocks_session_resume() -> Result<(
     open(&mut tree, "https://other.test/")?;
     let mut layout = Layout::default();
     layout.reconcile(&tree.forest()?);
+    let mut pins = Pins::default();
+    pins.edit(dir.path(), PinEdit::Add(Pin::Scope(PinScope::Tree(remote))))?;
+    let mut standalone = layout.clone();
+    assert!(pins.can_group(&tree.forest()?, &standalone, local, remote));
     layout.create(&[local, remote], "Project".into());
     let session = PinScope::Session(layout.group(remote).unwrap().id);
     rusqlite::Connection::open(&path)?.execute(
@@ -440,6 +444,12 @@ fn a_remote_member_neither_claims_a_site_nor_blocks_session_resume() -> Result<(
         [remote.root().to_string()],
     )?;
     let forest = tree.forest()?;
+    assert!(!pins.can_group(&forest, &standalone, local, remote));
+    assert!(
+        pins.group(&forest, &mut standalone, local, remote)
+            .is_none()
+    );
+    assert!(standalone.sessions().is_empty());
     let site = Site::new(
         web_url("https://remote.test/")?,
         "Remote".into(),
@@ -481,6 +491,64 @@ fn previews_leave_out_waiting_and_dismissed_links() -> Result<()> {
     assert_eq!(
         scope.preview_pages(&forest, &Layout::default(), |t| t.last_visit),
         [root.root(), child]
+    );
+    Ok(())
+}
+
+#[test]
+fn grouping_needs_two_open_standalone_trees_and_keeps_a_separate_source_pin() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut tree = Tree::open(Path::new(":memory:"))?;
+    let target = open(&mut tree, "https://target.test/")?;
+    let source = open(&mut tree, "https://source.test/")?;
+    let outside = open(&mut tree, "https://outside.test/")?;
+    let forest = tree.forest()?;
+    let mut layout = Layout::default();
+    layout.reconcile(&forest);
+    let mut pins = Pins::default();
+    let source_pin = Pin::Scope(PinScope::Tree(source));
+    pins.edit(dir.path(), PinEdit::Add(source_pin.clone()))?;
+    assert!(!pins.can_group(&forest, &layout, source, target));
+    pins.edit(dir.path(), PinEdit::Add(Pin::Scope(PinScope::Tree(target))))?;
+    assert!(!pins.can_group(&forest, &layout, target, target));
+    assert!(!pins.can_group(&forest, &Layout::default(), source, target));
+    assert!(pins.can_group(&forest, &layout, source, target));
+    for id in [target, source] {
+        tree.change(&tree.forest()?, Change::Close(id))?;
+        let closed = tree.forest()?;
+        assert!(!pins.can_group(&closed, &layout, source, target));
+        assert!(pins.group(&closed, &mut layout, source, target).is_none());
+        assert!(layout.sessions().is_empty());
+        tree.change(&closed, Change::Undo)?;
+    }
+    let forest = tree.forest()?;
+    let changed = pins.group(&forest, &mut layout, source, target).unwrap();
+    let session = PinScope::Session(layout.group(target).unwrap().id);
+    assert_eq!(changed, [source_pin.clone(), Pin::Scope(session)]);
+    assert!(!pins.can_group(&forest, &layout, outside, target));
+    assert!(!pins.can_group(&forest, &layout, source, target));
+    assert_eq!(
+        pins.entries(&forest, &layout, Some(outside), None),
+        [Entry::Tree(outside)]
+    );
+    assert!(
+        matches!(pins.entries(&forest, &layout, Some(source), None).first(), Some(Entry::Group(g)) if g.trees.contains(&source))
+    );
+    assert!(
+        matches!(pins.entries(&forest, &layout, Some(outside), Some(source)).first(), Some(Entry::Group(g)) if g.trees.contains(&source))
+    );
+    pins.save(dir.path(), changed)?;
+    assert_eq!(
+        Pins::load(dir.path()).items(),
+        [source_pin, Pin::Scope(session)]
+    );
+    assert_eq!(
+        pins.entries(&forest, &layout, Some(source), None),
+        [
+            Entry::Tree(target),
+            Entry::Tree(source),
+            Entry::Tree(outside)
+        ]
     );
     Ok(())
 }

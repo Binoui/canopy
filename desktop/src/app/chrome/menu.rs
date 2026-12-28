@@ -266,12 +266,20 @@ impl Shell {
         match key {
             Pin::Site(home) => menu.add("Open saved address", Action::SavedAddress(home.clone())),
             Pin::Scope(scope) => {
-                menu.add("Preview", Action::Preview(key.clone()));
+                if scope
+                    .title(&self.forest, &self.organization.layout)
+                    .is_some()
+                {
+                    menu.add("Preview", Action::Preview(key.clone()));
+                }
                 match *scope {
                     PinScope::Tree(id)
                         if self.forest.tree(id).is_some_and(|t| t.place.is_tab()) =>
                     {
                         menu.add("Tree options…", Action::TreeOptions(id, at));
+                        if self.organization.layout.group(id).is_some() {
+                            menu.add("Session options…", Action::SessionOptions(id, at));
+                        }
                     }
                     PinScope::Session(id) => {
                         if let Some(group) = self.organization.layout.session(id)
@@ -305,12 +313,27 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let mut menu = Menu::new(at.x.into(), at.y.into());
-        menu.add(
-            "Group both in a pinned session",
-            Action::GroupPins(source, target),
-        );
+        if self
+            .pins
+            .can_group(&self.forest, &self.organization.layout, source, target)
+        {
+            menu.add(
+                "Group both in a pinned session",
+                Action::GroupPins(source, target),
+            );
+        }
+        let scope = PinScope::Tree(source);
+        if !self.pins.contains(scope) {
+            menu.add(
+                "Pin separately",
+                Action::Pin(PinEdit::Add(Pin::Scope(scope))),
+            );
+        }
+        if menu.items.is_empty() {
+            return;
+        }
+        menu.selected = menu.items.len();
         menu.add("Cancel", Action::Cancel);
-        menu.selected = 1;
         self.menu = Some(menu);
         cx.notify();
     }
@@ -929,9 +952,17 @@ impl Shell {
         }
         let size = window.viewport_size();
         let c = colors(cx);
+        let grouping = match menu.items.first() {
+            Some((_, Action::GroupPins(source, target))) => self
+                .forest
+                .tree(*source)
+                .zip(self.forest.tree(*target))
+                .map(|(a, b)| format!("{} + {}", a.title, b.title)),
+            _ => None,
+        };
         let width: f32 = if menu.share.is_some() {
             288.
-        } else if menu.is_downloads() {
+        } else if menu.is_downloads() || grouping.is_some() {
             360.
         } else {
             248.
@@ -940,8 +971,9 @@ impl Shell {
         let height = (menu.active_downloads() as f32 * (DOWNLOAD_HEIGHT - 30.)
             + menu.items.len() as f32 * 30.
             + menu.dividers.len() as f32 * 9.
-            + 14.)
-            .min(f32::from(size.height));
+            + 14.
+            + if grouping.is_some() { 30. } else { 0. })
+        .min(f32::from(size.height));
         let (x, y) = menu.position;
         let x = x.min(f32::from(size.width) - width - EDGE).max(0.);
         let y = y.min(f32::from(size.height) - height - EDGE).max(0.);
@@ -961,6 +993,17 @@ impl Shell {
             .text_size(px(13.))
             .occlude()
             .when_some(menu.share.as_ref(), |s, share| s.child(share.header(cx)))
+            .when_some(grouping, |s, names| {
+                s.child(
+                    row()
+                        .h(px(30.))
+                        .flex_shrink_0()
+                        .px(px(9.))
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted))
+                        .child(label(names)),
+                )
+            })
             .children(menu.items.iter().enumerate().map(|(i, (title, action))| {
                 if let Action::CancelDownload(key, progress) = action {
                     let key = *key;

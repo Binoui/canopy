@@ -345,12 +345,16 @@ impl Pins {
                         selected.extend(group.trees.into_iter().map(Entry::Tree));
                     }
                 }
-                Entry::Group(group)
-                    if active.is_some_and(|id| {
-                        group.trees.contains(&id) && self.contains(PinScope::Tree(id))
-                    }) =>
-                {
-                    selected.push(Entry::Group(group))
+                Entry::Group(mut group) => {
+                    let pinned = |id| self.contains(PinScope::Tree(id));
+                    group
+                        .trees
+                        .retain(|&id| Some(id) == active || Some(id) == reveal || !pinned(id));
+                    if active.is_some_and(|id| group.trees.contains(&id) && pinned(id)) {
+                        selected.push(Entry::Group(group));
+                    } else if !group.trees.is_empty() {
+                        ordinary.push(Entry::Group(group));
+                    }
                 }
                 entry => ordinary.push(entry),
             }
@@ -385,8 +389,28 @@ impl Pins {
         Some(PinEdit::Move(key.clone(), self.items.get(target)?.key()))
     }
 
-    pub fn group(&self, layout: &mut Layout, source: TreeId, target: TreeId) -> Option<Vec<Pin>> {
-        if source == target || layout.group(source).is_some() || layout.group(target).is_some() {
+    pub fn can_group(
+        &self,
+        forest: &ForestProjection,
+        layout: &Layout,
+        source: TreeId,
+        target: TreeId,
+    ) -> bool {
+        if source == target || !self.contains(PinScope::Tree(target)) {
+            return false;
+        }
+        let rows = layout.rows(forest);
+        rows.contains(&Entry::Tree(source)) && rows.contains(&Entry::Tree(target))
+    }
+
+    pub fn group(
+        &self,
+        forest: &ForestProjection,
+        layout: &mut Layout,
+        source: TreeId,
+        target: TreeId,
+    ) -> Option<Vec<Pin>> {
+        if !self.can_group(forest, layout, source, target) {
             return None;
         }
         let index = self.index(&Pin::Scope(PinScope::Tree(target)))?;
@@ -472,6 +496,15 @@ impl Pins {
 impl Shell {
     pub(super) fn edit_pin(&mut self, edit: PinEdit, cx: &mut Context<Self>) {
         let Some(dir) = &self.dir else { return };
+        if let PinEdit::Add(Pin::Scope(scope)) = &edit
+            && scope
+                .title(&self.forest, &self.organization.layout)
+                .is_none()
+        {
+            self.notice("This pin is no longer available.".into());
+            cx.notify();
+            return;
+        }
         let structural = !matches!(edit, PinEdit::Bind(..));
         match self.pins.edit(dir, edit) {
             Ok(index) => {

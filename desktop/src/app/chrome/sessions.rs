@@ -183,13 +183,6 @@ impl Shell {
                 }
             };
             for tree in trees {
-                if destination.is_some()
-                    && Some(tree) != active
-                    && Some(tree) != reveal
-                    && self.pins.contains(PinScope::Tree(tree))
-                {
-                    continue;
-                }
                 let count = self.organization.visible_tabs(tree).count();
                 if count == 0 {
                     rows.push(RailRow::Hidden(tree));
@@ -597,14 +590,19 @@ impl Shell {
         target: TreeId,
         cx: &mut Context<Self>,
     ) {
-        if self.is_private()
-            || !self.forest.tree(source).is_some_and(|t| t.place.is_tab())
-            || self.forest.tree(target).is_none()
-        {
+        if self.is_private() {
             return;
         }
         let mut next = self.organization.clone();
-        let Some(pins) = self.pins.group(&mut next.layout, source, target) else {
+        let Some(pins) = self
+            .pins
+            .group(&self.forest, &mut next.layout, source, target)
+        else {
+            self.notice(
+                "These trees can no longer be grouped. Both must be open and outside a session."
+                    .into(),
+            );
+            cx.notify();
             return;
         };
         self.save_sidebar_edit(next, Some("Session created"), Some(pins), cx);
@@ -659,8 +657,8 @@ impl Shell {
             let old = std::mem::replace(&mut self.organization, next);
             self.organization_notice(undo, old, None, previous, cx);
             self.rebuild_column();
-            if let Mode::Row { id, .. } = self.mode
-                && !self.column.rows.contains(&id)
+            if matches!(self.mode, Mode::Row { id, .. } if !self.column.rows.contains(&id))
+                || matches!(&self.mode, Mode::Pin(key) if self.pins.index(key).is_none())
             {
                 self.mode = Mode::Read;
             }
