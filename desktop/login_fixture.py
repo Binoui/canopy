@@ -583,9 +583,9 @@ h2 {display:none}
 <button onclick="window.open('/dialogs','login','width=440,height=520')">Sign in</button>
 <button onclick="alert('One line of a long message.\\n'.repeat(500))">Long</button>
 </nav>
-<iframe style="position:fixed;top:60px;left:255px;border:0" src="http://localhost:PORT/frame"></iframe>
+<iframe style="position:fixed;top:60px;left:255px;border:0" src="http://localhost:PORT/dialog-frame"></iframe>
 """.replace('PORT', str(self.server.server_port)))
-        if self.path == "/frame":
+        if self.path == "/dialog-frame":
             return self.page("Frame", """<button style="position:fixed;inset:0"
 onclick="alert('From the frame')">Frame</button>""")
         if self.path == "/draft":
