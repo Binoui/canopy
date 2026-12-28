@@ -1504,8 +1504,8 @@ impl Shell {
                 self.download_started(id, name, url);
                 return Ok(());
             }
-            Event::Downloaded { id, complete } => {
-                self.download_finished(id, complete, cx);
+            Event::DownloadUpdate { id, state } => {
+                self.download_updated(id, state, cx);
                 return Ok(());
             }
             Event::BlockedPost { document, entry }
@@ -2421,6 +2421,9 @@ impl Shell {
         }
         if matches!(self.mode, Mode::Read) && !ctrl && !alt && self.permission_key(event) {
             return;
+        }
+        if ctrl && !alt && key == "j" && (self.page_input().is_some() || self.page.downloading()) {
+            return self.open_downloads(cx);
         }
         if self.page_input().is_some() && self.reading_key(event, cx) {
             return;

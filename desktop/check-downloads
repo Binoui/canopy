@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" TMPDIR="$RUN"
+mkdir -p "$RUN/files"
+echo "XDG_DOWNLOAD_DIR=\"$RUN/files\"" > "$XDG_CONFIG_HOME/user-dirs.dirs"
+open_window "$url/downloads"
+expect Downloads
+origin=$(sql 'select current_id from session')
+
+wait_for() {
+    for _ in {1..100}; do
+        if "$@"; then return; fi
+        sleep .1
+    done
+    "$V" shot failed window
+    echo "Timed out waiting for $*" >&2
+    exit 1
+}
+saved() { [[ $(sql 'select count(*) from downloads') == "$1" ]]; }
+incoming() { [[ $(find "$RUN" -path '*/canopy-incoming-*/*' -type f | wc -l) == "$1" ]]; }
+
+"$V" click 367 115
+wait_for test -f "$RUN/port.known"
+wait_for incoming 1
+"$V" click 367 171
+wait_for test -f "$RUN/port.unknown"
+wait_for incoming 2
+"$V" key ctrl+j
+"$V" shot initial window
+touch "$RUN/port.advance"
+sleep 1
+"$V" shot progress window
+saved 0
+[[ -z $(ls -A "$RUN/files") ]]
+"$V" click 1220 118
+wait_for incoming 1
+"$V" shot canceled window
+"$V" key ctrl+j
+"$V" shot remaining window
+touch "$RUN/port.finish"
+wait_for saved 1
+wait_for incoming 0
+python3 - "$RUN/files/report.txt" <<'PYTHON'
+from pathlib import Path
+import sys
+assert Path(sys.argv[1]).read_bytes() == b"A" * (256 * 1024)
+PYTHON
+echo 'PASS only the selected download was canceled'
+
+"$V" click 367 227
+wait_for saved 2
+[[ $(cat "$RUN/files/report (1).txt") == 'Canopy download' ]]
+[[ $(sql "select count(*) from downloads where visit_id='$origin'") == 2 ]]
+"$V" key ctrl+j
+"$V" shot history window
+"$V" key Escape
+"$V" click 367 283
+sleep 1
+"$V" shot interrupted window
+saved 2
+[[ $(ls -A "$RUN/files" | wc -l) == 2 ]]
+close_window
+echo 'PASS the next file kept both copies and the interrupted download left no file or history'

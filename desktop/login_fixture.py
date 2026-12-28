@@ -658,6 +658,35 @@ function probe() {
             self.end_headers()
             self.wfile.write(f"window.{name}=true".encode())
             return
+        if self.path == "/downloads":
+            self.page("Downloads", """
+<style>h2{display:none}a{display:block;height:56px}</style>
+<a href="/known">Known size</a>
+<a href="/unknown">Unknown size</a>
+<a href="/file">Next file</a>
+<a href="/broken">Interrupted</a>""")
+            return
+        if self.path in ("/known", "/unknown"):
+            known = self.path == "/known"
+            self.send_response(200)
+            self.send_header("Content-Disposition", 'attachment; filename="report.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+            if known:
+                self.send_header("Content-Length", str(256 * 1024))
+            self.end_headers()
+            port = Path(sys.argv[1])
+            try:
+                self.wfile.write((b"A" if known else b"B") * 65536)
+                port.with_suffix("." + self.path[1:]).touch()
+                for gate, count in [(".advance", 65536), (".finish", 131072)]:
+                    for _ in range(600):
+                        if port.with_suffix(gate).exists():
+                            break
+                        sleep(.05)
+                    self.wfile.write((b"A" if known else b"B") * count)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         if self.path == "/slow-file":
             self.send_response(200)
             self.send_header("Content-Disposition", 'attachment; filename="live.txt"')

@@ -5,9 +5,10 @@ use canopy::{
     browser::{Browser, VisitId},
     download::{Staging, file_name},
 };
+use canopy_desktop::page::DownloadState;
 use gpui::{AppContext, Context};
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{BTreeMap, btree_map::Entry},
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -18,18 +19,37 @@ use url::Url;
 
 pub(crate) struct Transfers {
     incoming: tempfile::TempDir,
-    active: HashMap<u32, Transfer>,
+    active: BTreeMap<u32, Transfer>,
 }
 
 struct Transfer {
     visit: Option<VisitId>,
     source: Option<Url>,
     name: String,
+    received: u64,
+    total: Option<u64>,
+}
+
+enum Finished {
+    Save(Transfer, File),
+    Canceled(String),
+    Interrupted(String),
 }
 
 impl Transfers {
     pub(crate) fn is_active(&self) -> bool {
         !self.active.is_empty()
+    }
+
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (u32, &str, String)> {
+        self.active.iter().map(|(&id, transfer)| {
+            let received = bytes(transfer.received);
+            let progress = match transfer.total {
+                Some(total) => format!("{received} of {}", bytes(total)),
+                None => received,
+            };
+            (id, transfer.name.as_str(), progress)
+        })
     }
 
     pub(crate) fn attach(command: &mut Command) -> Result<Self> {
@@ -40,7 +60,7 @@ impl Transfers {
         command.env("CANOPY_INCOMING_DIR", incoming.path().canonicalize()?);
         Ok(Self {
             incoming,
-            active: HashMap::new(),
+            active: BTreeMap::new(),
         })
     }
 
@@ -60,20 +80,34 @@ impl Transfers {
                 .and_then(|s| web_url(s).ok())
                 .filter(|url| url.username().is_empty() && url.password().is_none()),
             name: file_name(name),
+            received: 0,
+            total: None,
         });
         Some(&transfer.name)
     }
 
-    fn finish(&mut self, id: u32, complete: bool) -> Result<Option<(Transfer, File)>> {
-        let Some(transfer) = self.active.remove(&id) else {
+    fn update(&mut self, id: u32, state: DownloadState) -> Result<Option<Finished>> {
+        let Entry::Occupied(mut entry) = self.active.entry(id) else {
             return Ok(None);
         };
+        if let DownloadState::Progress { received, total } = state {
+            let transfer = entry.get_mut();
+            transfer.received = received;
+            transfer.total = (total > 0).then_some(total);
+            return Ok(None);
+        }
+        let mut transfer = entry.remove();
         let path = self.incoming.path().join(id.to_string());
-        if !complete {
+        let DownloadState::Complete { received } = state else {
             let _ = fs::remove_file(&path);
             let _ = fs::remove_file(path.with_extension("crdownload"));
-            anyhow::bail!("The transfer of {} was interrupted.", transfer.name);
-        }
+            return Ok(Some(if state == DownloadState::Canceled {
+                Finished::Canceled(transfer.name)
+            } else {
+                Finished::Interrupted(transfer.name)
+            }));
+        };
+        transfer.received = received;
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -82,15 +116,24 @@ impl Transfers {
         let file = file?;
         let meta = file.metadata()?;
         ensure!(meta.is_file() && meta.nlink() == 0, "Invalid download file");
-        Ok(Some((transfer, file)))
+        ensure!(meta.len() == received, "Incomplete download file");
+        Ok(Some(Finished::Save(transfer, file)))
     }
 }
 
-fn publish(file: File, directory: &Path, name: &str) -> Result<(PathBuf, u64)> {
-    let size = file.metadata()?.len();
+fn bytes(count: u64) -> String {
+    for (unit, size) in [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)] {
+        if count >= size {
+            return format!("{:.1} {unit}", count as f64 / size as f64);
+        }
+    }
+    format!("{count} B")
+}
+
+fn publish(file: File, directory: &Path, name: &str, size: u64) -> Result<(PathBuf, u64)> {
     let staging = Staging::new(directory)?;
     let mut output = File::create_new(staging.file())?;
-    let copied = io::copy(&mut file.take(size + 1), &mut output)?;
+    let copied = io::copy(&mut file.take(size.saturating_add(1)), &mut output)?;
     ensure!(copied == size, "The download changed while saving");
     Ok((staging.publish(name)?, copied))
 }
@@ -124,22 +167,35 @@ impl Shell {
         {
             let message = format!("Downloading {name}");
             self.notice(message);
+            self.refresh_downloads();
         }
     }
 
-    pub(crate) fn download_finished(&mut self, id: u32, complete: bool, cx: &mut Context<Self>) {
+    pub(crate) fn download_updated(
+        &mut self,
+        id: u32,
+        state: DownloadState,
+        cx: &mut Context<Self>,
+    ) {
         let Some(run) = self.page.run() else { return };
-        let (transfer, file) = match run.transfers.finish(id, complete) {
-            Ok(Some(transfer)) => transfer,
+        let update = run.transfers.update(id, state);
+        self.refresh_downloads();
+        let (transfer, file) = match update {
+            Ok(Some(Finished::Save(transfer, file))) => (transfer, file),
+            Ok(Some(Finished::Canceled(name))) => return self.notice(format!("Canceled {name}")),
+            Ok(Some(Finished::Interrupted(name))) => {
+                return self.notice(format!("Download interrupted. {name}"));
+            }
             Ok(None) => return,
             Err(error) => return self.notice(format!("Download failed. {error}")),
         };
         let name = transfer.name.clone();
+        let size = transfer.received;
         let save = cx.background_spawn(async move {
             let directory = dirs::download_dir()
                 .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
                 .context("No Downloads folder is configured")?;
-            publish(file, &directory, &name)
+            publish(file, &directory, &name, size)
         });
         cx.spawn(async move |this, cx| {
             let saved = save.await;
@@ -168,6 +224,15 @@ mod tests {
         Ok(tree.forest()?.current().unwrap())
     }
 
+    fn completed(transfers: &mut Transfers, id: u32, received: u64) -> Result<(Transfer, File)> {
+        let Some(Finished::Save(transfer, file)) =
+            transfers.update(id, DownloadState::Complete { received })?
+        else {
+            anyhow::bail!("Expected a completed download")
+        };
+        Ok((transfer, file))
+    }
+
     #[test]
     fn concurrent_downloads_keep_their_starting_visits_and_never_overwrite_files() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
@@ -189,10 +254,19 @@ mod tests {
         for (id, bytes) in [(9, "second"), (7, "first")] {
             assert!(transfers.is_active());
             fs::write(transfers.incoming.path().join(id.to_string()), bytes)?;
-            let (transfer, file) = transfers.finish(id, true)?.unwrap();
-            let saved = publish(file, folder, &transfer.name);
+            let (transfer, file) = completed(&mut transfers, id, bytes.len() as u64)?;
+            let saved = publish(file, folder, &transfer.name, transfer.received);
             transfer.record(&mut tree.browser, saved);
-            assert!(transfers.finish(id, true)?.is_none());
+            assert!(
+                transfers
+                    .update(
+                        id,
+                        DownloadState::Complete {
+                            received: bytes.len() as u64
+                        }
+                    )?
+                    .is_none()
+            );
         }
         assert!(!transfers.is_active());
 
@@ -213,6 +287,76 @@ mod tests {
     }
 
     #[test]
+    fn cancel_only_removes_the_selected_transfer_in_its_helper() -> Result<()> {
+        let mut first = Transfers::attach(&mut Command::new("cef/helper"))?;
+        let mut second = Transfers::attach(&mut Command::new("cef/helper"))?;
+        for transfers in [&mut first, &mut second] {
+            transfers.start(7, None, "file", None);
+            transfers.update(
+                7,
+                DownloadState::Progress {
+                    received: 5 << 30,
+                    total: 0,
+                },
+            )?;
+        }
+        first.start(8, None, "file", None);
+        first.update(
+            8,
+            DownloadState::Progress {
+                received: 128 << 10,
+                total: 256 << 10,
+            },
+        )?;
+        assert_eq!(
+            first.rows().collect::<Vec<_>>(),
+            [
+                (7, "file", "5.0 GiB".to_owned()),
+                (8, "file", "128.0 KiB of 256.0 KiB".to_owned()),
+            ]
+        );
+        fs::write(first.incoming.path().join("7.crdownload"), b"partial")?;
+        fs::write(first.incoming.path().join("7"), b"partial")?;
+        assert!(matches!(
+            first.update(7, DownloadState::Canceled)?,
+            Some(Finished::Canceled(_))
+        ));
+        assert_eq!(fs::read_dir(first.incoming.path())?.count(), 0);
+        assert!(
+            first
+                .update(7, DownloadState::Complete { received: 7 })?
+                .is_none()
+        );
+        assert_eq!(first.rows().next().unwrap().0, 8);
+        assert_eq!(second.rows().next().unwrap().0, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn a_short_staging_file_cannot_be_published() -> Result<()> {
+        let mut transfers = Transfers::attach(&mut Command::new("cef/helper"))?;
+        transfers.start(1, None, "file", None);
+        fs::write(transfers.incoming.path().join("1"), b"truncated")?;
+        assert!(
+            transfers
+                .update(1, DownloadState::Complete { received: 10 })
+                .is_err()
+        );
+        assert!(!transfers.is_active());
+        assert_eq!(fs::read_dir(transfers.incoming.path())?.count(), 0);
+
+        let directory = tempfile::tempdir()?;
+        transfers.start(2, None, "file", None);
+        let mut writer = File::create(transfers.incoming.path().join("2"))?;
+        io::Write::write_all(&mut writer, b"complete")?;
+        let (transfer, file) = completed(&mut transfers, 2, 8)?;
+        writer.set_len(3)?;
+        assert!(publish(file, directory.path(), &transfer.name, transfer.received).is_err());
+        assert_eq!(fs::read_dir(directory.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn an_attachment_without_a_page_saves_without_creating_a_visit() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
         let source = "https://a.test/file";
@@ -222,8 +366,8 @@ mod tests {
         transfers.start(1, tree.forest()?.current(), "file", Some(source));
         fs::write(transfers.incoming.path().join("1"), b"contents")?;
         let folder = tempfile::tempdir()?;
-        let (transfer, file) = transfers.finish(1, true)?.unwrap();
-        let saved = publish(file, folder.path(), &transfer.name);
+        let (transfer, file) = completed(&mut transfers, 1, 8)?;
+        let saved = publish(file, folder.path(), &transfer.name, transfer.received);
         transfer.record(&mut tree.browser, saved);
         assert_eq!(fs::read(folder.path().join("file"))?, b"contents");
         assert!(tree.forest()?.tabs().is_empty());
@@ -243,12 +387,19 @@ mod tests {
         let _socket = std::os::unix::net::UnixListener::bind(incoming.join("3"))?;
         for id in 1..=3 {
             transfers.start(id, None, "file", None);
-            assert!(transfers.finish(id, true).is_err());
+            assert!(
+                transfers
+                    .update(id, DownloadState::Complete { received: 7 })
+                    .is_err()
+            );
         }
         assert_eq!(fs::read(outside.path())?, b"private");
         transfers.start(4, None, "partial", None);
         fs::write(incoming.join("4.crdownload"), b"partial")?;
-        assert!(transfers.finish(4, false).is_err());
+        assert!(matches!(
+            transfers.update(4, DownloadState::Interrupted)?,
+            Some(Finished::Interrupted(_))
+        ));
         assert_eq!(fs::read_dir(&incoming)?.count(), 0);
         fs::write(incoming.join("abandoned"), b"leftover")?;
         drop(transfers);
