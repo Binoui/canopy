@@ -22,6 +22,8 @@ If a site warns you about unsaved changes, choose **Stay** to keep editing. Choo
 
 Click **+** above the tabs or press **Ctrl+N** to start a fresh tree. Point at a tree and click its **+** to add a branch there. **Ctrl+T** adds a branch to the current tree. Both shortcuts open **New page**. Switch between them to change the destination without losing your search.
 
+**Ctrl+Shift+click** opens a link in a new tab under the current page and switches to it. **Shift+click** opens the link in a separate window. If **Page windows** is off or a reference occupies the extra pane, the link goes to **Later**.
+
 Middle-click or **Ctrl+click** a link to open a linked tab in the background. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened.
 
 The page you are reading stays in front, and a small window at the top right lists the tree's waiting pages. It folds after a few seconds into a button with their icons and a count. Point at the button to see the list again:
@@ -107,13 +109,15 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+F**, **Enter**, **Shift+Enter** | Find text and move between matches. Use **F3** or **Ctrl+G** to continue searching. **Esc** closes Find. |
 | **Ctrl++**, **Ctrl+−**, **Ctrl+0**, **Ctrl+wheel** | Zoom in, zoom out or reset. Canopy remembers the size for each scheme, host and port. |
 | **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire tree. |
-| **Ctrl+J** | Show this visit’s downloads. Choose a filename to open it or its details to open the folder. |
+| **Ctrl+J** | Check progress or cancel an active download. For files saved during this visit, choose a filename to open it or its details to open the folder. |
 | **Ctrl+,** or the sliders below the tabs | Open Settings and privacy. |
 | **Ctrl+Shift+S** or **…** then **Sync** | Create or enter a sync code, sign in with email, or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
 | **Alt+Right**, **Alt+Left** in History | Expand or collapse the selected tree. Use Up and Down to select a page, then Enter to reopen it. |
 | **Shift+Delete** in History | Delete the selected page, branch or tree. Release Shift between deletions. |
-| **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go Back, go Forward, reload or quit. |
+| **Alt+Left**, **Alt+Right**, **Ctrl+Q** | Go Back, go Forward or quit. |
+| **Ctrl+R** or **F5** | Reload the focused page. |
+| **Ctrl+Shift+R**, **Ctrl+F5** or **Shift+F5** | Reload the focused page without using the cache. |
 
 In **History**, search by page title or URL, or click the arrow beside a closed tree to see its pages. **Delete page** removes just that visit. **Delete branch** also removes every page opened from it. **Delete tree** removes the entire tree. **Undo** restores the last deletion until you leave History or delete something else. Bookmarks and downloaded files stay in place.
 
@@ -333,6 +337,8 @@ Run `desktop/check-presentation` with Python Xlib to check for blank frames acro
 
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
+Run `desktop/check-hard-refresh` to compare normal and hard reloads with a cacheable script. It also checks scroll position, visit identity, pane focus, form submissions and the leave prompt.
+
 Run `desktop/check-page-drag` for sidebar drops, cancellation, title drags, and the **Move page…** menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
 
 Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
@@ -355,6 +361,8 @@ Run `desktop/check-input` to check French dead keys, held keys, shortcuts and pl
 
 Run `desktop/check-clicks` to check right and middle drags, simultaneous buttons, release outside the page and on focus changes, and single, double and triple clicks in pages and popups.
 
+Run `desktop/check-downloads` to cancel one of two active downloads with the same name and check the saved files and visit history.
+
 Run `desktop/check-everyday` for the private browser test. It checks visible Find highlights, site zoom, context menus, downloaded bytes and visit history, sign-in popups, mute and permission choices. It captures the PCM sent to a test player without using your speakers.
 
 Run `desktop/check-tree` to test the window against local pages. It uses the repository's desktop verification helper, Xvfb, xdotool, ImageMagick and sqlite3. It checks Back, restart, reopened branches, reload, failed requests, session switching, search by keyboard and mouse, bookmarks, notes, History and undo. It also checks saved text, bookmark placement and whether Escape reaches the page. It compares the saved visit IDs, parents, titles and URLs before and after reopening the branches. The temporary profile is removed on exit.
@@ -375,7 +383,9 @@ Run `desktop/check-passwords` to check CSV confirmation, file permissions and pa
 
 ## CEF protocol
 
-Both desktops use the shared Rust palette, tab summaries and session page order. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load, including an explicit reload, it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
+Both desktops use the shared Rust palette, tab summaries and session page order. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
+
+To reload a live document, the window sends `reload <request> <document> <scroll-y> <url>` or `hard-reload` with the same arguments. The helper registers the request first. A hard reload bypasses the cache when the visible entry matches the committed GET. Otherwise the helper loads the saved URL with a GET to avoid resubmitting a form.
 
 Before Chromium starts, Canopy reads site icons from the selected profile’s Chromium and WebKit databases. It groups icons by the page’s origin. Opening New page does not contact the bookmarked sites.
 

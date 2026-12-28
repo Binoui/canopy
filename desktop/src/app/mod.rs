@@ -42,7 +42,7 @@ use palette::{HistoryAction, Palette, Presentation, Scope};
 
 use address::Address;
 use anyhow::{Context as _, Result, bail, ensure};
-use canopy_desktop::page::{EntryId, Event, Page, Update};
+use canopy_desktop::page::{EntryId, Event, LinkDestination, Page, Update};
 use canopy_desktop::profile::Profile;
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -455,8 +455,17 @@ impl Load {
             } => {
                 format!("traverse {id} {document} {} {}", entry.0, u8::from(post))
             }
-            Target::Reload { document, scroll } => {
-                format!("reload {id} {document} {scroll} {}", self.url)
+            Target::Reload {
+                document,
+                scroll,
+                bypass_cache,
+            } => {
+                let command = if bypass_cache {
+                    "hard-reload"
+                } else {
+                    "reload"
+                };
+                format!("{command} {id} {document} {scroll} {}", self.url)
             }
             Target::Load { scroll } => format!("open {id} {scroll} {}", self.url),
             Target::Fragment => format!("load {id} {}", self.url),
@@ -1180,9 +1189,9 @@ impl Shell {
                             Err(error) => return self.failure(error.to_string(), cx),
                         }
                     }
-                    Target::Reload { document, scroll } if self.document != Some(document) => {
-                        Target::Load { scroll }
-                    }
+                    Target::Reload {
+                        document, scroll, ..
+                    } if self.document != Some(document) => Target::Load { scroll },
                     Target::Fragment if self.document.is_none_or(|doc| self.keep_live(doc)) => {
                         Target::Load { scroll: 0 }
                     }
@@ -1508,8 +1517,8 @@ impl Shell {
                 self.download_started(id, name, url);
                 return Ok(());
             }
-            Event::Downloaded { id, complete } => {
-                self.download_finished(id, complete, cx);
+            Event::DownloadUpdate { id, state } => {
+                self.download_updated(id, state, cx);
                 return Ok(());
             }
             Event::BlockedPost { document, entry }
@@ -1532,7 +1541,11 @@ impl Shell {
                 && self.document == Some(document)
                 && let Target::Load { scroll } = self.tree.missing_document()? =>
             {
-                return self.retry(Target::Reload { document, scroll });
+                return self.retry(Target::Reload {
+                    document,
+                    scroll,
+                    bypass_cache: false,
+                });
             }
             // Chromium aborts a navigation before handing an attachment to the download handler.
             Event::Failed {
@@ -1792,10 +1805,34 @@ impl Shell {
                 document,
                 url,
                 text,
-            } if self.document == Some(document) && self.loading.is_none() => {
-                if let Ok(url) = canopy::address::web_url(&url) {
-                    let visit = self.tree.queue_link(url, &text)?;
-                    self.queued(visit, true, cx)?;
+                destination,
+            } => {
+                let Some(view) = Self::reading(
+                    self.document.filter(|_| self.loading.is_none()),
+                    &self.tree.view,
+                    &self.panes,
+                    document,
+                ) else {
+                    return Ok(());
+                };
+                let (Some(source), Ok(url)) = (view.current(), canopy::address::web_url(&url))
+                else {
+                    return Ok(());
+                };
+                let focused = self.popup.is_none() && self.page_input() == Some(document);
+                match destination {
+                    LinkDestination::Child if focused => {
+                        self.page_command(Act::NewChild(url, source.visit), cx);
+                    }
+                    LinkDestination::Window
+                        if focused && self.panes.enabled && self.panes.reference.is_none() =>
+                    {
+                        self.place_link(source.visit, url, panes::Placement::Window, cx);
+                    }
+                    _ => {
+                        let visit = view.queue(&mut self.tree.browser, url, &text)?;
+                        self.queued(visit, true, cx)?;
+                    }
                 }
                 return Ok(());
             }
@@ -2471,6 +2508,9 @@ impl Shell {
         if matches!(self.mode, Mode::Read) && !ctrl && !alt && self.permission_key(event) {
             return;
         }
+        if ctrl && !alt && key == "j" && (self.page_input().is_some() || self.page.downloading()) {
+            return self.open_downloads(cx);
+        }
         if self.page_input().is_some() && self.reading_key(event, cx) {
             return;
         }
@@ -2693,7 +2733,10 @@ impl Shell {
             return;
         }
         match (ctrl, alt, key) {
-            (true, false, "r") | (_, false, "f5") => return self.page_command(Act::Reload, cx),
+            (true, false, "r") | (_, false, "f5") => {
+                let hard = shift || (ctrl && key == "f5");
+                return self.page_command(if hard { Act::HardReload } else { Act::Reload }, cx);
+            }
             (false, true, "left") => return self.page_command(Act::Back, cx),
             (false, true, "right") => return self.page_command(Act::Forward, cx),
             (false, true, "up" | "down") => {

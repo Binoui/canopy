@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+current() { sql 'select current_id from session'; }
+refresh() {
+    echo "$2" > "$RUN/port.version"
+    "$V" key "$1"
+    expect "Page $2 script $3"
+    [[ $(current) == "$original" && $(sql 'select count(*) from visits') == 1 ]]
+}
+
+echo 1 > "$RUN/port.version"
+open_window "$url/reload"
+expect 'Page 1 script 1'
+original=$(current)
+refresh ctrl+r 2 1
+refresh F5 3 1
+"$V" wheel 780 470 down 6
+"$V" click 780 470
+for _ in {1..60}; do
+    y=$(sql "select scroll_y from visits where id='$original'")
+    [[ $y -gt 0 && $(state) == "Scroll $y history 1" ]] && break
+    sleep .1
+done
+[[ $y -gt 0 ]]
+expect "Scroll $y history 1"
+refresh ctrl+shift+r 4 4
+refresh ctrl+F5 5 5
+refresh shift+F5 6 6
+"$V" click 780 470
+expect "Scroll $y history 1"
+[[ $(sql "select count(*) from visit_events where kind='reload' and visit_id='$original'") == 5 ]]
+echo 'PASS five reloads kept one visit and its scroll position'
+
+"$V" key ctrl+alt+f
+load "$url/target" Target
+main=$(current)
+"$V" click 995 357
+echo 7 > "$RUN/port.version"
+"$V" key ctrl+shift+r
+for _ in {1..60}; do
+    [[ $(sql "select title from visits where id='$original'") == 'Page 7 script 7' ]] && break
+    sleep .1
+done
+[[ $(sql "select title from visits where id='$original'") == 'Page 7 script 7' ]]
+[[ $(current) == "$main" && $(state) == Target ]]
+echo 'PASS hard refresh followed focus into the floating page'
+"$V" key ctrl+w
+
+load "$url/recovery" GET
+"$V" click 385 157
+expect POST
+"$V" key ctrl+F5
+expect GET
+[[ $(cat "$RUN/port.requests") == $'GET\nPOST\nGET' ]]
+echo 'PASS hard refresh did not resubmit the form'
+
+load "$url/draft" Draft
+"$V" key Tab
+"$V" type draft
+expect draft
+"$V" key shift+F5
+"$V" shot leave window
+"$V" key Escape
+"$V" type x
+expect draftx
+"$V" key shift+F5
+"$V" key Return
+expect Draft
+echo 'PASS Stay kept the draft and Reload discarded it'
+close_window

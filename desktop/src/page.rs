@@ -130,6 +130,43 @@ pub enum Leaving {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkDestination {
+    #[default]
+    Later,
+    Child,
+    Window,
+}
+
+#[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum DownloadState {
+    Progress {
+        #[serde(deserialize_with = "decimal")]
+        received: u64,
+        #[serde(deserialize_with = "decimal")]
+        total: u64,
+    },
+    Complete {
+        #[serde(deserialize_with = "decimal")]
+        received: u64,
+    },
+    Canceled,
+    Interrupted,
+}
+
+// CEF dictionary integers are signed 32-bit. Keep counts and unsigned IDs exact.
+fn decimal<'de, D, T>(input: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    let value: String = serde::Deserialize::deserialize(input)?;
+    value.parse().map_err(serde::de::Error::custom)
+}
+
 #[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthOwner {
@@ -246,13 +283,16 @@ pub enum Event {
         multiple: bool,
     },
     Download {
+        #[serde(deserialize_with = "decimal")]
         id: u32,
         name: String,
         url: Option<String>,
     },
-    Downloaded {
+    DownloadUpdate {
+        #[serde(deserialize_with = "decimal")]
         id: u32,
-        complete: bool,
+        #[serde(flatten)]
+        state: DownloadState,
     },
     Fields {
         document: u32,
@@ -307,6 +347,8 @@ pub enum Event {
     Queue {
         document: u32,
         url: String,
+        #[serde(default)]
+        destination: LinkDestination,
         #[serde(default)]
         text: String,
     },
@@ -762,6 +804,22 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn download_progress_keeps_exact_counts_above_the_json_double_precision_limit() {
+        let json = r#"{"event":"downloadupdate","id":"4294967295","state":"progress",
+            "received":"9007199254740993","total":"9007199254740995"}"#;
+        assert_eq!(
+            serde_json::from_str::<Event>(json).unwrap(),
+            Event::DownloadUpdate {
+                id: u32::MAX,
+                state: DownloadState::Progress {
+                    received: 9_007_199_254_740_993,
+                    total: 9_007_199_254_740_995,
+                },
+            }
+        );
     }
 
     #[test]

@@ -121,6 +121,20 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
 <a style="top:60px; left:700px" href="/waiting/landed?corner">Corner</a>""")
 
     def do_GET(self):
+        if self.path in ("/reload", "/reload.js"):
+            version = int(Path(sys.argv[1]).with_suffix(".version").read_text())
+            if self.path == "/reload":
+                return self.page(f"Page {version}", """
+<style>body{height:4000px}</style>
+<script src="/reload.js"></script>
+<script>onclick = () => document.title = 'Scroll ' + scrollY + ' history ' + history.length</script>""")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript")
+            self.send_header("Cache-Control", "max-age=3600")
+            self.end_headers()
+            self.wfile.write(f"""document.title += ' script {version}';
+document.querySelector('h2').textContent = document.title;""".encode())
+            return
         if self.path.startswith("/waiting"):
             return self.waiting()
         if self.path == "/fullscreen":
@@ -247,6 +261,31 @@ note.addEventListener('compositionend', () => { ends++; report(); });
 note.onfocus = secret.onfocus = report;
 </script>""")
             return
+        if self.path == "/done-detached":
+            return self.page("window", """
+<a style="position:fixed;inset:0" href="/done-reference" target="_blank">Reference</a>""")
+        if self.path == "/link-clicks":
+            return self.page("Links", """
+<style>h2{display:none}body{margin:0}a,button{display:block;width:300px;height:60px;margin:0}</style>
+<a href="/done-control">Control</a>
+<a href="/done-middle">Middle</a>
+<a href="/done-blank" target="_blank">Blank</a>
+<a href="/done-handled" onclick="event.preventDefault()">Handled</a>
+<a href="/done-child">Child</a>
+<a href="/done-detached">Window</a>
+<button onclick="window.open('/clicks/popup','login','width=480,height=350')">Sign in</button>
+<a href="/done-normal">Normal</a>
+<script>
+let events;
+onfocus = () => { if (document.title === 'popup 0 _') document.title = 'Returned'; };
+for (const type of ['mousedown', 'mouseup', 'click', 'auxclick']) {
+    addEventListener(type, e => {
+        if (type === 'mousedown') events = [];
+        events.push(type + (e.ctrlKey ? '+ctrl' : '') + (e.shiftKey ? '+shift' : ''));
+        if (type.endsWith('click')) document.title = events.join(' ');
+    });
+}
+</script>""")
         if self.path == "/mouse-buttons":
             return self.page("Mouse buttons", """
 <script>
@@ -657,6 +696,35 @@ function probe() {
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(f"window.{name}=true".encode())
+            return
+        if self.path == "/downloads":
+            self.page("Downloads", """
+<style>h2{display:none}a{display:block;height:56px}</style>
+<a href="/known">Known size</a>
+<a href="/unknown">Unknown size</a>
+<a href="/file">Next file</a>
+<a href="/broken">Interrupted</a>""")
+            return
+        if self.path in ("/known", "/unknown"):
+            known = self.path == "/known"
+            self.send_response(200)
+            self.send_header("Content-Disposition", 'attachment; filename="report.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+            if known:
+                self.send_header("Content-Length", str(256 * 1024))
+            self.end_headers()
+            port = Path(sys.argv[1])
+            try:
+                self.wfile.write((b"A" if known else b"B") * 65536)
+                port.with_suffix("." + self.path[1:]).touch()
+                for gate, count in [(".advance", 65536), (".finish", 131072)]:
+                    for _ in range(600):
+                        if port.with_suffix(gate).exists():
+                            break
+                        sleep(.05)
+                    self.wfile.write((b"A" if known else b"B") * count)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             return
         if self.path == "/slow-file":
             self.send_response(200)
