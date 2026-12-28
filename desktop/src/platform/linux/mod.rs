@@ -99,18 +99,15 @@ impl InstanceGuard {
     }
 }
 
-impl Drop for RootInstance {
-    fn drop(&mut self) {
-        // The last profile is closed. Release both locks on return, even if
-        // GPUI hangs destroying the graphics device. Allow the normal two
-        // second atlas wait plus a second for the rest of platform teardown.
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            // SAFETY: Only process teardown remains. Avoid re-entering exit
-            // handlers that may themselves be stuck in the graphics driver.
-            unsafe { libc::_exit(0) }
-        });
-    }
+pub(super) fn exit_deadline() {
+    // GPUI can hang destroying the graphics device. Allow its two-second
+    // atlas wait plus a second for the rest of platform teardown.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        // SAFETY: Only process teardown remains. Avoid re-entering exit
+        // handlers that may themselves be stuck in the graphics driver.
+        unsafe { libc::_exit(0) }
+    });
 }
 
 pub(super) struct Listener {
@@ -162,8 +159,9 @@ impl Listener {
     }
 }
 
-pub(super) struct Helper {
-    web: PathBuf,
+pub(super) enum Helper {
+    Profile(PathBuf),
+    Private,
 }
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -177,24 +175,38 @@ impl Helper {
             status.success(),
             "Could not build the CEF runtime ({status})"
         );
-        Ok(Self {
-            web: web_storage(dir)?,
-        })
+        Ok(Self::Profile(web_storage(dir)?))
     }
 
     fn command(&self) -> Command {
         let mut command = Command::new(Path::new(ROOT).join("cef/helper"));
-        command.env("CANOPY_WEB_DIR", &self.web);
+        if let Self::Profile(web) = self {
+            command.env("CANOPY_WEB_DIR", web);
+        }
         command
     }
 
     pub(super) fn import_webkit(&self, dir: &Path) -> Option<String> {
-        migration::run(dir, || self.command())
+        match self {
+            Self::Profile(_) => migration::run(dir, || self.command()),
+            Self::Private => None,
+        }
     }
 
     pub(super) fn browser(&self) -> Command {
         let mut command = self.command();
-        command.arg("--canopy");
+        match self {
+            Self::Profile(_) => {
+                command.arg("--canopy");
+            }
+            Self::Private => {
+                command
+                    .arg("--private")
+                    .env_remove("CANOPY_WEB_DIR")
+                    .env_remove("CANOPY_UPLOAD_DIR")
+                    .stderr(std::process::Stdio::null());
+            }
+        }
         command
     }
 }

@@ -66,6 +66,19 @@ const GUTTER: f32 = 8.;
 const CARD: f32 = 10.;
 const FONT: &str = "Inter Variable";
 
+fn window_options(cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            gpui::size(px(1190.), px(780.)),
+            cx,
+        ))),
+        window_min_size: Some(gpui::size(px(740.), px(480.))),
+        app_id: Some(APP_ID.into()),
+        ..Default::default()
+    }
+}
+
 pub(super) fn run() -> Result<()> {
     let Some(cli::Launch {
         profile,
@@ -103,27 +116,15 @@ pub(super) fn run() -> Result<()> {
                     .into(),
                 )
                 .expect("load Canopy font");
-            let open = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        gpui::size(px(1190.), px(780.)),
-                        cx,
-                    ))),
-                    window_min_size: Some(gpui::size(px(740.), px(480.))),
-                    app_id: Some(APP_ID.into()),
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    window.set_window_title("Canopy");
-                    window
-                        .observe_window_display(|window, _| window.refresh())
-                        .detach();
-                    cx.new(move |cx| {
-                        profiles::Host::new(profile, profiles, store, instance, urls, window, cx)
-                    })
-                },
-            );
+            let open = cx.open_window(window_options(cx), move |window, cx| {
+                window.set_window_title("Canopy");
+                window
+                    .observe_window_display(|window, _| window.refresh())
+                    .detach();
+                cx.new(move |cx| {
+                    profiles::Host::new(profile, profiles, store, instance, urls, window, cx)
+                })
+            });
             cx.spawn(async move |_cx| {
                 open.await.expect("open Canopy window");
             })
@@ -134,23 +135,61 @@ pub(super) fn run() -> Result<()> {
     Ok(())
 }
 
-impl Shell {
-    fn open_profile(
+enum Workspace {
+    Regular {
         profile: Profile,
-        store: platform::Store,
         instance: Option<(platform::Listener, platform::InstanceGuard)>,
         root_lock: std::rc::Rc<platform::RootInstance>,
+    },
+    Private(canopy::blocking::RequestBlocker),
+}
+
+impl Shell {
+    pub(crate) fn is_private(&self) -> bool {
+        self.dir.is_none()
+    }
+
+    fn open_profile(
+        workspace: Workspace,
+        store: platform::Store,
         window: &mut Window,
         cx: &mut Context<profiles::Host>,
     ) -> Result<gpui::Entity<Self>> {
-        let dir = profile.directory().to_owned();
-        let search_engine = SearchEngineStore::load(&dir);
-        let helper = platform::Helper::prepare(&dir)?;
-        let mut tree = Tree::open(&profile.database())?;
-        let (replication, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
+        let private = matches!(workspace, Workspace::Private(_));
+        let defaults;
+        let (dir, helper, mut tree) = match &workspace {
+            Workspace::Regular { profile, .. } => (
+                profile.directory().to_owned(),
+                platform::Helper::prepare(profile.directory())?,
+                Tree::open(&profile.database())?,
+            ),
+            Workspace::Private(_) => {
+                defaults = tempfile::tempdir_in("/dev/shm")?;
+                (
+                    defaults.path().to_owned(),
+                    platform::Helper::Private,
+                    Tree::new(canopy::browser::Browser::in_memory()?),
+                )
+            }
+        };
+        let search_engine = if private {
+            SearchEngineStore::in_memory()
+        } else {
+            SearchEngineStore::load(&dir)
+        };
+        let (replication, wakes) = if private {
+            (replication::Session::default(), None)
+        } else {
+            let (session, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
+            (session, Some(wakes))
+        };
         let theme = tree.browser.theme_mode()?;
-        let remember_pages = tree.browser.capture_enabled()?;
-        let provider = canopy::logins::provider::configured(&dir);
+        let remember_pages = !private && tree.browser.capture_enabled()?;
+        let provider = if private {
+            canopy::logins::provider::ConfiguredProvider::Off
+        } else {
+            canopy::logins::provider::configured(&dir)
+        };
         let (blocking, blocker) = blocking::Blocking::open(&dir);
         let forest = tree.forest()?;
         let organization = Organization::open(&dir, &mut tree.browser, &forest)?;
@@ -160,6 +199,14 @@ impl Shell {
         let mut site_icons = SiteIcons::load(&dir);
         let favorites = Favorites::load(&dir);
         favorites.seed_icons(&mut site_icons);
+        let (instance, root_lock, blocker) = match workspace {
+            Workspace::Regular {
+                instance,
+                root_lock,
+                ..
+            } => (instance, Some(root_lock), blocker),
+            Workspace::Private(filter) => (None, None, filter),
+        };
         let (page, capture, streams) = recovery::Connection::new(helper, blocker)?;
         let host = cx.weak_entity();
         Ok(cx.new(move |cx: &mut Context<Shell>| {
@@ -169,22 +216,24 @@ impl Shell {
                 app.window_activated(window, cx);
             })
             .detach();
-            cx.spawn_in(window, async move |this, cx| {
-                while wakes.recv().await.is_ok() {
-                    if this
-                        .update_in(cx, |app, _, cx| {
-                            if let Err(error) = app.pump_sync(cx) {
-                                app.sync_message = Some(error.to_string());
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
+            if let Some(wakes) = wakes {
+                cx.spawn_in(window, async move |this, cx| {
+                    while wakes.recv().await.is_ok() {
+                        if this
+                            .update_in(cx, |app, _, cx| {
+                                if let Err(error) = app.pump_sync(cx) {
+                                    app.sync_message = Some(error.to_string());
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
-                }
-            })
-            .detach();
+                })
+                .detach();
+            }
             Shell::watch_live_pages(cx);
             cx.observe_self(Shell::save_page_text).detach();
             let focus = cx.focus_handle();
@@ -214,14 +263,18 @@ impl Shell {
                 forms: forms::Forms::load(&dir),
                 suggestions: None,
                 permissions: chrome::permissions::Permissions::load(&dir),
-                panes: panes::Panes::load(&dir),
+                panes: if private {
+                    panes::Panes::default()
+                } else {
+                    panes::Panes::load(&dir)
+                },
                 organization,
                 favorites,
                 shortcuts: launcher::Preferences::load(&dir),
                 site_icons,
                 native: Default::default(),
                 favorites_scroll: gpui::ScrollHandle::new(),
-                dir,
+                dir: (!private).then_some(dir),
                 appearance: window.appearance(),
                 replication,
                 imports: imports::Imports::new(store),
@@ -285,7 +338,9 @@ impl Shell {
             };
             app.apply_provider(ui);
             app.watch_helper(streams, window, cx);
-            app.start_blocking(cx);
+            if !private {
+                app.start_blocking(cx);
+            }
             cx.observe_window_appearance(window, |app, window, cx| {
                 app.appearance = window.appearance();
                 if app.theme == canopy::browser::ThemeMode::System {
@@ -486,7 +541,7 @@ struct Shell {
     main_window: gpui::AnyWindowHandle,
     focus: FocusHandle,
     keyboard: keyboard::Keyboard,
-    dir: PathBuf,
+    dir: Option<PathBuf>,
     provider: canopy::logins::provider::ConfiguredProvider,
     blocking: blocking::Blocking,
     theme: canopy::browser::ThemeMode,
@@ -553,7 +608,7 @@ struct Shell {
     host: gpui::WeakEntity<profiles::Host>,
     profile_lock: Option<(gpui::Task<()>, platform::InstanceGuard)>,
     // Last so the database, sync worker, CEF helper and profile lock drop first.
-    _root_lock: std::rc::Rc<platform::RootInstance>,
+    _root_lock: Option<std::rc::Rc<platform::RootInstance>>,
 }
 
 impl Shell {
@@ -698,7 +753,7 @@ impl Shell {
     }
 
     fn refresh(&mut self) -> Result<()> {
-        self.replication.engine.poke();
+        self.replication.poke();
         self.refresh_from_store(TabUpdate::Refresh)
     }
 
@@ -759,7 +814,7 @@ impl Shell {
     }
 
     fn refresh_tab(&mut self, previous: Option<VisitId>, id: VisitId) -> Result<()> {
-        self.replication.engine.poke();
+        self.replication.poke();
         self.refresh_from_store(TabUpdate::Arrival { previous, id })
     }
 
@@ -858,7 +913,9 @@ impl Shell {
         let bookmarks = self.tree.browser.bookmarks()?;
         if self.bookmarks != bookmarks {
             self.bookmarks = bookmarks;
-            self.shortcuts.retain(&self.dir, &self.bookmarks);
+            if let Some(dir) = &self.dir {
+                self.shortcuts.retain(dir, &self.bookmarks);
+            }
         }
         Ok(())
     }
@@ -876,14 +933,16 @@ impl Shell {
             .layout
             .update_sessions(&mut self.tree.browser, next)?
         {
-            self.replication.engine.poke();
+            self.replication.poke();
         }
         Ok(())
     }
 
     fn save_sidebar(&mut self) {
         self.clear_organization_notice();
-        if let Err(e) = self.organization.save(&self.dir) {
+        if let Some(dir) = &self.dir
+            && let Err(e) = self.organization.save(dir)
+        {
             self.notice(format!("Could not save sidebar changes. {e}"));
         }
     }
@@ -1479,8 +1538,8 @@ impl Shell {
                 return Ok(());
             }
             Event::DesktopEnd { document } => {
-                if let Some(run) = self.page.run() {
-                    run.uploads.end_document(document);
+                if let Some(uploads) = self.page.run().and_then(|run| run.uploads.as_ref()) {
+                    uploads.end_document(document);
                 }
                 self.capture.end_document(document);
                 self.permissions.end_document(document);
@@ -1945,7 +2004,9 @@ impl Shell {
         if let Some(entry) = then_form {
             self.navigate(Act::FormReturn(entry), cx);
         }
-        if let Some(row) = self.current() {
+        if !self.is_private()
+            && let Some(row) = self.current()
+        {
             window.set_window_title(&format!("{} · Canopy", row.label()));
         }
         Ok(())
@@ -2337,6 +2398,9 @@ impl Shell {
         if ctrl && shift && !alt && key == "p" && !self.is_detached(window) {
             return self.show_profiles(window, cx);
         }
+        if ctrl && shift && !alt && key == "n" {
+            return self.open_private(cx);
+        }
         if key == "escape" && !ctrl && !alt && self.widget.is_some() {
             return self.page_key(event, window, cx);
         }
@@ -2592,6 +2656,7 @@ impl Shell {
                 }
                 return;
             }
+            (true, false, "d") if self.is_private() => return,
             (true, false, "d") if !matches!(self.mode, Mode::Edit { .. }) => {
                 if let Some(page) = self
                     .focused_page()
@@ -2830,19 +2895,21 @@ impl Render for Shell {
         if window.window_handle() != self.main_window {
             return self.detached_view(window, cx);
         }
-        if self.error.is_some() {
-            if window.window_title() != "Page unavailable · Canopy" {
-                window.set_window_title("Page unavailable · Canopy");
+        if !self.is_private() {
+            if self.error.is_some() {
+                if window.window_title() != "Page unavailable · Canopy" {
+                    window.set_window_title("Page unavailable · Canopy");
+                }
+            } else if self.tree.view.native().is_some()
+                && let Some(page) = self.current()
+            {
+                let title = format!("{} · Canopy", page.label());
+                if window.window_title() != title {
+                    window.set_window_title(&title);
+                }
+            } else if self.forest.current().is_none() && window.window_title() != "Canopy" {
+                window.set_window_title("Canopy");
             }
-        } else if self.tree.view.native().is_some()
-            && let Some(page) = self.current()
-        {
-            let title = format!("{} · Canopy", page.label());
-            if window.window_title() != title {
-                window.set_window_title(&title);
-            }
-        } else if self.forest.current().is_none() && window.window_title() != "Canopy" {
-            window.set_window_title("Canopy");
         }
         let c = chrome::colors(cx);
         if !matches!(self.mode, Mode::Read) {

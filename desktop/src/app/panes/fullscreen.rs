@@ -186,6 +186,7 @@ impl Shell {
         if self.auth.is_some()
             || !self.viewing(document)
             || self.mode.overlay()
+            || self.is_private()
             || self.map_covers(document)
             || self.popup.is_some()
             || self.document_window(document) != window.window_handle()

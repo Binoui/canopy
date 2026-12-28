@@ -362,12 +362,27 @@ impl Shell {
         }
     }
 
+    pub(super) fn private_badge() -> Div {
+        row()
+            .h(px(24.))
+            .px(px(9.))
+            .rounded(px(7.))
+            .flex_shrink_0()
+            .bg(rgb(0x482963))
+            .text_color(rgb(0xf5eaff))
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Private")
+    }
+
     pub(super) fn toolbar_start(&self, bar: Div, width: f32, cx: &mut Context<Self>) -> (Div, f32) {
         let c = colors(cx);
         let capture = self.capture.label(self.document);
         let location = self.location_label();
         let sharing = usize::from(capture.is_some()) + usize::from(location.is_some());
-        let width = width - if self.collapsed { 28. } else { 0. };
+        let width = width
+            - if self.collapsed { 28. } else { 0. }
+            - if self.is_private() { 68. } else { 0. };
         let available = (width - 320.) / sharing.max(1) as f32;
         let compact = available < 115.;
         let label_width = if compact { 16. } else { available.min(280.) };
@@ -397,6 +412,7 @@ impl Shell {
             control.tooltip(move |_, cx| cx.new(|_| Tip(label.clone())).into())
         };
         let bar = bar
+            .when(self.is_private(), |s| s.child(Self::private_badge()))
             .when(self.collapsed, |s| {
                 s.child(tool("column", "column", "Show sidebar", cx, |s, cx| {
                     s.collapsed = false;
@@ -504,7 +520,9 @@ impl Shell {
                 cx,
                 Self::toolbar_menu,
             ))
-            .when(self.collapsed, |end| end.child(self.profile_button(cx)));
+            .when(self.collapsed && !self.is_private(), |end| {
+                end.child(self.profile_button(cx))
+            });
         header_bar(start, middle, end)
     }
 
@@ -529,7 +547,22 @@ impl Shell {
             .px(px(10.))
             .text_size(px(13.))
             .font_weight(FontWeight(550.));
-        header_bar(start, title, div())
+        let c = colors(cx);
+        let end = div().when(!self.is_private() && self.mode.launching(), |end| {
+            end.child(
+                button("private-window", cx, Self::open_private)
+                    .h(px(28.))
+                    .px(px(9.))
+                    .gap(px(6.))
+                    .child(icon("moon", 15., c.muted))
+                    .child("Private window")
+                    .tooltip(|_, cx| {
+                        cx.new(|_| Tip("Private window    Ctrl+Shift+N".into()))
+                            .into()
+                    }),
+            )
+        });
+        header_bar(start, title, end)
     }
 
     /// Goes back one step, like Escape.

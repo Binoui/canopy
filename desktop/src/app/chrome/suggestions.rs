@@ -38,6 +38,7 @@ impl Shell {
     }
 
     pub(in crate::app) fn form_event(&mut self, document: u32, origin: String, action: FormAction) {
+        let Some(dir) = &self.dir else { return };
         if self.document != Some(document) {
             return;
         }
@@ -67,7 +68,7 @@ impl Shell {
                 }
             }
             FormAction::Remember { entries } => {
-                if self.forms.remember(&self.dir, &origin, entries).is_err() {
+                if self.forms.remember(dir, &origin, entries).is_err() {
                     self.notice("Could not save form history.".into());
                 }
             }

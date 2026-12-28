@@ -377,6 +377,12 @@ fn migrate_pins(connection: &Connection) -> Result<()> {
 }
 
 impl Browser {
+    pub fn in_memory() -> Result<Self> {
+        let connection = Connection::open_in_memory()?;
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        Self::with_connection(connection)
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
@@ -2900,6 +2906,26 @@ mod tests {
     fn follow_child(browser: &mut TestBrowser, path: &str) -> VisitId {
         let parent = browser.current_id().unwrap().unwrap();
         follow(browser, path, NavigationTarget::ChildOf(parent))
+    }
+
+    #[test]
+    fn memory_forests_keep_temporary_tables_and_visits_local() -> Result<()> {
+        let mut first = Browser::in_memory()?;
+        first.create_note(NavigationTarget::Root, "private note")?;
+        first
+            .connection
+            .execute_batch("CREATE TEMP TABLE scratch AS SELECT * FROM visits")?;
+        let files: i64 = first.connection.query_row(
+            "SELECT count(*) FROM pragma_database_list WHERE file != ''",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(files, 0);
+        assert_eq!(first.snapshot()?.visits.len(), 1);
+        assert!(Browser::in_memory()?.snapshot()?.visits.is_empty());
+        drop(first);
+        assert!(Browser::in_memory()?.snapshot()?.visits.is_empty());
+        Ok(())
     }
 
     fn historical_connection(version: i64) -> Connection {

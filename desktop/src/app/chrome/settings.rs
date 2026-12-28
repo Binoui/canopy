@@ -82,6 +82,9 @@ enum Choice {
 
 impl Shell {
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.is_private() {
+            return;
+        }
         self.exit_fullscreen(true, cx);
         self.cancel_permission();
         self.login_panel = None;
@@ -143,7 +146,7 @@ impl Shell {
 
     fn change_setting(&mut self, choice: Choice, cx: &mut Context<Self>) -> Result<()> {
         let dark = self.dark();
-        let Mode::Settings(form) = &mut self.mode else {
+        let (Mode::Settings(form), Some(dir)) = (&mut self.mode, &self.dir) else {
             return Ok(());
         };
         form.error = None;
@@ -181,7 +184,7 @@ impl Shell {
                     settings.upload_originals = !settings.upload_originals;
                 }
                 self.tree.browser.set_image_settings(settings)?;
-                self.replication.engine.poke();
+                self.replication.poke();
             }
             Choice::ClearImages => {
                 form.focus = Field::ClearImages;
@@ -212,7 +215,7 @@ impl Shell {
             }
             Choice::Form(action) => {
                 if let Some(panel) = &mut form.forms {
-                    panel.activate(action, &mut self.forms, &self.dir)?;
+                    panel.activate(action, &mut self.forms, dir)?;
                 }
             }
             Choice::Remember => {
@@ -265,7 +268,7 @@ impl Shell {
                     ConfiguredProvider::Helper(name) => logins::LoginsUi::with_helper(name, cx)?,
                     _ => logins::LoginsUi::new(),
                 };
-                provider::configure(&self.dir, &next)?;
+                provider::configure(dir, &next)?;
                 self.provider = next;
                 self.apply_provider(logins);
             }

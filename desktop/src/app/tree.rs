@@ -639,12 +639,16 @@ impl Tree {
     }
 
     pub fn open(db: &Path) -> Result<Self> {
-        Ok(Self {
-            browser: Browser::open(db)?,
+        Ok(Self::new(Browser::open(db)?))
+    }
+
+    pub fn new(browser: Browser) -> Self {
+        Self {
+            browser,
             audible: HashSet::new(),
             undo: None,
             view: View::default(),
-        })
+        }
     }
 
     #[cfg(test)]

@@ -37,6 +37,14 @@ Canopy loads up to three of these pages at a time, muted, while memory allows. T
 
 The arrow on a tab folds its linked tabs. Hover over the folded row to see their titles. Click the title to resume reading. Click the magnifier above the tabs to search by tree, session, or page name.
 
+### Browse in a private window
+
+Choose **Private window** on the start page or under **More actions**, or press **Ctrl+Shift+N**. Look for the purple **Private** label above the page. The shortcut returns to the same window. Inside it, press **Ctrl+N** to start another private tree.
+
+Private trees, child pages, and popups share site data. Closing the last tree returns to the start page and keeps the session open. Close the private window to discard its trees, history, undo list, and site data. If Chromium crashes, private pages lose their site data.
+
+Private windows have no sync, saved logins, form history, contact suggestions, bookmarks, uploads, image imports, fullscreen, or extra page windows. Canopy denies site permission requests. Use **Ctrl+J** to check or cancel active downloads. Saved files stay on your device without an entry in Canopy’s download history. Sites and network operators can still see your activity.
+
 ### Add a note or an image
 
 Press **Ctrl+N** for a new tree or **Ctrl+T** for a new branch. Choose **Note**, **Image…** or **Paste image** under the address field. Drop image files on the window to import them. From a note, paste a screenshot with **Ctrl+V** to put it directly below the note.
@@ -97,6 +105,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+L** | Edit the address or open a bookmark in the current tab. |
 | **Ctrl+T** | Start a branch in the current tree. With no open tree, start a new one. |
 | **Ctrl+N** or **+** above the tabs | Start an independent tree. |
+| **Ctrl+Shift+N** | Open the private window or start another tree inside it. |
 | Right-click **+**, then **New session** | Start a folder with a new page. |
 | **Ctrl+Tab**, **Ctrl+E** | Cycle through tabs in sidebar order or open Map. |
 | **Up**, **Down**, **Enter**, **Esc** | Select and open a search result or dismiss the palette. **Alt+Enter** opens a standalone tab. **Shift+Enter** searches Google. |

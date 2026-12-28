@@ -124,7 +124,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Some(request) = Pending::new(id, document, origin, kind).filter(|r| {
-            self.popup.is_none()
+            !self.is_private()
+                && self.popup.is_none()
                 && self.permissions.pending.is_none()
                 && self.loading.is_none()
                 && self.error.is_none()

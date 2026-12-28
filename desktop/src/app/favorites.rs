@@ -195,7 +195,8 @@ impl Favorites {
 
 impl Shell {
     pub(super) fn edit_favorite(&mut self, edit: FavoriteEdit, cx: &mut Context<Self>) {
-        match self.favorites.edit(&self.dir, edit) {
+        let Some(dir) = &self.dir else { return };
+        match self.favorites.edit(dir, edit) {
             Ok(Some(i)) => self.favorites_scroll.scroll_to_item(i),
             Ok(None) => {}
             Err(e) => return self.notice(format!("Could not save favorites. {e}")),

@@ -96,7 +96,10 @@ impl Shell {
         }
         let generation = self.page.generation;
         let Some(run) = self.page.run() else { return };
-        let root = run.uploads.root.path().to_owned();
+        let Some(uploads) = &run.uploads else {
+            return self.page.send(format!("{reply}[]"));
+        };
+        let root = uploads.root.path().to_owned();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -127,9 +130,11 @@ impl Shell {
                     return;
                 }
                 let current = shell.page_input() == Some(document) && shell.popup.is_none();
-                let Some(run) = shell.page.run() else { return };
+                let Some(uploads) = shell.page.run().and_then(|run| run.uploads.as_ref()) else {
+                    return;
+                };
                 let result = selection.and_then(|choice| match choice {
-                    Some(files) if current => run.uploads.publish(document, id, files),
+                    Some(files) if current => uploads.publish(document, id, files),
                     _ => Ok("[]".into()),
                 });
                 let paths = result.unwrap_or_else(|error| {

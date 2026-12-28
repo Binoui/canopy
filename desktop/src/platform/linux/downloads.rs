@@ -1,3 +1,4 @@
+use super::Helper;
 use crate::app::Shell;
 use anyhow::{Context as _, Result, ensure};
 use canopy::{
@@ -20,6 +21,7 @@ use url::Url;
 pub(crate) struct Transfers {
     incoming: tempfile::TempDir,
     active: BTreeMap<u32, Transfer>,
+    record_visits: bool,
 }
 
 struct Transfer {
@@ -52,15 +54,20 @@ impl Transfers {
         })
     }
 
-    pub(crate) fn attach(command: &mut Command) -> Result<Self> {
-        let incoming = tempfile::Builder::new()
+    pub(crate) fn attach(command: &mut Command, helper: &Helper) -> Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder
             .prefix("canopy-incoming-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()?;
+            .permissions(fs::Permissions::from_mode(0o700));
+        let incoming = match helper {
+            Helper::Profile(_) => builder.tempdir()?,
+            Helper::Private => builder.tempdir_in("/dev/shm")?,
+        };
         command.env("CANOPY_INCOMING_DIR", incoming.path().canonicalize()?);
         Ok(Self {
             incoming,
             active: BTreeMap::new(),
+            record_visits: matches!(helper, Helper::Profile(_)),
         })
     }
 
@@ -74,9 +81,11 @@ impl Transfers {
         let Entry::Vacant(slot) = self.active.entry(id) else {
             return None;
         };
+        let visit = visit.filter(|_| self.record_visits);
         let transfer = slot.insert(Transfer {
             visit,
-            source: url
+            source: visit
+                .and(url)
                 .and_then(|s| web_url(s).ok())
                 .filter(|url| url.username().is_empty() && url.password().is_none()),
             name: file_name(name),
@@ -216,6 +225,13 @@ mod tests {
     use canopy::browser::NavigationTarget;
     use std::os::unix::fs::symlink;
 
+    fn transfers() -> Result<Transfers> {
+        Transfers::attach(
+            &mut Command::new("cef/helper"),
+            &Helper::Profile(PathBuf::new()),
+        )
+    }
+
     fn open(tree: &mut Tree, url: &str) -> Result<VisitId> {
         let url = tree
             .act(Act::Go(url.parse()?, NavigationTarget::Root))?
@@ -236,7 +252,7 @@ mod tests {
     #[test]
     fn concurrent_downloads_keep_their_starting_visits_and_never_overwrite_files() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
-        let mut transfers = Transfers::attach(&mut Command::new("cef/helper"))?;
+        let mut transfers = transfers()?;
         let directory = tempfile::tempdir()?;
         let folder = directory.path();
         fs::write(folder.join("report.txt"), b"original")?;
@@ -288,8 +304,8 @@ mod tests {
 
     #[test]
     fn cancel_only_removes_the_selected_transfer_in_its_helper() -> Result<()> {
-        let mut first = Transfers::attach(&mut Command::new("cef/helper"))?;
-        let mut second = Transfers::attach(&mut Command::new("cef/helper"))?;
+        let mut first = transfers()?;
+        let mut second = transfers()?;
         for transfers in [&mut first, &mut second] {
             transfers.start(7, None, "file", None);
             transfers.update(
@@ -334,7 +350,7 @@ mod tests {
 
     #[test]
     fn a_short_staging_file_cannot_be_published() -> Result<()> {
-        let mut transfers = Transfers::attach(&mut Command::new("cef/helper"))?;
+        let mut transfers = transfers()?;
         transfers.start(1, None, "file", None);
         fs::write(transfers.incoming.path().join("1"), b"truncated")?;
         assert!(
@@ -362,7 +378,7 @@ mod tests {
         let source = "https://a.test/file";
         tree.act(Act::Go(source.parse()?, NavigationTarget::Root))?;
         tree.failed();
-        let mut transfers = Transfers::attach(&mut Command::new("cef/helper"))?;
+        let mut transfers = transfers()?;
         transfers.start(1, tree.forest()?.current(), "file", Some(source));
         fs::write(transfers.incoming.path().join("1"), b"contents")?;
         let folder = tempfile::tempdir()?;
@@ -376,8 +392,28 @@ mod tests {
     }
 
     #[test]
+    fn private_download_keeps_the_file_without_its_source_or_history() -> Result<()> {
+        let mut tree = Tree::new(Browser::in_memory()?);
+        let visit = open(&mut tree, "https://private.test/")?;
+        let mut transfers = Transfers::attach(&mut Command::new("cef/helper"), &Helper::Private)?;
+        let incoming = transfers.incoming.path().to_owned();
+        transfers.start(1, Some(visit), "file", Some("https://private.test/source"));
+        fs::write(incoming.join("1"), b"keep")?;
+        let (transfer, file) = completed(&mut transfers, 1, 4)?;
+        assert!(transfer.source.is_none());
+        let folder = tempfile::tempdir()?;
+        let saved = publish(file, folder.path(), &transfer.name, transfer.received);
+        transfer.record(&mut tree.browser, saved);
+        drop(transfers);
+        assert!(!incoming.exists());
+        assert_eq!(fs::read(folder.path().join("file"))?, b"keep");
+        assert!(tree.browser.downloads()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn rejects_links_and_special_files_and_discards_partial_transfers() -> Result<()> {
-        let mut transfers = Transfers::attach(&mut Command::new("cef/helper"))?;
+        let mut transfers = transfers()?;
         let incoming = transfers.incoming.path().to_owned();
         assert_eq!(incoming.metadata()?.mode() & 0o077, 0);
         let outside = tempfile::NamedTempFile::new_in(incoming.parent().unwrap())?;

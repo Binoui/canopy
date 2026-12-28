@@ -50,7 +50,8 @@ impl Shell {
         if !self.bookmarks.iter().any(|b| b.url == *url) {
             return;
         }
-        if let Err(e) = self.shortcuts.place(&self.dir, url, slot) {
+        let Some(dir) = &self.dir else { return };
+        if let Err(e) = self.shortcuts.place(dir, url, slot) {
             self.notice(format!("Could not save shortcut. {e}"));
             cx.notify();
             return;
@@ -458,10 +459,11 @@ impl Shell {
                             .child(div().flex_1())
                             .child(
                                 quiet(button("order", cx, |s, cx| {
-                                    if let Err(e) = s
-                                        .shortcuts
-                                        .toggle_order(&s.dir)
-                                        .and_then(|_| s.update_results())
+                                    if let Some(dir) = &s.dir
+                                        && let Err(e) = s
+                                            .shortcuts
+                                            .toggle_order(dir)
+                                            .and_then(|_| s.update_results())
                                     {
                                         s.notice(format!("Could not save bookmark order. {e}"))
                                     }

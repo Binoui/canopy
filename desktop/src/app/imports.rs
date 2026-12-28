@@ -168,7 +168,7 @@ impl Shell {
         if matches!(self.imports.status, Status::Running) {
             return Ok(());
         }
-        let target = Profile::in_directory(self.dir.clone())?;
+        let target = Profile::in_directory(self.dir.clone().context("Imports need a profile")?)?;
         let store = self.imports.store;
         self.imports.status = Status::Running;
         let worker = cx.background_spawn(async move {
@@ -192,7 +192,7 @@ impl Shell {
     }
 
     fn refresh_imports(&mut self) -> Result<()> {
-        self.replication.engine.poke();
+        self.replication.poke();
         if let Some(vault) = &self.replication.logins {
             self.logins.refresh(vault);
             self.refresh_vault();
@@ -218,8 +218,29 @@ impl Shell {
         Ok(rx)
     }
 
+    fn finish_imports(&mut self) {
+        self.imports.ready = true;
+        for load in [
+            self.loading.as_ref(),
+            self.panes.other.loading.as_ref(),
+            self.panes
+                .reference
+                .as_ref()
+                .and_then(|r| r.page.loading.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(command) = load.command() {
+                self.page.send(command);
+            }
+        }
+    }
+
     pub(super) fn watch_imports(&mut self, cx: &mut Context<Self>) {
-        let dir = self.dir.clone();
+        let Some(dir) = self.dir.clone() else {
+            return self.finish_imports();
+        };
         let generation = self.page.generation;
         self.imports.ready = false;
         self.imports.pending = None;
@@ -255,23 +276,7 @@ impl Shell {
                     }
                     shell.imports.pending = None;
                     if !shell.imports.ready {
-                        shell.imports.ready = true;
-                        for load in [
-                            shell.loading.as_ref(),
-                            shell.panes.other.loading.as_ref(),
-                            shell
-                                .panes
-                                .reference
-                                .as_ref()
-                                .and_then(|r| r.page.loading.as_ref()),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            if let Some(command) = load.command() {
-                                shell.page.send(command);
-                            }
-                        }
+                        shell.finish_imports();
                     }
                     shell.imports.delivery_error = error.map(|e| {
                         format!("Could not finish the import. {e} Restart Canopy to retry.")

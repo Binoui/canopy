@@ -141,7 +141,7 @@ impl Shell {
                 .browser
                 .capture_for_document(&view.navigation, &page.committed, *payload)
         {
-            self.replication.engine.poke();
+            self.replication.poke();
         }
     }
 }

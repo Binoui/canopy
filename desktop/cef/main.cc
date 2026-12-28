@@ -103,6 +103,8 @@ class Page;
 
 class Session final : public CefBaseRefCounted {
   public:
+    explicit Session(bool private_session) : private_session(private_session) {}
+    const bool private_session;
     std::unique_ptr<GpuFrames> gpu;
     CefRefPtr<Page> active, companion, reference;
     std::map<int, CefRefPtr<Page>> provisional;
@@ -741,10 +743,12 @@ class Page final : public CefClient,
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
             logins_->attach(browser);
             if (mode_ == Mode::Browser) {
-                logins_->active_form = [this](int document) {
-                    return session_.active == this && !session_.native && AcceptsInput() &&
-                           navigation_.document() == document;
-                };
+                if (!session_.private_session) {
+                    logins_->active_form = [this](int document) {
+                        return session_.active == this && !session_.native && AcceptsInput() &&
+                               navigation_.document() == document;
+                    };
+                }
                 navigation_observer_ = browser->GetHost()->AddDevToolsMessageObserver(this);
                 worker_observer_ = WorkerNotifications::attach(browser);
             }
@@ -1823,7 +1827,9 @@ void Session::Close() {
 int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     const bool check_textures = mode == "--check-textures";
     constexpr std::string_view prefix = "--sites=";
-    const auto kind = mode == "--canopy"         ? Mode::Browser
+    const bool private_session = mode == "--private";
+    const bool browser = mode == "--canopy" || private_session;
+    const auto kind = browser                    ? Mode::Browser
                       : mode.starts_with(prefix) ? Mode::Sites
                                                  : Mode::Fixture;
     const std::string start = kind == Mode::Sites     ? std::string(mode.substr(prefix.size()))
@@ -1833,11 +1839,13 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     CefSettings settings;
     settings.windowless_rendering_enabled = true;
     CefString(&settings.root_cache_path) = "/tmp/probe/profile";
-    if (kind == Mode::Browser || importing || mode == "--import-storage") {
+    // The global context also serves popups, cookie flushes and permission settings.
+    // In a private helper it has no cache path and the sandbox mounts no web profile.
+    if (mode == "--canopy" || importing || mode == "--import-storage") {
         CefString(&settings.cache_path) = "/tmp/probe/profile";
         settings.persist_session_cookies = true;
     }
-    settings.log_severity = LOGSEVERITY_WARNING;
+    settings.log_severity = private_session ? LOGSEVERITY_DISABLE : LOGSEVERITY_WARNING;
     const bool gpu = FrameRequest::Inherit() && !check_textures && (kind == Mode::Browser || kind == Mode::Fixture);
     const bool filtering = kind == Mode::Browser && Blocker::inherit();
     auto audio = kind == Mode::Browser ? Audio::inherit() : nullptr;
@@ -1856,7 +1864,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
         return ok ? 0 : 1;
     }
     auto blocker = filtering ? Blocker::start() : nullptr;
-    CefRefPtr<Session> session = new Session;
+    CefRefPtr<Session> session = new Session(private_session);
     if (gpu)
         session->gpu = GpuFrames::Create();
     auto &page = session->active;

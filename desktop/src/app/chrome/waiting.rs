@@ -274,7 +274,10 @@ impl Shell {
 
     fn pin_waiting(&mut self, cx: &mut Context<Self>) {
         let pinned = !self.waiting.state.pinned;
-        let file = self.dir.join(FILE);
+        self.waiting.state.pinned = pinned;
+        cx.notify();
+        let Some(dir) = &self.dir else { return };
+        let file = dir.join(FILE);
         let saved = if pinned {
             std::fs::write(file, "")
         } else {
@@ -283,8 +286,6 @@ impl Shell {
         if let Err(error) = saved {
             self.notice(format!("Could not save this choice. {error}"));
         }
-        self.waiting.state.pinned = pinned;
-        cx.notify();
     }
 
     pub(in crate::app) fn waiting_button(

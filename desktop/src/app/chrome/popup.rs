@@ -105,6 +105,7 @@ impl Shell {
                     .text_size(px(13.))
                     .font_weight(FontWeight(550.)),
             )
+            .when(self.is_private(), |bar| bar.child(Self::private_badge()))
             .children(self.login_button(true, cx))
             .child(tool("close-popup", "close", "Close window", cx, |s, _| {
                 s.popup_input("close")
