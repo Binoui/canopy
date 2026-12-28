@@ -69,16 +69,17 @@ Open **Bookmarks** at the top of the sidebar or **New page**. Start dragging a b
 
 To pin from a menu, choose **Pin site** on a bookmark or page, **Pin tree** under **Tree options**, or **Pin session** on a folder.
 
-- A **site** pin returns to the last page you visited on that site in its tree. If you followed a link from a video to a discussion on another site, the pin returns to the video. The discussion stays in the tree. When you’re already on the site, a house appears as you point at the icon. Click to open the saved address, or right-click and choose **Open saved address** at any time. If the tree is closed or open on another device, the saved address opens in a new tree. The pin follows the new tree once the page loads.
-- A **tree** pin resumes its last page. A **session** pin resumes the last tree and page you used in that session, even if you closed the tree. If that tree is open on another device, Canopy tries the next most recent tree you can open here.
+- A **site** pin returns to the last page you visited on that site in its tree. If you followed a link from a video to a discussion on another site, the pin returns to the video. The discussion stays in the tree. While you’re on that site in the linked tree, point at the pin or focus it with the keyboard to see a house. Click to open the saved address, or right-click and choose **Open saved address** at any time. If the tree is closed or open on another device, the saved address opens in a new tree. The pin follows the new tree once the page loads.
+- A **tree** pin resumes its last page. If the tree is open on another device, use **Find tabs** to continue here.
+- A **session** pin resumes the last tree and page you used in that session, even if you closed the tree. If that tree is open on another device, Canopy tries the next most recent tree you can open here.
 - Point at a tree or session pin to preview its pages or trees, then click one to jump there. Click the active pin to see its fitted map. A tree pin shows just that tree, even inside a session. Pick a page on the map, or click the pin again or press **Esc** to return.
 
 Inactive pinned trees and sessions fold into their tiles. Closing a tree leaves its pin in place. You can restart Canopy without reopening it. Right-click a pin to move it or choose **Unpin** to remove just the shortcut. Drag one pin onto another to reorder them.
 
-Drag a standalone tree from the tab list onto a pinned session to move it there while you keep reading. Drop it on another open standalone tree’s pin to choose between two actions.
+Drag a standalone tree from the tab list onto a pinned session to move it there while you keep reading. Drop it on another open standalone tree’s pin to open a menu.
 
-- **Group both in a pinned session** replaces the target pin with a folder. If the tree you dragged already had a pin, it keeps it.
-- **Pin separately** adds a pin for the tree you dragged if it doesn’t already have one. The trees stay independent.
+- **Group both in a pinned session** replaces the target pin with a folder. The tree you dragged keeps its own pin if it already had one.
+- **Pin separately** appears only if the tree you dragged is unpinned. It adds a pin and keeps the trees independent.
 
 **Cancel** is selected by default. Press **Esc** to cancel, or click **Undo** after a move. If every tree in a session has its own pin and the folder is hidden, right-click an open member’s pin and choose **Session options** to manage the session.
 
@@ -369,7 +370,7 @@ Run `desktop/check-continuity` to seed a private GTK forest and open it twice th
 
 Run `desktop/check-launcher` to check suggestions across days, saving and dismissing pages, arranging shortcuts, and opening them with **Ctrl+K** after a restart.
 
-Run `desktop/check-presentation` with Python Xlib to check for blank frames across five links and ten session switches. Run `desktop/check-favorites` with Pillow to check site pins, returning from an off-site link and bookmark shortcuts. Run `desktop/check-pins` with `jq` to check pin order, previews, grouping, undo, maps and restart. Run `desktop/check-site-icons` to check a cross-origin icon in the sidebar and New session before and after restart.
+Run `desktop/check-presentation` with Python Xlib to check for blank frames across five links and ten session switches. Run `desktop/check-favorites` with Pillow and `jq` to check site pins, returning from an off-site link and bookmark shortcuts. Run `desktop/check-pins` with `jq` to check pin order, previews, grouping, undo, maps and restart. Run `desktop/check-site-icons` to check a cross-origin icon in the sidebar and New session before and after restart.
 
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
