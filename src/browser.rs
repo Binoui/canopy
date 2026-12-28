@@ -3371,6 +3371,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(b.last_event_tree(&forest).unwrap(), Some(TreeId(recent)));
+        b.close_tab(TreeId(recent)).unwrap();
+        assert_eq!(b.last_shown_among([recent, old]).unwrap(), Some(recent));
+        assert_eq!(b.last_shown_among([old]).unwrap(), Some(old));
+        assert_eq!(b.last_shown_among([]).unwrap(), None);
     }
 
     #[test]
