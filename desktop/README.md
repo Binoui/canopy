@@ -218,6 +218,19 @@ Open **Settings and privacy → Browsing data → Clear browsing data…**. Choo
 
 Clearing cookies can sign you out of sites that share a domain. Site storage includes offline data and service workers. Your trees, history, saved text, passwords, and bookmarks stay. Open sites can store new data.
 
+### Fill forms
+
+Open **Settings and privacy → Forms → Manage forms** to add, edit, or delete a contact. You can save several contacts. Leave any details you do not want to share blank.
+
+Click a field or start typing. Click a suggestion, or use the arrow keys and press **Enter**. Press **Esc** to dismiss the list.
+
+* A **Form history** suggestion fills one field. Canopy remembers values you type and submit. Suggestions match the field and the site's exact scheme, host, and port.
+* **Fill** followed by a contact name fills the selected field and other matching, empty fields in the same section. Check the list of fields before you choose a contact. The site can read the values as soon as Canopy fills them.
+
+Canopy checks visible text inputs on the active HTTPS page or localhost. It skips embedded frames, login forms, and fields it recognizes as sensitive, such as payment details and verification codes. It also skips fields with `autocomplete="off"`.
+
+Canopy stores form history and contacts in `forms.json` in your local profile. The file is unencrypted and stays out of sync. Turn off **Remember form history** to stop saving and suggesting entries. Use **Clear form history…** to remove existing entries across all sites. Contacts remain available until you delete them.
+
 ### Website sign-ins
 
 Quit GTK before opening the same profile in GPUI. **Manage passwords** opens the existing vault with its original keyring identity. Unlock the system keyring if prompted. Canopy imports two kinds of WebKit data from the selected directory, including when you use `--data-dir`.
@@ -370,6 +383,8 @@ Run `desktop/check-tree` to test the window against local pages. It uses the rep
 Run `desktop/check-gtk-cookies` to test migration with a synthetic login, cookies and local storage in a private XDG data directory against a loopback website.
 
 Run `desktop/check-gtk-keyring` to import a fixture through the GTK command line, then fill it in GPUI with a private GNOME keyring. It requires `gnome-keyring-daemon`, `gdbus` and `dbus-daemon`.
+
+Run `desktop/check-forms` to check form suggestions, contact fills, and clearing history in a private profile.
 
 Run `desktop/check-logins` with the same tools and Python 3 to check sign-in persistence, explicit fill, saving, updating and account selection. It uses a loopback website, synthetic accounts and a private file-backed test vault.
 

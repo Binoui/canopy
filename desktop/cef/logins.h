@@ -3,6 +3,7 @@
 #include "include/cef_devtools_message_observer.h"
 #include "login_script.h"
 #include "navigation.h"
+#include <functional>
 
 class Logins final : public CefDevToolsMessageObserver {
     using Dict = CefRefPtr<CefDictionaryValue>;
@@ -42,6 +43,8 @@ class Logins final : public CefDevToolsMessageObserver {
     }
 
   public:
+    std::function<bool(int)> active_form;
+
     void reset() {
         document_ = frame_request_ = world_request_ = context_ = 0;
         frame_.clear();
@@ -61,12 +64,14 @@ class Logins final : public CefDevToolsMessageObserver {
         enabled_ = enabled;
         if (!enabled && context_)
             call(browser, "function () { globalThis.canopyLoginsEnabled = false; }");
+        if (!document && context_ && active_form)
+            call(browser, "function () { globalThis.__canopyForms?.hide(); }");
         inspect(browser, document);
     }
 
     void inspect(CefRefPtr<CefBrowser> browser, int document) {
         reset();
-        if (!enabled_)
+        if (!enabled_ && !active_form)
             return;
         document_ = document;
         if (document)
@@ -98,7 +103,10 @@ class Logins final : public CefDevToolsMessageObserver {
             if (world_.unique.empty() || world_.frame != frame_ || world_.id != reply->GetInt("executionContextId"))
                 return;
             context_ = world_.id;
-            call(browser, loginScript);
+            auto options = CefDictionaryValue::Create();
+            options->SetBool("logins", enabled_);
+            options->SetBool("forms", bool(active_form));
+            call(browser, loginScript, options);
         }
     }
 
@@ -137,27 +145,33 @@ class Logins final : public CefDevToolsMessageObserver {
             if (!event || event->GetString("origin") != origin_)
                 return;
             auto kind = event->GetString("event");
-            if (kind != "fields" && kind != "sent" && kind != "filled")
+            if (kind == "form") {
+                if (!active_form || !active_form(document_))
+                    return;
+            } else if (!enabled_ || (kind != "fields" && kind != "sent" && kind != "filled"))
                 return;
             event->SetInt("document", document_);
             SendEvent(event);
         }
     }
 
-    void fill(CefRefPtr<CefBrowser> browser, int document, std::string_view input) const {
-        if (document != document_ || !context_)
+    void fill(CefRefPtr<CefBrowser> browser, int document, std::string_view input, bool form = false) const {
+        if (!context_ || document != document_ || (form ? !active_form || !active_form(document) : !enabled_))
             return;
-        auto login = parse(input.data(), input.size());
-        if (!login || login->GetInt("document") != document_ || login->GetString("origin") != origin_)
+        auto data = parse(input.data(), input.size());
+        if (!data || data->GetInt("document") != document_ || data->GetString("origin") != origin_)
             return;
+        if (form)
+            return call(browser, "function (data) { globalThis.__canopyForms?.fill(data); }", data);
         call(browser, R"js(function ({origin, username, password}) {
-            if (window !== top || !isSecureContext || self.origin !== origin || location.origin !== origin) return;
+            if (!globalThis.canopyLoginsEnabled || window !== top || !isSecureContext ||
+                self.origin !== origin || location.origin !== origin) return;
             const fields = globalThis.__canopyLogins;
             const state = fields.state();
             const result = (!state.asks || state.password) && state.password === (typeof password === 'string')
                 ? fields.fill(origin, username, password) : 'none';
             canopyLoginEvent(JSON.stringify({event: 'filled', origin, success: result === 'filled' || result === 'username'}));
-        })js", login);
+        })js", data);
     }
 
     IMPLEMENT_REFCOUNTING(Logins);

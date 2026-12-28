@@ -93,6 +93,28 @@ pub enum DesktopRequest {
     Clear,
 }
 
+#[derive(Debug, serde::Deserialize, PartialEq)]
+pub struct FormEntry {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum FormAction {
+    Query {
+        ticket: String,
+        key: String,
+        prefix: String,
+        rect: [f32; 4],
+        parts: Vec<String>,
+    },
+    Hide,
+    Remember {
+        entries: Vec<FormEntry>,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize)]
 pub struct EntryId(pub u32);
 
@@ -272,6 +294,12 @@ pub enum Event {
         id: u32,
         #[serde(flatten)]
         state: DownloadState,
+    },
+    Form {
+        document: u32,
+        origin: String,
+        #[serde(flatten)]
+        action: FormAction,
     },
     Fields {
         document: u32,
