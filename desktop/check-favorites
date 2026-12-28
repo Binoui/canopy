@@ -86,10 +86,24 @@ icon header-bookmarks
 "$V" shot tile-menu window
 "$V" key Home Return
 [[ $(sql 'SELECT current_id FROM session') == "$home" && $(sql 'SELECT count(*) FROM visits') == 4 ]]
+echo "PASS favorite icon survives restart and the saved address opens from its menu"
+"$V" key ctrl+shift+w
+[[ $(title) == Other ]]
+"$V" click 36 66
+fresh=$(sql 'SELECT current_id FROM session')
+[[ $fresh != "$home" && $(title) == "Favorite proof" ]]
+[[ $(sql "SELECT place FROM tree_state WHERE root_id='$home'") == history ]]
+[[ $(sql "SELECT parent_id FROM visits WHERE id='$discussion'") == "$video" ]]
+[[ $(sql "SELECT count(*) FROM visits WHERE id='$fresh' AND parent_id IS NULL") == 1 ]]
+[[ $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[0]["anchor"])' "$RUN/data/favorites.json") == "$fresh" ]]
+"$V" click 36 66 right
+"$V" key Home Return
+[[ $(sql 'SELECT current_id FROM session') == "$fresh" && $(sql 'SELECT count(*) FROM visits') == 5 ]]
+echo "PASS a closed site opens in a new tree, rebinds and keeps the original history"
 "$V" click 36 66 right
 "$V" key End Return
 "$V" shot removed window
 [[ ! -e "$RUN/data/favorites.json" ]]
 "$V" key ctrl+t
 icon bookmark-restored
-echo "PASS favorite icon survives restart and the saved address opens from its menu"
+echo "PASS unpinning the site keeps its bookmark"

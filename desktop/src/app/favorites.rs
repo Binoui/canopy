@@ -78,7 +78,8 @@ impl Site {
     }
 
     fn linked(&self, forest: &ForestProjection) -> Option<TreeId> {
-        forest.tree_of(self.anchor?)
+        let id = forest.tree_of(self.anchor?)?;
+        forest.tree(id)?.place.is_tab().then_some(id)
     }
 
     fn matches(&self, page: &Visit) -> bool {
@@ -95,13 +96,11 @@ impl Site {
         if loading.is_some_and(|load| load.bind_favorite && load.url == self.home) {
             return Ok(None);
         }
-        let Some(tree) = self.linked(forest).and_then(|id| forest.tree(id)) else {
+        let Some(tree) = self.linked(forest) else {
             return Ok(Some(Act::Go(self.home.clone(), NavigationTarget::Root)));
         };
-        let pages: Vec<_> = forest
-            .session_pages(tree.id)
-            .map(|(page, _)| page)
-            .filter(|page| page.state == VisitState::Opened && self.matches(page))
+        let pages: Vec<_> = viewed_pages(forest, tree)
+            .filter(|page| self.matches(page))
             .collect();
         if !home && let Some(id) = browser.last_shown_among(pages.iter().map(|p| p.id))? {
             return Ok(Some(Act::Select(id)));
@@ -109,13 +108,21 @@ impl Site {
         if let Some(page) = pages.into_iter().find(|p| p.url == self.home) {
             return Ok(Some(Act::Select(page.id)));
         }
-        let target = if tree.place.is_tab() {
-            NavigationTarget::Branch(tree.id)
-        } else {
-            NavigationTarget::Root
-        };
-        Ok(Some(Act::Go(self.home.clone(), target)))
+        Ok(Some(Act::Go(
+            self.home.clone(),
+            NavigationTarget::Branch(tree),
+        )))
     }
+}
+
+pub(super) fn viewed_pages(
+    forest: &ForestProjection,
+    tree: TreeId,
+) -> impl Iterator<Item = &Visit> {
+    forest
+        .session_pages(tree)
+        .map(|(page, _)| page)
+        .filter(|page| page.state == VisitState::Opened && page.dismissed_at.is_none())
 }
 
 impl PinScope {

@@ -191,10 +191,57 @@ fn site_resumes_the_last_view_on_its_host_then_reuses_the_exact_saved_address() 
     tree.change(&forest, Change::Close(linked))?;
     let closed = tree.forest()?;
     assert!(
-        matches!(site.destination(false, &tree.browser, &closed, None)?, Some(Act::Select(id)) if id == video)
+        matches!(site.destination(false, &tree.browser, &closed, None)?, Some(Act::Go(url, NavigationTarget::Root)) if url == site.home)
     );
+    assert_eq!(closed.visit(reddit).unwrap().parent, Some(video));
     tree.change(&closed, Change::Undo)?;
+    assert!(
+        matches!(site.destination(false, &tree.browser, &tree.forest()?, None)?, Some(Act::Select(id)) if id == video)
+    );
     assert!(tree.forest()?.tree(linked).unwrap().place.is_tab());
+    Ok(())
+}
+
+#[test]
+fn closing_the_linked_tree_starts_a_fresh_site_and_binds_only_after_commit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut tree = Tree::open(Path::new(":memory:"))?;
+    let home = "https://a.test/team?q=1#notes";
+    let original = open(&mut tree, home)?;
+    tree.commit(false, web_url("https://a.test/later")?)?;
+    let later = tree.current().unwrap().visit;
+    let other = open(&mut tree, home)?;
+    let site = Site::new(web_url(home)?, "Team".into(), Some(original.root()));
+    let mut pins = Pins::default();
+    pins.edit(dir.path(), PinEdit::Add(Pin::Site(site.clone())))?;
+    tree.change(&tree.forest()?, Change::Close(original))?;
+    let closed = tree.forest()?;
+    let act = site
+        .destination(true, &tree.browser, &closed, None)?
+        .unwrap();
+    assert!(matches!(&act, Act::Go(url, NavigationTarget::Root) if url == &site.home));
+    let (url, target) = tree.request(act, &[])?.unwrap();
+    let mut load = Load::new(1, url.clone(), target);
+    load.bind_favorite = true;
+    assert_eq!(Pins::load(dir.path()).items(), [Pin::Site(site.clone())]);
+    tree.commit(true, url)?;
+    let forest = tree.forest()?;
+    let fresh = forest.current().unwrap();
+    assert_ne!(fresh, original.root());
+    assert_ne!(fresh, other.root());
+    assert_eq!(forest.visit(fresh).unwrap().parent, None);
+    assert_eq!(forest.visit(later).unwrap().parent, Some(original.root()));
+    assert!(!forest.tree(original).unwrap().place.is_tab());
+    pins.edit(dir.path(), load.favorite_binding(&forest).unwrap())?;
+    let pins = Pins::load(dir.path());
+    let Pin::Site(rebound) = &pins.items()[0] else {
+        panic!()
+    };
+    assert_eq!(rebound.anchor, Some(fresh));
+    assert_eq!(rebound.home, site.home);
+    assert!(
+        matches!(rebound.destination(false, &tree.browser, &forest, None)?, Some(Act::Select(id)) if id == fresh)
+    );
     Ok(())
 }
 
