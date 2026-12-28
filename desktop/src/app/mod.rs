@@ -242,6 +242,8 @@ impl Shell {
                 widget: None,
                 ended_widget: 0,
                 dialogs: Default::default(),
+                auth: None,
+                auth_keys: Default::default(),
                 closing: Vec::new(),
                 popup: None,
                 requested: (0, 0),
@@ -512,6 +514,8 @@ struct Shell {
     widget: Option<Update>,
     ended_widget: u32,
     dialogs: std::collections::HashMap<u32, chrome::dialogs::Dialog>,
+    auth: Option<chrome::auth::SignIn>,
+    auth_keys: std::collections::HashSet<String>,
     closing: Vec<closing::Closing>,
     popup: Option<chrome::popup::Popup>,
     requested: (u32, u32),
@@ -1713,6 +1717,27 @@ impl Shell {
                 self.copy_selection(document, request, revision, text, cx);
                 return Ok(());
             }
+            Event::Auth {
+                id,
+                owner,
+                host,
+                port,
+                proxy,
+            } => {
+                self.auth = Some(chrome::auth::SignIn::new(id, owner, host, port, proxy));
+                self.check_auth();
+                if self.auth.is_some() {
+                    self.exit_fullscreen(true, cx);
+                }
+                return Ok(());
+            }
+            Event::AuthEnd { id } => {
+                self.auth.take_if(|form| form.id == id);
+                return Ok(());
+            }
+            Event::PreloadAuth { request } if request == expected && request != 0 => {
+                return self.retry(Target::Load { scroll: 0 });
+            }
             Event::Dialog {
                 document,
                 id,
@@ -2225,7 +2250,7 @@ impl Shell {
         // GPUI on X11 sends repeated key downs without setting is_held.
         if matches!(key, "enter" | "escape")
             && !self.dialog_keys.insert(key.to_owned())
-            && self.focused_dialog().is_some()
+            && (self.auth.is_some() || self.focused_dialog().is_some())
         {
             return;
         }
@@ -2234,6 +2259,30 @@ impl Shell {
                 return self.dock(cx);
             }
             return window.remove_window();
+        }
+        if let Some(form) = &self.auth {
+            if self.auth_window(form.owner) != Some(window.window_handle()) {
+                return;
+            }
+            if ctrl && !alt && matches!(key, "w" | "l" | "r") {
+                let close_opening = key == "w"
+                    && !shift
+                    && self.loading.as_ref().is_some_and(|load| {
+                        matches!(load.target, Target::Load { .. })
+                            && form.owner == canopy_desktop::page::AuthOwner::Request(load.id)
+                    });
+                self.answer_auth(form.id, false);
+                if close_opening {
+                    self.cancel();
+                    return self.dismiss(cx);
+                }
+            } else {
+                self.auth_keys.insert(key.to_owned());
+                if !event.is_held || !matches!(key, "enter" | "escape") {
+                    self.auth_key(event, cx);
+                }
+                return;
+            }
         }
         if ctrl && shift && !alt && key == "p" && !self.is_detached(window) {
             return self.show_profiles(window, cx);
@@ -2715,6 +2764,7 @@ fn step(index: usize, back: bool, len: usize) -> usize {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_colors(cx);
+        self.check_auth();
         if let Some(view) = self.fullscreen_view(window, cx) {
             return view;
         }
@@ -2872,5 +2922,6 @@ impl Render for Shell {
                     .children(self.quick_open(cx))
             })
             .children(self.context_menu(window, cx))
+            .children(self.auth_dialog(window, cx))
     }
 }

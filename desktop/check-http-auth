@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec .agents/skills/verify-canopy/scripts/canopy-verify run --seed empty "$@" -- python3 -I - <<'PY'
+from base64 import b64encode
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+from queue import Queue
+import struct
+import subprocess
+import tempfile
+from threading import Thread
+from time import monotonic, sleep
+
+run = Path(os.environ["CANOPY_RUN"])
+username, password = "testreader", "synthetic42"
+credentials = "Basic " + b64encode(f"{username}:{password}".encode()).decode()
+responses = []
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/watch":
+            self.send_response(200)
+            body = """<title>Watching</title><script>
+                for (const event of ['keydown', 'keyup', 'input', 'paste'])
+                    addEventListener(event, () => fetch('/leak'));
+                setTimeout(async () => {
+                    const response = await fetch('/resource');
+                    document.title = 'Resource ' + response.status;
+                }, 400);
+            </script>"""
+        elif self.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
+        else:
+            status = 200 if self.headers.get("Authorization") == credentials else 401
+            responses.append((self.path, status))
+            self.send_response(status)
+            if status == 401:
+                self.send_header("WWW-Authenticate", 'Basic realm="Canopy test"')
+            body = f"<title>Page {status}</title>"
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+def drive(*args):
+    subprocess.run([os.environ["V"], *args], check=True)
+
+
+def expect_page(title, url):
+    deadline = monotonic() + 10
+    while monotonic() < deadline:
+        actual = subprocess.check_output([
+            os.environ["V"], "db", "SELECT title, url FROM visits JOIN session ON current_id=id"
+        ], text=True).splitlines()
+        if actual[-1:] == [f"{title}|{url}"]:
+            return
+        sleep(.1)
+    drive("shot", "failed", "window")
+    raise AssertionError(f"Missing {title}")
+
+
+def sign_in(value, screenshot):
+    drive("type", username)
+    drive("key", "Tab")
+    drive("type", value)
+    sleep(1)  # Let the software renderer paint the masked field.
+    drive("shot", screenshot, "window")
+    drive("key", "Return")
+
+
+def read(stream, events):
+    while header := stream.read(8):
+        width, height = struct.unpack("<II", header)
+        if width == 0xffffffff:
+            event = json.loads(stream.read(height))
+            if event["event"] in ("auth", "authend", "preloadauth", "failed", "commit"):
+                events.put(event)
+        else:
+            stream.read(16 + width * height * 4)
+
+
+def check_helper(process, origin, close_first):
+    def send(command):
+        process.stdin.write((command + "\n").encode())
+        process.stdin.flush()
+
+    def expect(name, **fields):
+        event = events.get(timeout=10)
+        assert event["event"] == name and fields.items() <= event.items(), event
+        return event
+
+    events = Queue()
+    Thread(target=read, args=(process.stdout, events), daemon=True).start()
+    if close_first:
+        send(f"open 1 0 {origin}/close")
+        expect("auth", request=1)
+        return
+    send(f"open 1 0 {origin}/old")
+    old = expect("auth", request=1, host="127.0.0.1", port=site.server_port, proxy=False)
+    send("stop 1")
+    expect("authend", id=old["id"])
+    send(f"open 2 0 {origin}/new")
+    new = expect("auth", request=2)
+    assert old["id"] != new["id"]
+    send(f"open 3 0 http://localhost:{site.server_port}/competing")
+    expect("commit", request=3)
+    send(f'auth {old["id"]} ' + json.dumps([username, password]))
+    send(f'auth {new["id"]} cancel')
+    expect("authend", id=new["id"])
+    expect("commit", request=2)
+    send(f"preload 4 {origin}/hidden")
+    expect("preloadauth", request=4)
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+    Thread(target=site.serve_forever, daemon=True).start()
+    origin = f"http://127.0.0.1:{site.server_port}"
+    drive("open", origin + "/cancel")
+    drive("key", "Escape")
+    expect_page("Page 401", origin + "/cancel")
+    assert responses == [("/cancel", 401)]
+    print("PASS Cancel displays the 401 page without a retry")
+    drive("open", origin + "/dismiss")
+    drive("key", "ctrl+w")
+    expect_page("Page 401", origin + "/cancel")
+    assert responses[1:] == [("/dismiss", 401)]
+    print("PASS Closing the pending navigation keeps the previous page")
+    responses.clear()
+    drive("open", origin + "/retry")
+    sign_in("wrong", "first-attempt")
+    sign_in(password, "retry")
+    expect_page("Page 200", origin + "/retry")
+    assert responses == [("/retry", status) for status in (401, 401, 200)]
+    print("PASS Rejected credentials prompt again before commit")
+    watch = f"http://localhost:{site.server_port}/watch"
+    drive("open", watch)
+    sign_in(password, "subresource")
+    expect_page("Resource 200", watch)
+    assert responses[3:] == [("/resource", 401), ("/resource", 200)]
+    print("PASS Visible page fetch signs in without page key events")
+    drive("quit")
+    for path in [run / "canopy.log", *(run / "data").rglob("*")]:
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        for value in (username, password, credentials):
+            assert value.encode() not in data and value.encode("utf-16le") not in data, path
+    print("PASS No credentials in the log or profile")
+    responses.clear()
+    for close_first in (True, False):
+        with tempfile.TemporaryDirectory(dir=run) as profile, subprocess.Popen(
+            ["desktop/cef/helper", "--canopy"], env=dict(os.environ, CANOPY_WEB_DIR=profile),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ) as process:
+            try:
+                check_helper(process, origin, close_first)
+            finally:
+                process.stdin.close()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise
+            assert process.returncode == 0, process.returncode
+    assert responses == [(path, 401) for path in ("/close", "/old", "/new", "/competing", "/hidden")]
+    print("PASS Close on the first challenge, stale replies, competing requests and hidden preload")
+    site.shutdown()
+PY

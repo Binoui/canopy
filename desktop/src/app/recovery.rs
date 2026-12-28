@@ -283,6 +283,7 @@ impl Shell {
         }
         self.ended_widget = 0;
         self.dialogs.clear();
+        self.auth = None;
         self.closing.clear();
         self.recovery_error(if restart {
             "Chromium stopped. Press Ctrl+R to load the page again."

@@ -17,6 +17,7 @@
 #include "gpu.h"
 #include "gtk_cookies.h"
 #include "gtk_storage.h"
+#include "http_auth.h"
 #include "import_cookies.h"
 #include "keyboard.h"
 #include "logins.h"
@@ -26,6 +27,7 @@
 #include "uploads.h"
 #include "worker.h"
 
+#include <atomic>
 #include <bit>
 #include <cerrno>
 #include <charconv>
@@ -33,6 +35,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <map>
 #include <poll.h>
@@ -106,16 +109,18 @@ class Session final : public CefBaseRefCounted {
     std::map<int, CefRefPtr<Page>> parked;
     std::map<int, CefRefPtr<Page>> transfers;
     CefRefPtr<BrowsingData> clearing;
+    HttpAuth auth;
     int live = 0;
     bool failed = false;
 
     bool native = false;
     Page *Focused() const { return reference_focused_ ? reference.get() : native ? nullptr : active.get(); }
     void Detach(Page *page);
-    void Input(const std::string &line);
+    void Input(std::string line);
     void Close();
 
   private:
+    void Dispatch(const std::string &line);
     CefRefPtr<Page> Take(int document);
     void SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page);
     void Refocus(bool focus_reference);
@@ -261,6 +266,15 @@ class Page final : public CefClient,
     CefRefPtr<CefPermissionHandler> GetPermissionHandler() override { return permissions_; }
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+
+    bool GetAuthCredentials(CefRefPtr<CefBrowser> browser, const CefString &, bool proxy, const CefString &host,
+                            int port, const CefString &, const CefString &, CefRefPtr<CefAuthCallback> callback) override {
+        if ((mode_ != Mode::Browser && mode_ != Mode::Popup) || !browser || host.empty() || port < 1 || port > 65535)
+            return false;
+        return CefPostTask(TID_UI, base::BindOnce(&Page::Challenge, CefRefPtr<Page>(this), browser,
+                                                 auth_revision_.load(), proxy, host.ToString(), port, callback));
+    }
+
     void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override {
         rect = CefRect(0, 0, viewport_.width, viewport_.height);
     }
@@ -387,8 +401,10 @@ class Page final : public CefClient,
     }
 
     bool Visit(CefRefPtr<CefNavigationEntry> entry, bool current, int, int) override {
-        if (current && browser_ && !closing_)
+        if (current && browser_ && !closing_) {
             navigation_.address(browser_, entry);
+            session_.auth.reconcile();
+        }
         return false;
     }
 
@@ -415,6 +431,7 @@ class Page final : public CefClient,
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
         if (frame->IsMain() && mode_ == Mode::Popup && !closing_) {
+            InvalidateAuth();
             dialogs_.cancel();
             EndWidget();
             keyboard_ = {};
@@ -467,6 +484,7 @@ class Page final : public CefClient,
                 logins_->reset();
             }
             const int request = navigation_.failed(code, failed_url.ToString());
+            session_.auth.reconcile();
             if (auto it = session_.provisional.find(request);
                 it != session_.provisional.end() && it->second == this) {
                 session_.provisional.erase(it);
@@ -516,10 +534,15 @@ class Page final : public CefClient,
                 return true;
             files_.cancel();
             permissions_->cancel();
+            // The initial about:blank can arrive after the foreground challenge.
+            if (url != "about:blank")
+                InvalidateAuth();
             return false;
         }
-        if (mode_ == Mode::Popup)
+        if (mode_ == Mode::Popup) {
+            InvalidateAuth();
             return !url.starts_with("https://") && !url.starts_with("http://") && url != "about:blank";
+        }
         return !url.starts_with("https://") && url != "about:blank" && !url.starts_with("blob:https://");
     }
 
@@ -734,6 +757,7 @@ class Page final : public CefClient,
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+        InvalidateAuth();
         dialogs_.cancel();
         files_.cancel();
         if (blocker_)
@@ -771,6 +795,7 @@ class Page final : public CefClient,
                                    const CefString &reason) override {
         if (closing_)
             return;
+        InvalidateAuth();
         LeaveFullscreen();
         dialogs_.cancel();
         fprintf(stderr, "CEF renderer terminated (%d) %s\n", code, reason.ToString().c_str());
@@ -803,6 +828,7 @@ class Page final : public CefClient,
     }
 
     void Retire() {
+        InvalidateAuth();
         dialogs_.cancel();
         LeaveFullscreen();
         if (closing_ || !browser_ || !downloads_->finish_before_close())
@@ -825,6 +851,7 @@ class Page final : public CefClient,
     void Close() {
         if (!closing_ && browser_) {
             closing_ = true;
+            InvalidateAuth();
             dialogs_.cancel();
             EndWidget();
             files_.cancel();
@@ -902,8 +929,10 @@ class Page final : public CefClient,
                 popup_->Close();
             permissions_->cancel();
             int request, offset = 0;
-            if (sscanf(line.c_str(), "load %d %n", &request, &offset) == 1 && request > 0)
+            if (sscanf(line.c_str(), "load %d %n", &request, &offset) == 1 && request > 0) {
+                InvalidateAuth();
                 navigation_.load(browser_, request, line.substr(offset));
+            }
         } else if (mode_ == Mode::Browser && line.starts_with("desktop ")) {
             permissions_->desktop_reply(browser_, std::string_view(line).substr(8));
         } else if (mode_ == Mode::Browser && line.starts_with("permission ")) {
@@ -927,6 +956,7 @@ class Page final : public CefClient,
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
                                 std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            InvalidateAuth();
             dialogs_.cancel();
             EndWidget();
             files_.cancel();
@@ -1056,6 +1086,54 @@ class Page final : public CefClient,
 
     bool Visible() const {
         return (!session_.native && session_.active == this) || session_.companion == this || session_.reference == this;
+    }
+
+    void InvalidateAuth() {
+        ++auth_revision_;
+        session_.auth.reconcile();
+    }
+
+    bool Stop(int request) {
+        if (!navigation_.stop(browser_, request))
+            return false;
+        InvalidateAuth();
+        return true;
+    }
+
+    void Challenge(CefRefPtr<CefBrowser> browser, unsigned revision, bool proxy, const std::string &host, int port,
+                   CefRefPtr<CefAuthCallback> callback) {
+        if (!browser_ || closing_ || !browser_->IsSame(browser) || auth_revision_ != revision)
+            return callback->Cancel();
+        const int request = navigation_.pending_request();
+        const int document = popup_document_ ? popup_document_ : navigation_.document();
+        auto provisional = session_.provisional.find(request);
+        const bool opening = provisional != session_.provisional.end() && provisional->second == this;
+        if (unseen_) {
+            callback->Cancel();
+            if (opening) {
+                session_.provisional.erase(provisional);
+                auto event = CefDictionaryValue::Create();
+                event->SetString("event", "preloadauth");
+                event->SetInt("request", request);
+                SendEvent(event);
+                Retire();
+            }
+            return;
+        }
+        auto current = [page = CefRefPtr<Page>(this), request, document, revision, opening] {
+            if (!page->browser_ || page->closing_ || page->auth_revision_ != revision || page->navigation_.closing() ||
+                page->navigation_.pending_request() != request)
+                return false;
+            if (request)
+                return opening || page->Visible() || page->navigation_.traversing();
+            if (page->popup_document_)
+                return document == page->popup_document_ && page->AcceptsInput();
+            return document && page->navigation_.document() == document && page->Visible() && !page->popup_;
+        };
+        if (!current())
+            return callback->Cancel();
+        LeaveFullscreen();
+        session_.auth.open(request, document, proxy, host, port, callback, std::move(current));
     }
 
     void Freeze(bool freeze, int token = 0) {
@@ -1191,6 +1269,7 @@ class Page final : public CefClient,
     }
 
     void DocumentChanged(int previous) {
+        InvalidateAuth();
         dialogs_.cancel();
         EndWidget();
         files_.cancel();
@@ -1223,6 +1302,8 @@ class Page final : public CefClient,
     const CefRefPtr<Blocker> blocker_;
     const CefRefPtr<Audio> audio_;
     Navigation navigation_;
+    // CEF asks on IO. A navigation on UI can overtake the posted challenge.
+    std::atomic_uint auth_revision_{0};
     Dialogs dialogs_;
     FileChooser files_;
     Keyboard keyboard_;
@@ -1416,7 +1497,19 @@ void Session::ViewInput(std::string_view command, std::string_view args) {
         page->Input(std::string(input));
 }
 
-void Session::Input(const std::string &line) {
+void Session::Input(std::string line) {
+    if (line.starts_with("auth ")) {
+        int id, offset = 0;
+        if (sscanf(line.c_str(), "auth %d %n", &id, &offset) == 1 && offset)
+            auth.reply(id, std::string_view(line).substr(offset));
+        explicit_bzero(line.data(), line.size());
+        return;
+    }
+    Dispatch(line);
+    auth.reconcile();
+}
+
+void Session::Dispatch(const std::string &line) {
     if (!active || active->closing_ || !active->browser_)
         return;
     if (line.starts_with("theme ")) {
@@ -1596,8 +1689,8 @@ void Session::Input(const std::string &line) {
             return page.mapped()->Retire();
         }
         for (auto &[id, page] : parked)
-            page->navigation_.stop(page->browser_, request);
-        if (active->navigation_.stop(active->browser_, request) || !request)
+            page->Stop(request);
+        if (active->Stop(request) || !request)
             active->logins_->inspect(active->browser_, active->navigation_.document());
         return;
     }
@@ -1612,6 +1705,7 @@ void Session::Input(const std::string &line) {
             return;
         }
         page->Freeze(false);
+        page->InvalidateAuth();
         page->navigation_.traverse(page->browser_, request, entry, consent == 1);
         return;
     }
@@ -1647,6 +1741,7 @@ void Session::Input(const std::string &line) {
         if (active->navigation_.document() != document)
             return Navigation::reject(request, ERR_FAILED);
         active->restore_y_ = scroll;
+        active->InvalidateAuth();
         active->navigation_.load(active->browser_, request, line.substr(offset), true);
         return;
     }
@@ -1765,7 +1860,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
                     CefPostTask(TID_UI, base::BindOnce(&Session::Close, session));
                     return;
                 }
-                CefPostTask(TID_UI, base::BindOnce(&Session::Input, session, line));
+                CefPostTask(TID_UI, base::BindOnce(&Session::Input, session, std::move(line)));
             }
         });
         CefRunMessageLoop();

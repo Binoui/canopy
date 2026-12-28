@@ -87,7 +87,7 @@ impl Shell {
             && self.pair().is_some_and(Pair::complete)
     }
 
-    fn reference_visible(&self) -> bool {
+    pub(super) fn reference_visible(&self) -> bool {
         let Some(r) = &self.panes.reference else {
             return false;
         };

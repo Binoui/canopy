@@ -130,6 +130,13 @@ pub enum Leaving {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthOwner {
+    Request(u32),
+    Document(u32),
+}
+
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
@@ -199,6 +206,20 @@ pub enum Event {
     Cursor {
         document: u32,
         hand: bool,
+    },
+    Auth {
+        id: u32,
+        #[serde(flatten)]
+        owner: AuthOwner,
+        host: String,
+        port: u16,
+        proxy: bool,
+    },
+    AuthEnd {
+        id: u32,
+    },
+    PreloadAuth {
+        request: u32,
     },
     Dialog {
         document: u32,
@@ -651,6 +672,17 @@ impl Page {
         stdin.write_all(&line)
     }
 
+    pub fn authenticate(&mut self, id: u32, credentials: Option<(&str, &str)>) -> io::Result<()> {
+        let stdin = self.child.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let mut line = zeroize::Zeroizing::new(format!("auth {id} ").into_bytes());
+        match credentials {
+            Some(pair) => serde_json::to_writer(&mut *line, &pair)?,
+            None => line.extend_from_slice(b"cancel"),
+        }
+        line.push(b'\n');
+        stdin.write_all(&line)
+    }
+
     pub fn fill(
         &mut self,
         document: u32,
@@ -709,6 +741,29 @@ impl Drop for Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_identifies_a_pending_navigation_or_visible_document() {
+        for (field, owner) in [
+            ("request", AuthOwner::Request(7)),
+            ("document", AuthOwner::Document(7)),
+        ] {
+            let json = format!(
+                r#"{{"event":"auth","id":9,"{field}":7,"host":"::1","port":8080,"proxy":true}}"#
+            );
+            assert_eq!(
+                serde_json::from_str::<Event>(&json).unwrap(),
+                Event::Auth {
+                    id: 9,
+                    owner,
+                    host: "::1".into(),
+                    port: 8080,
+                    proxy: true,
+                }
+            );
+        }
+    }
+
     #[test]
     fn fullscreen_events_identify_the_requesting_document() {
         for fullscreen in [true, false] {
