@@ -121,6 +121,20 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
 <a style="top:60px; left:700px" href="/waiting/landed?corner">Corner</a>""")
 
     def do_GET(self):
+        if self.path in ("/reload", "/reload.js"):
+            version = int(Path(sys.argv[1]).with_suffix(".version").read_text())
+            if self.path == "/reload":
+                return self.page(f"Page {version}", """
+<style>body{height:4000px}</style>
+<script src="/reload.js"></script>
+<script>onclick = () => document.title = 'Scroll ' + scrollY + ' history ' + history.length</script>""")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript")
+            self.send_header("Cache-Control", "max-age=3600")
+            self.end_headers()
+            self.wfile.write(f"""document.title += ' script {version}';
+document.querySelector('h2').textContent = document.title;""".encode())
+            return
         if self.path.startswith("/waiting"):
             return self.waiting()
         if self.path == "/fullscreen":
