@@ -20,7 +20,7 @@ Canopy remembers the split when you quit. If you close the whole tree with **Ctr
 
 On Linux, **Ctrl+N** starts a fresh tree. **Ctrl+T** adds a branch to the current tree. Middle-click a link to add a linked tab in the background. Use the arrow beside the first tab to fold or show the linked tabs.
 
-Drag one tree onto another to group them in a session. You can also right-click the sidebar and choose **New session**. Click **New branch** in a session or drag a branch between trees. **Map** shows all the trees in that session. You can ungroup them at any time.
+Drag one tree onto another to group them in a session. You can also right-click the sidebar and choose **New session**. Point at a session and click its **+** to add a branch, or drag a branch between trees. **Map** shows all the trees in that session. You can ungroup them at any time.
 
 To keep a reference in view, right-click the link and choose **Open beside** or **Float in Canopy**. See [more ways to arrange pages](desktop/README.md#arrange-pages).
 

@@ -3,46 +3,48 @@ source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS=""
 key() { "$V" key "$1"; }
 editor() { key ctrl+comma; key Tab; key Return; }
+# A dark theme colors the window around the page, a light one the page's card.
 canvas() {
+    local actual at=130,500
+    if [[ ${3:-} == card ]]; then at=320,300; fi
     "$V" shot "$1" window
-    local actual
-    actual=$(magick "$EVIDENCE/$1.png" -format '%[hex:p{320,300}]' info:)
+    actual=$(magick "$EVIDENCE/$1.png" -format "%[hex:p{$at}]" info:)
     [[ ${actual:0:6} == "$2" ]] || { echo "Expected $2, saw $actual in $1"; exit 1; }
 }
 open_window "$url/theme"
 expect Dark
 editor
-canvas canopy 0D1417
-"$V" drag 892 356 1038 356
-"$V" click 562 504
+canvas canopy 080A09
+"$V" drag 860 314 1040 314
+"$V" click 577 462
 python3 - <<'PYTHON'
 import json, tkinter
 theme = json.loads(tkinter.Tk().clipboard_get())
-assert theme["accent"] == "#FFDEAE", theme
+assert theme["accent"] == "#FFCF7D", theme
 PYTHON
-"$V" click 480 502
+"$V" click 489 462
 key ctrl+w
 [[ ! -e "$profile/theme.json" ]]
 key ctrl+comma
-"$V" click 1010 165
-"$V" click 624 194
-canvas clicked 0E1729
+"$V" click 985 115
+"$V" click 643 160
+canvas clicked 070F1E
 key Left
 echo 'PASS drag, copy, close without saving and click a preset'
 key Right
-canvas glacier 0E1729
+canvas glacier 070F1E
 key Right
-canvas maple 211613
+canvas maple 160D0A
 key Right
-canvas orchid 1E1526
+canvas orchid 130B1A
 key Right
-canvas graphite 151515
+canvas graphite 0D0D0D
 key Tab
 key Right
-canvas graphite-light F6F6F6
+canvas graphite-light FBFBFB card
 expect Dark
 key Escape
-canvas cancelled 0D1417
+canvas cancelled 080A09
 [[ ! -e "$profile/theme.json" ]]
 echo 'PASS five previews, independent website appearance and cancel'
 key Return
@@ -66,7 +68,7 @@ assert theme == dict(version=1, name="Custom", appearance="dark", canvas="#151E2
 PY
 key shift+Tab
 key Return
-canvas reset 0D1417
+canvas reset 080A09
 key Tab
 key Tab
 key Return
@@ -80,7 +82,7 @@ editor
 canvas restarted 151E2B
 key Right
 key Return
-canvas original 0D1417
+canvas original 080A09
 key Return
 key Left
 key Return
@@ -100,7 +102,7 @@ key shift+Tab
 key Right
 expect Light
 "$V" resize 1280 800
-canvas override FFF7EE
+canvas override FFF7EE card
 key Tab
 key Return
 key Tab

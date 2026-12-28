@@ -5,14 +5,37 @@ use std::time::{Duration, Instant};
 const HOLD: Duration = Duration::from_millis(150);
 const PARKED: usize = 3;
 
-pub(super) fn page_image(f: &Update, fit: ObjectFit) -> gpui::Canvas<()> {
+pub(super) fn page_image(f: &Update, fit: ObjectFit, radius: f32) -> gpui::Canvas<()> {
     let image = f.image.clone();
     let size = gpui::size(f.size.0.into(), f.size.1.into());
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let fitted = fit.get_bounds(bounds, size);
-            let _ = window.paint_image(bounds, fitted, Default::default(), image, 0, false);
+            let radii = gpui::Corners::all(px(radius));
+            let _ = window.paint_image(bounds, fitted, radii, image, 0, false);
+        },
+    )
+    .size_full()
+}
+
+/// The top of a page, filling a space with rounded upper corners.
+pub(super) fn page_peek(f: &Update, radius: f32) -> gpui::Canvas<()> {
+    let image = f.image.clone();
+    let (w, h) = (f.size.0 as f32, f.size.1 as f32);
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = (bounds.size.width / px(w)).max(bounds.size.height / px(h));
+            let size = gpui::size(px(w * scale), px(h * scale));
+            let left = bounds.center().x - size.width / 2.;
+            let fitted = Bounds::new(gpui::point(left, bounds.top()), size);
+            let radii = gpui::Corners {
+                top_left: px(radius),
+                top_right: px(radius),
+                ..Default::default()
+            };
+            let _ = window.paint_image(bounds, fitted, radii, image, 0, false);
         },
     )
     .size_full()
@@ -174,7 +197,7 @@ impl Shell {
                 .top(vertical(y as f32))
                 .w(horizontal(width as f32))
                 .h(vertical(height as f32))
-                .child(page_image(frame, ObjectFit::Fill)),
+                .child(page_image(frame, ObjectFit::Fill, 0.)),
         )
     }
 

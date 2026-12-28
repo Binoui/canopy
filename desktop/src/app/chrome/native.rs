@@ -68,10 +68,12 @@ impl Shell {
         let c = colors(cx);
         let mut bar = row()
             .w_full()
-            .h(px(46.))
+            .h(px(44.))
             .flex_shrink_0()
-            .gap_1()
-            .text_color(rgb(c.ink));
+            .justify_center()
+            .gap(px(2.))
+            .text_size(px(12.))
+            .text_color(rgb(c.muted));
         for (name, title, action) in [
             ("note", "Note", Create::Note),
             ("image", "Image…", Create::Image),
@@ -79,10 +81,11 @@ impl Shell {
         ] {
             bar = bar.child(
                 button(name, cx, move |s, cx| s.create_native(scope, action, cx))
-                    .h(px(30.))
-                    .px_2()
-                    .child(icon(name, 16., c.ink))
-                    .when(width >= 360, |b| b.child(title))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .gap(px(7.))
+                    .child(icon(name, 15., c.muted))
+                    .when(width >= 300, |b| b.child(title))
                     .tooltip(move |_, cx| cx.new(|_| Tip(title.into())).into()),
             );
         }

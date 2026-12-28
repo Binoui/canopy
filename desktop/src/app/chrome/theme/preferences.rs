@@ -35,11 +35,11 @@ impl Preset {
 
     pub fn recipe(self) -> Recipe {
         let (canvas, accent) = match self {
-            Self::Canopy => (Colors::DARK.bg, Colors::DARK.green),
-            Self::Glacier => (0x0e1729, 0x84c8ff),
-            Self::Maple => (0x211613, 0xffac70),
-            Self::Orchid => (0x1e1526, 0xdda6ff),
-            Self::Graphite => (0x151515, 0xdedede),
+            Self::Canopy => (Colors::DARK.canvas(), Colors::DARK.green),
+            Self::Glacier => (0x070f1e, 0x84c8ff),
+            Self::Maple => (0x160d0a, 0xffac70),
+            Self::Orchid => (0x130b1a, 0xdda6ff),
+            Self::Graphite => (0x0d0d0d, 0xdedede),
         };
         Recipe {
             dark: Pair { canvas, accent },

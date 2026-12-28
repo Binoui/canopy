@@ -451,22 +451,19 @@ impl Shell {
     pub(crate) fn account_panel(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let status = &self.sync_status;
-        let close = action("close-sync", "Close", cx, Self::dismiss);
-        let title = label("Sync")
-            .text_size(px(21.))
-            .font_weight(FontWeight::SEMIBOLD);
         let color = if matches!(status.state, State::Failed { .. }) {
             c.danger
         } else {
-            c.ink
+            c.text
         };
         let mut pane = stack()
             .w_full()
             .max_w(px(580.))
             .flex_shrink_0()
             .gap(px(14.))
-            .py(px(26.))
-            .child(row().justify_between().child(title).child(close))
+            .py(px(24.))
+            .text_size(px(13.))
+            .line_height(px(20.))
             .child(div().text_color(rgb(color)).child(summary(status)));
         if let Some(notice) = &status.notice {
             let message = if matches!(notice, Notice::PasswordChanged)
@@ -500,7 +497,7 @@ impl Shell {
         if let Some(message) = &self.sync_message {
             pane = pane.child(div().child(message.clone()));
         }
-        stack().size_full().bg(rgb(c.bg)).child(
+        stack().size_full().child(
             stack()
                 .id("sync-panel")
                 .size_full()
@@ -518,12 +515,7 @@ fn action(
     cx: &mut Context<Shell>,
     run: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
-    let c = colors(cx);
-    button(id, cx, run)
-        .px(px(12.))
-        .h(px(34.))
-        .bg(rgb(c.tile))
-        .child(label(title))
+    labeled(id, title, false, false, cx, run).h(px(34.))
 }
 
 fn field(
@@ -536,7 +528,7 @@ fn field(
     let c = colors(cx);
     let focused = focus.is_none_or(|f| f == form.focus);
     stack().gap(px(5.)).child(c.muted().child(title)).child(
-        button(title, cx, move |s, cx| {
+        clickable(title, cx, move |s, cx| {
             if let (Mode::Sync(form), Some(focus)) = (&mut s.mode, focus) {
                 form.focus = focus;
                 cx.notify();
@@ -545,6 +537,7 @@ fn field(
         .cursor_text()
         .px(px(12.))
         .h(px(38.))
+        .rounded(px(9.))
         .bg(rgb(c.tile))
         .border_1()
         .border_color(rgb(if focused { c.green } else { c.border }))
@@ -568,8 +561,8 @@ fn code_card(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
     let c = colors(cx);
     let details = stack()
         .gap(px(6.))
-        .p(px(12.))
-        .rounded(px(8.))
+        .p(px(14.))
+        .rounded(px(10.))
         .bg(rgb(c.tile))
         .child(div().child(form.server.text().to_owned()))
         .child(div().child(code.expose().replace('-', " ")));
@@ -602,7 +595,7 @@ fn save_code(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
     });
     stack()
         .gap(px(12.))
-        .child(label("Save your sync code").font_weight(FontWeight::SEMIBOLD))
+        .child(label("Save your sync code").font_weight(FontWeight(550.)))
         .child(div().child(concat!(
             "Save this server address and code in your password manager. ",
             "Anyone with both can access your synced data. ",
@@ -616,7 +609,7 @@ fn save_code(form: &Form, code: &SyncCode, cx: &mut Context<Shell>) -> Div {
             form,
             cx,
         ))
-        .child(confirm.bg(rgb(c.active)))
+        .child(confirm.bg(rgb(c.active)).text_color(rgb(c.ink)))
         .child(cancel)
 }
 
@@ -745,7 +738,7 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
             }
             Prompt::Replace { next, .. } => (
                 stack().gap(px(12.))
-                    .child(label("Save your new sync code").font_weight(FontWeight::SEMIBOLD))
+                    .child(label("Save your new sync code").font_weight(FontWeight(550.)))
                     .child(div().child("Save this code and server outside Canopy. Keep the old code until the change succeeds."))
                     .child(code_card(form, next, cx))
                     .child(div().child("Replacing the code signs out all other devices. Your synced data stays intact. The old code and its QR will stop working.")),

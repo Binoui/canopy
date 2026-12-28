@@ -425,9 +425,9 @@ impl Shell {
         };
         let mut tools = row()
             .w_full()
-            .h(px(38.))
-            .px_2()
-            .gap_2()
+            .h(px(40.))
+            .px(px(8.))
+            .gap(px(2.))
             .border_t_1()
             .border_color(rgb(c.border))
             .flex_shrink_0()
@@ -438,8 +438,9 @@ impl Shell {
                         s.schedule_note_save(id, cx);
                     }
                 })
-                .p_1()
-                .child(icon("task", 18., c.ink))
+                .size(px(28.))
+                .justify_center()
+                .child(icon("task", 16., c.muted))
                 .tooltip(|_, cx| cx.new(|_| Tip("Add checklist item".into())).into()),
             )
             .child(
@@ -451,8 +452,9 @@ impl Shell {
                     };
                     s.create_native(scope, Create::Image, cx);
                 })
-                .p_1()
-                .child(icon("image", 18., c.ink))
+                .size(px(28.))
+                .justify_center()
+                .child(icon("image", 16., c.muted))
                 .tooltip(|_, cx| cx.new(|_| Tip("Add image to note".into())).into()),
             );
         if note.versions.len() > 1 {
@@ -489,8 +491,9 @@ impl Shell {
                     }
                     cx.notify();
                 })
-                .p_1()
-                .child(icon("history", 18., c.ink))
+                .size(px(28.))
+                .justify_center()
+                .child(icon("history", 16., c.muted))
                 .tooltip(|_, cx| cx.new(|_| Tip("Edits on this device".into())).into()),
             )
             .child(div().flex_1())
@@ -602,7 +605,8 @@ fn review(id: VisitId, note: &Note, mode: &Review, cx: &mut Context<Shell>) -> D
                         }
                         cx.notify();
                     })
-                    .px_2()
+                    .self_start()
+                    .px(px(10.))
                     .h(px(30.))
                     .bg(rgb(c.active))
                     .text_color(rgb(c.ink))

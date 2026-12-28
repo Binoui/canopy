@@ -321,68 +321,54 @@ impl Shell {
         }
         let panel = self.login_panel.as_ref()?;
         self.login_page()?;
-        let pane = stack()
+        let pane = c
+            .panel(12.)
+            .flex()
+            .flex_col()
             .absolute()
             .top(px(BAR + 6.))
-            .right(px(12.))
+            .right(px(HANG))
             .w(px(332.))
-            .bg(rgb(c.chrome))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(c.border))
-            .shadow_lg()
             .p(px(14.))
             .gap(px(10.))
+            .text_size(px(13.))
             .occlude();
-        let close = button("close-logins", cx, |s, cx| {
-            s.login_panel = None;
-            cx.notify();
-        })
-        .size(px(20.))
-        .justify_center()
-        .child(icon("close", 14., c.muted));
-        let header = |title: &str| {
-            row()
-                .child(
-                    label(title.to_owned())
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(close)
+        let header = |title: &str, cx: &mut Context<Self>| {
+            panel_head(title.to_owned(), "close-logins", cx, |s, cx| {
+                s.login_panel = None;
+                cx.notify();
+            })
         };
         Some(match panel {
-            Panel::Message(text) => pane.child(header(text)),
+            Panel::Message(text) => pane.child(header(text, cx)),
             Panel::Save(id) => {
                 let save = self.logins.save.as_ref().filter(|s| s.id == *id)?;
                 let id = *id;
-                let mut choice = |name: &'static str, answer| {
-                    button(name, cx, move |s, cx| s.answer_login(id, answer, cx))
-                        .h(px(30.))
-                        .px(px(8.))
-                        .child(name)
-                };
-                let action = if save.update { "Update" } else { "Save" };
-                pane.child(header(if save.update {
+                let head = if save.update {
                     "Update this password?"
                 } else {
                     "Save this login?"
-                }))
-                .child(label(format!("{} · {}", save.site, save.keeper)).text_color(rgb(c.muted)))
+                };
+                let pane = pane.child(header(head, cx));
+                let mut choice = |name: &'static str, answer| {
+                    let accept = matches!(answer, Answer::Save);
+                    labeled(name, name, accept, false, cx, move |s, cx| {
+                        s.answer_login(id, answer, cx)
+                    })
+                };
+                let action = if save.update { "Update" } else { "Save" };
+                pane.child(
+                    label(format!("{} · {}", save.site, save.keeper)).text_color(rgb(c.muted)),
+                )
                 .when(!save.username.is_empty(), |v| {
                     v.child(label(save.username.clone()))
                 })
                 .child(
                     row()
-                        .gap(px(4.))
-                        .child(
-                            choice(action, Answer::Save)
-                                .bg(rgb(c.active))
-                                .text_color(rgb(c.ink)),
-                        )
+                        .gap(px(6.))
+                        .child(choice(action, Answer::Save))
                         .child(choice("Not now", Answer::NotNow))
-                        .child(
-                            choice("Never for this site", Answer::Never).text_color(rgb(c.muted)),
-                        ),
+                        .child(choice("Never for this site", Answer::Never)),
                 )
             }
             Panel::Choose { offer, index } => {
@@ -395,7 +381,8 @@ impl Shell {
                     .children(names.iter().enumerate().map(|(i, name)| {
                         button(("login", i), cx, move |s, cx| s.fill_login(id, i, cx))
                             .h(px(32.))
-                            .px(px(8.))
+                            .px(px(9.))
+                            .rounded(px(6.))
                             .flex_shrink_0()
                             .when(i == *index, |b| b.bg(rgb(c.active)).text_color(rgb(c.ink)))
                             .child(label(if name.is_empty() {
@@ -404,7 +391,7 @@ impl Shell {
                                 name.clone()
                             }))
                     }));
-                pane.child(header("Choose a login"))
+                pane.child(header("Choose a login", cx))
                     .child(
                         label(self.login_page()?.origin().ascii_serialization())
                             .text_color(rgb(c.muted)),

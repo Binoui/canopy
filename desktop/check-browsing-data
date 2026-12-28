@@ -76,7 +76,7 @@ if [[ ${1:-} == all ]]; then
     key ctrl+d
     key ctrl+comma
     key Down Down Down Down Down Down Return
-    "$V" click 1095 134
+    "$V" click 1080 82
     "$V" type "http://$a:$PORT"
     key Tab
     "$V" type tester

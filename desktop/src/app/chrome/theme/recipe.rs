@@ -64,7 +64,7 @@ impl Recipe {
     pub fn swatch(self, dark: bool) -> Pair {
         let c = palette::resolve(self.pair(dark), dark);
         Pair {
-            canvas: c.bg,
+            canvas: c.canvas(),
             accent: c.green,
         }
     }

@@ -1,5 +1,68 @@
 use super::*;
 use canopy::palette::Group;
+use gpui::{HighlightStyle, StyledText};
+
+/// How wide a screen's column gets.
+const WIDTH: f32 = 720.;
+const ROW: f32 = 36.;
+const HEADING: f32 = 30.;
+
+/// Where the words of a search appear in a title.
+fn matches(title: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let folded = title.to_lowercase();
+    if folded.len() != title.len() {
+        return Vec::new();
+    }
+    let mut found: Vec<std::ops::Range<usize>> = query
+        .to_lowercase()
+        .split_whitespace()
+        .filter_map(|word| folded.find(word).map(|at| at..at + word.len()))
+        .filter(|r| title.is_char_boundary(r.start) && title.is_char_boundary(r.end))
+        .collect();
+    found.sort_by_key(|r| r.start);
+    let mut end = 0;
+    found.retain(|r| {
+        let clear = r.start >= end;
+        end = end.max(r.end);
+        clear
+    });
+    found
+}
+
+fn detail_color(selected: bool, c: theme::Colors) -> gpui::Rgba {
+    if selected {
+        rgb(c.active).blend(rgb(c.ink).alpha(0.76))
+    } else {
+        rgb(c.muted)
+    }
+}
+
+/// A row in a list of results. The selected one keeps its colour under the pointer.
+fn choice(
+    id: impl Into<gpui::ElementId>,
+    selected: bool,
+    cx: &mut Context<Shell>,
+    action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+) -> Stateful<Div> {
+    let c = colors(cx);
+    let row = if selected {
+        clickable(id, cx, action)
+            .bg(rgb(c.active))
+            .text_color(rgb(c.ink))
+    } else {
+        button(id, cx, action).text_color(c.soft())
+    };
+    row.h(px(ROW)).gap(px(10.)).px(px(10.)).text_size(px(13.))
+}
+
+fn enter(c: theme::Colors) -> Div {
+    div()
+        .flex_shrink_0()
+        .ml(px(4.))
+        .text_size(px(11.))
+        .text_color(rgb(c.active).blend(rgb(c.ink).alpha(0.8)))
+        .child("Enter")
+}
 
 impl Shell {
     pub(crate) fn overlay(&self, cx: &mut Context<Self>) -> Div {
@@ -13,7 +76,7 @@ impl Shell {
         if let Mode::Sync(form) = &self.mode {
             return self.account_panel(form, cx);
         }
-        let container = stack().items_center().size_full().px(px(32.)).pt(px(44.));
+        let container = stack().items_center().size_full().px(px(40.)).pt(px(28.));
         if let Mode::Edit {
             draft,
             address,
@@ -28,22 +91,12 @@ impl Shell {
             return container.child(
                 stack()
                     .w_full()
-                    .max_w(px(680.))
-                    .gap(px(16.))
+                    .max_w(px(WIDTH))
+                    .gap(px(14.))
                     .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(draft.title()),
-                    )
-                    .child(
-                        row()
-                            .h(px(52.))
-                            .px(px(18.))
-                            .rounded(px(12.))
-                            .bg(rgb(c.tile))
-                            .border_1()
-                            .border_color(rgb(c.green))
+                        c.field()
+                            .h(px(44.))
+                            .px(px(14.))
                             .text_size(px(15.))
                             .child(editor(address, hint, cx)),
                     )
@@ -52,20 +105,22 @@ impl Shell {
                     })
                     .child(
                         row()
-                            .gap(px(14.))
-                            .child(
-                                button("save", cx, Self::save)
-                                    .h(px(34.))
-                                    .px(px(14.))
-                                    .bg(rgb(c.ink))
-                                    .text_color(rgb(c.bg))
-                                    .child("Save"),
-                            )
+                            .justify_end()
+                            .gap(px(8.))
                             .child(
                                 button("cancel", cx, Self::dismiss)
-                                    .h(px(34.))
-                                    .px(px(14.))
+                                    .h(px(32.))
+                                    .px(px(12.))
                                     .child("Cancel"),
+                            )
+                            .child(
+                                clickable("save", cx, Self::save)
+                                    .h(px(32.))
+                                    .px(px(14.))
+                                    .bg(rgb(c.active))
+                                    .text_color(rgb(c.ink))
+                                    .font_weight(FontWeight(550.))
+                                    .child("Save"),
                             ),
                     ),
             );
@@ -75,15 +130,23 @@ impl Shell {
             return container.child(
                 stack()
                     .w_full()
-                    .max_w(px(720.))
+                    .max_w(px(WIDTH))
                     .h_full()
-                    .gap(px(20.))
-                    .child(label(capture.title.clone()).text_size(px(23.)))
+                    .gap(px(14.))
+                    .child(
+                        label(capture.title.clone())
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .child(
                         button("source", cx, move |s, cx| s.navigate(Act::Select(page), cx))
+                            .h(px(28.))
+                            .ml(px(-8.))
+                            .px(px(8.))
+                            .self_start()
                             .text_color(rgb(c.ink))
                             .child("Open source")
-                            .child(icon("forward", 15., c.ink)),
+                            .child(icon("forward", 14., c.ink)),
                     )
                     .child(
                         div()
@@ -100,9 +163,6 @@ impl Shell {
         let Mode::Find(p) = &self.mode else {
             return container;
         };
-        if p.quick() {
-            return self.quick_open(p, cx);
-        }
         self.palette_view(p, self.requested.0, cx)
     }
 
@@ -113,32 +173,36 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let c = colors(cx);
-        let padding = if !p.scope.directory() && width < 620 {
-            16
+        let padding = if width < 620 { 16 } else { 40 };
+        // The field keeps its place when results replace the bookmarks.
+        let above = if p.scope.directory() {
+            div().h(px(28.))
         } else {
-            32
+            div().h(gpui::relative(0.15)).min_h(px(16.))
         };
         let container = stack()
             .items_center()
             .size_full()
             .px(px(padding as f32))
-            .pt(px(if p.scope.directory() { 44. } else { 28. }));
+            .child(above.flex_shrink_0());
         let mut pane = stack()
             .w_full()
-            .max_w(px(if p.scope.directory() { 820. } else { 1056. }))
-            .h_full()
+            .max_w(px(WIDTH))
+            .flex_1()
             .child(self.field(p, width, cx));
         if let Scope::Search(PaletteScope::From(id)) | Scope::Reference(id) = p.scope
             && let Some(v) = self.forest.visit(id)
         {
             pane = pane.child(
                 row()
-                    .h(px(44.))
+                    .h(px(36.))
                     .flex_shrink_0()
+                    .justify_center()
                     .gap(px(7.))
+                    .text_size(px(12.))
                     .text_color(rgb(c.muted))
                     .child("From")
-                    .child(self.visit_icon(v, 12., cx))
+                    .child(self.visit_icon(v, 14., cx))
                     .child(label(v.label().to_owned())),
             );
         }
@@ -146,11 +210,13 @@ impl Shell {
             pane = pane.child(
                 row()
                     .flex_shrink_0()
-                    .h(px(50.))
+                    .mt(px(8.))
+                    .h(px(44.))
                     .gap(px(12.))
-                    .px(px(12.))
-                    .border_b_1()
-                    .border_color(rgb(c.border))
+                    .pl(px(12.))
+                    .pr(px(6.))
+                    .rounded(px(10.))
+                    .bg(rgb(c.tile))
                     .child(
                         label(
                             p.history_error
@@ -167,8 +233,8 @@ impl Shell {
                             })
                             .h(px(32.))
                             .px(px(12.))
-                            .bg(rgb(c.active))
                             .text_color(rgb(c.ink))
+                            .font_weight(FontWeight(550.))
                             .child("Undo"),
                         )
                     }),
@@ -181,7 +247,7 @@ impl Shell {
             pane = pane.child(self.launcher_view(
                 p,
                 layout,
-                width.saturating_sub(2 * padding).min(1056),
+                width.saturating_sub(2 * padding).min(WIDTH as u32),
                 cx,
             ));
         } else {
@@ -190,21 +256,24 @@ impl Shell {
         container.child(pane)
     }
 
-    fn quick_open(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let c = colors(cx);
-        let document = match p.scope {
-            Scope::Reference(_) => self.reference_doc(),
-            _ => self.document,
+    pub(in crate::app) fn quick_open(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let Mode::Find(p) = &self.mode else {
+            return None;
         };
+        if !p.quick() {
+            return None;
+        }
+        let c = colors(cx);
         let mut panel = stack()
             .id("quick-open")
             .w_full()
-            .max_w(px(560.))
+            .max_w(px(520.))
             .max_h_full()
-            .rounded(px(16.))
-            .bg(rgb(c.tile))
-            .shadow_lg()
-            .p(px(10.))
+            .rounded(px(14.))
+            .bg(rgb(c.bg))
+            .border_1()
+            .border_color(rgb(c.border))
+            .shadow(c.float())
             .occlude()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
             .child(self.field(p, self.requested.0, cx));
@@ -214,13 +283,15 @@ impl Shell {
                 row()
                     .h(px(36.))
                     .flex_shrink_0()
-                    .px_2()
+                    .pt(px(6.))
+                    .pl(px(16.))
+                    .pr(px(6.))
                     .text_size(px(12.))
                     .text_color(rgb(c.muted))
                     .child(
                         div()
                             .flex_1()
-                            .child(if all { "All bookmarks" } else { "Shortcuts" }),
+                            .child(if all { "All bookmarks" } else { "Bookmarks" }),
                     )
                     .when(self.bookmarks.len() > launcher::SLOTS, |r| {
                         r.child(
@@ -237,14 +308,12 @@ impl Shell {
                                 );
                             })
                             .h(px(26.))
-                            .px_2()
-                            .text_color(rgb(c.ink))
-                            .child(if all { "Shortcuts" } else { "All bookmarks" })
-                            .child(icon(
-                                if all { "back" } else { "forward" },
-                                13.,
-                                c.ink,
-                            )),
+                            .px(px(8.))
+                            .child(if all {
+                                "Show fewer"
+                            } else {
+                                "Show all"
+                            }),
                         )
                     }),
             );
@@ -259,13 +328,14 @@ impl Shell {
                             return vec![];
                         };
                         range
-                            .map(|i| s.result(&p.items[i].1, i, p.index == i, cx).w_full())
+                            .map(|i| s.result(p, &p.items[i].1, i, cx).w_full())
                             .collect()
                     }),
                 )
                 .track_scroll(scroll)
-                .w_full()
-                .h(px(p.items.len().min(8) as f32 * 40.)),
+                .px(px(6.))
+                .pb(px(6.))
+                .h(px(p.items.len().min(8) as f32 * ROW + 6.)),
             );
         } else {
             let headings = if p.start() {
@@ -273,28 +343,28 @@ impl Shell {
             } else {
                 p.items.chunk_by(|a, b| a.0 == b.0).count()
             };
-            let height = (p.items.len().max(1) as f32 * 40. + headings as f32 * 44.).min(356.);
-            panel = panel.child(stack().h(px(height)).child(self.results(p, cx)));
-        }
-        div()
-            .relative()
-            .size_full()
-            .when_some(document.and_then(|doc| self.frame_for(doc)), |d, frame| {
-                d.child(page_image(frame, ObjectFit::Contain))
-            })
-            .child(
+            let above = if p.start() { 0. } else { 6. };
+            let height = p.items.len().max(1) as f32 * ROW + headings as f32 * HEADING + above + 6.;
+            panel = panel.child(
                 stack()
-                    .id("quick-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .items_center()
-                    .bg(rgb(c.bg).alpha(0.84))
-                    .px(px(12.))
-                    .pt(gpui::relative(0.10))
-                    .pb(px(12.))
-                    .on_click(cx.listener(|s, _, _, cx| s.dismiss(cx)))
-                    .child(panel),
-            )
+                    .h(px(height.min(372.)))
+                    .child(self.results(p, cx).px(px(6.)).pt(px(above)).pb(px(6.))),
+            );
+        }
+        Some(
+            stack()
+                .id("quick-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .items_center()
+                .bg(c.veil())
+                .px(px(12.))
+                .pt(px(62.))
+                .pb(px(12.))
+                .on_click(cx.listener(|s, _, _, cx| s.dismiss(cx)))
+                .child(panel),
+        )
     }
 
     fn field(&self, p: &Palette, width: u32, cx: &mut Context<Self>) -> Div {
@@ -318,23 +388,34 @@ impl Shell {
             .flex_1()
             .text_color(rgb(if value.is_empty() { c.muted } else { c.text }))
         };
-        row()
-            .h(px(if p.scope.directory() { 54. } else { 46. }))
+        let quick = p.quick();
+        let field = if quick {
+            row()
+                .h(px(52.))
+                .pl(px(16.))
+                .pr(px(10.))
+                .border_b_1()
+                .border_color(rgb(c.border))
+        } else {
+            c.field().h(px(44.)).pl(px(14.)).pr(px(8.))
+        };
+        let search = (!p.scope.directory() && !value.is_empty() && width >= 600).then(|| {
+            button("google", cx, Self::google)
+                .h(px(28.))
+                .px(px(8.))
+                .flex_shrink_0()
+                .text_size(px(12.))
+                .text_color(rgb(c.muted))
+                .child("Shift Enter searches the web")
+        });
+        field
             .flex_shrink_0()
-            .border_1()
-            .border_color(rgb(if focused { c.green } else { c.border }))
-            .rounded(px(11.))
-            .bg(rgb(if p.quick() { c.bg } else { c.tile }))
-            .pl(px(17.))
-            .pr(px(10.))
-            .gap(px(12.))
+            .gap(px(11.))
             .text_size(px(15.))
             .cursor_text()
-            .child(icon("search", 19., c.green))
+            .child(icon("search", 16., c.muted))
             .child(text)
-            .when(p.quick() && value.is_empty(), |s| {
-                s.child(c.shortcut("Esc"))
-            })
+            .children(search)
             .when(!value.is_empty(), |s| {
                 s.child(
                     button("clear", cx, |s, cx| {
@@ -349,26 +430,12 @@ impl Shell {
                             );
                         }
                     })
-                    .size(px(24.))
+                    .size(px(28.))
+                    .flex_shrink_0()
                     .justify_center()
-                    .child(icon("close", 16., c.muted)),
+                    .child(icon("close", 15., c.muted)),
                 )
             })
-            .when(
-                !p.scope.directory() && !value.is_empty() && width >= 600,
-                |s| {
-                    s.child(
-                        button("google", cx, Self::google)
-                            .h(px(32.))
-                            .px(px(12.))
-                            .text_size(px(12.5))
-                            .bg(rgb(c.active))
-                            .text_color(rgb(c.ink))
-                            .child("Google")
-                            .child(c.shortcut("Shift Enter")),
-                    )
-                },
-            )
     }
 
     fn results(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -379,19 +446,17 @@ impl Shell {
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.result_scroll)
+            .when(!p.quick(), |s| s.pt(px(8.)).pb(px(16.)))
             .when(p.items.is_empty(), |s| {
-                s.child(
-                    c.muted()
-                        .mt(px(10.))
-                        .pl_3()
-                        .child(if p.quick() && p.start() {
-                            "Type a title or address to search."
-                        } else if p.scope == Scope::History && self.forest.history().is_empty() {
-                            "Closed trees appear here."
-                        } else {
-                            "No matching results"
-                        }),
-                )
+                s.child(row().h(px(ROW)).px(px(10.)).text_color(rgb(c.muted)).child(
+                    if p.quick() && p.start() {
+                        "Type a title or address to search."
+                    } else if p.scope == Scope::History && self.forest.history().is_empty() {
+                        "Closed trees appear here."
+                    } else {
+                        "No matching results"
+                    },
+                ))
             })
             .children(p.items.iter().enumerate().map(|(i, (g, item))| {
                 let group = match g {
@@ -401,7 +466,10 @@ impl Shell {
                     Group::Elsewhere if !p.scope.directory() => Group::Web.title(),
                     _ => g.title(),
                 };
-                let heading = !p.start() && (i == 0 || p.items[i - 1].0 != *g);
+                // The bar already names a screen that shows one kind of thing.
+                let heading = !p.start()
+                    && (i == 0 || p.items[i - 1].0 != *g)
+                    && (p.quick() || group != p.scope.title());
                 let entry = if p.scope == Scope::History {
                     self.history_row(p, item, i, cx).into_any_element()
                 } else if p.scope == Scope::Trees
@@ -410,32 +478,32 @@ impl Shell {
                     let id = *id;
                     let tree = self.forest.tree(id).unwrap();
                     row()
-                        .gap_1()
-                        .child(self.result(item, i, p.index == i, cx).flex_1().min_w_0())
+                        .gap(px(4.))
+                        .child(self.result(p, item, i, cx).flex_1().min_w_0())
                         .child(
                             button(("note", i), cx, move |s, cx| s.edit(Draft::Note(id), cx))
+                                .text_size(px(12.))
                                 .text_color(rgb(c.muted))
-                                .px_2()
-                                .h(px(30.))
+                                .px(px(8.))
+                                .h(px(ROW))
                                 .max_w(gpui::relative(0.34))
-                                .child(icon("file", 14., c.ink))
+                                .child(icon("note", 14., c.muted))
                                 .child(label(
                                     tree.note.clone().unwrap_or_else(|| "Add a note".into()),
                                 )),
                         )
                         .into_any_element()
                 } else {
-                    self.result(item, i, p.index == i, cx).into_any_element()
+                    self.result(p, item, i, cx).into_any_element()
                 };
                 stack()
                     .when(heading, |s| {
                         s.child(
-                            div()
-                                .mt(px(18.))
-                                .mb(px(6.))
-                                .pl(px(12.))
-                                .text_color(rgb(c.muted))
-                                .font_weight(FontWeight::SEMIBOLD)
+                            c.muted()
+                                .h(px(HEADING))
+                                .pt(px(8.))
+                                .pl(px(10.))
+                                .line_height(px(18.))
                                 .child(group),
                         )
                     })
@@ -451,7 +519,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let c = colors(cx);
-        let entry = row().gap(px(6.));
+        let entry = row().group("history-row").gap(px(4.));
         let selected = p.index == i;
         let entry = match item {
             PaletteItem::Tree(id) => {
@@ -462,19 +530,19 @@ impl Shell {
                         button(format!("disclose-{}", id.root()), cx, move |s, cx| {
                             s.disclose_history(id, !expanded, cx)
                         })
-                        .size(px(32.))
+                        .size(px(24.))
                         .flex_shrink_0()
                         .justify_center()
                         .child(icon(
                             if expanded { "chevron" } else { "forward" },
-                            18.,
-                            c.ink,
+                            14.,
+                            c.muted,
                         )),
                     )
                 } else {
-                    entry.pl(px(38.))
+                    entry.pl(px(28.))
                 };
-                entry.child(self.result(item, i, selected, cx).flex_1().min_w_0())
+                entry.child(self.result(p, item, i, cx).flex_1().min_w_0())
             }
             PaletteItem::Page(id) => {
                 let id = *id;
@@ -486,37 +554,27 @@ impl Shell {
                 let indent = if narrow {
                     12. * depth as f32
                 } else {
-                    38. + 16. * depth as f32
+                    28. + 16. * depth as f32
                 };
                 entry.pl(px(indent)).child(
-                    button(format!("history-page-{id}"), cx, move |s, cx| {
+                    choice(format!("history-page-{id}"), selected, cx, move |s, cx| {
                         s.navigate(Act::Select(id), cx)
                     })
                     .flex_1()
                     .min_w_0()
-                    .h(px(46.))
-                    .gap(px(12.))
-                    .px(px(12.))
-                    .when(selected, |s| s.bg(rgb(c.active)))
                     .when(!narrow, |s| s.child(self.visit_icon(v, 16., cx)))
+                    .child(label(v.label().to_owned()).flex_1())
                     .child(
-                        stack()
-                            .flex_1()
-                            .child(
-                                label(v.label().to_owned())
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(
-                                label(match tab_kind(&v.url) {
-                                    TabKind::Web => v.url.to_string(),
-                                    TabKind::Note => "Note".into(),
-                                    TabKind::Image => "Image".into(),
-                                })
-                                .text_color(rgb(c.muted)),
-                            ),
+                        label(match tab_kind(&v.url) {
+                            TabKind::Web => v.url.to_string(),
+                            TabKind::Note => "Note".into(),
+                            TabKind::Image => "Image".into(),
+                        })
+                        .max_w(gpui::relative(0.4))
+                        .text_size(px(12.))
+                        .text_color(detail_color(selected, c)),
                     )
-                    .when(selected && !narrow, |s| s.child(c.shortcut("Enter"))),
+                    .when(selected && !narrow, |s| s.child(enter(c))),
                 )
             }
             _ => unreachable!("history contains only trees and pages"),
@@ -528,9 +586,13 @@ impl Shell {
                     s.history_action(HistoryAction::Delete(target), cx)
                 })
                 .flex_shrink_0()
-                .h(px(32.))
-                .px(px(12.))
+                .h(px(28.))
+                .px(px(8.))
+                .text_size(px(12.))
                 .text_color(rgb(c.danger))
+                .when(!selected, |b| {
+                    b.invisible().group_hover("history-row", |b| b.visible())
+                })
                 .child(action),
             )
         })
@@ -538,12 +600,13 @@ impl Shell {
 
     fn result(
         &self,
+        p: &Palette,
         item: &PaletteItem,
         i: usize,
-        selected: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = colors(cx);
+        let selected = p.index == i;
         let (mark, title, detail) = match item {
             PaletteItem::Page(id) => {
                 let v = self.forest.visit(*id).unwrap();
@@ -595,26 +658,27 @@ impl Shell {
             ),
             PaletteItem::Suggestion(_) => unreachable!("recommendations appear in the launcher"),
         };
-        let result = button(("result", i), cx, move |s, cx| s.choose(i, false, cx))
-            .h(px(40.))
-            .gap(px(12.))
-            .px(px(12.))
-            .when(selected, |s| s.bg(rgb(c.active)))
-            .child(mark)
-            .child(
-                label(title)
-                    .flex_1()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(selected, |s| s.text_color(rgb(c.ink))),
-            )
-            .child(
-                label(detail)
-                    .max_w(gpui::relative(0.35))
-                    .text_size(px(12.))
-                    .text_color(rgb(c.muted)),
-            )
-            .child(c.shortcut("Enter").when(!selected, |s| s.invisible()));
+        let strong = HighlightStyle {
+            color: (!selected).then(|| rgb(c.text).into()),
+            font_weight: Some(FontWeight(650.)),
+            ..HighlightStyle::default()
+        };
+        let bold = matches(&title, p.address.text())
+            .into_iter()
+            .map(|range| (range, strong));
+        let title = StyledText::new(title).with_highlights(bold.collect::<Vec<_>>());
+        let result = choice(("result", i), selected, cx, move |s, cx| {
+            s.choose(i, false, cx)
+        })
+        .child(mark)
+        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(
+            label(detail)
+                .max_w(gpui::relative(0.35))
+                .text_size(px(12.))
+                .text_color(detail_color(selected, c)),
+        )
+        .when(selected, |s| s.child(enter(c)));
         if let PaletteItem::Bookmark(b) = item {
             return self.bookmark_actions(result, b, cx);
         }

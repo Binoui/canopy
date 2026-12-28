@@ -3,42 +3,43 @@ source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
 echo on > "$profile/experimental-page-windows"
 open_window "$url/resize/left"
-expect 'left 1016 0 0'
+expect 'left 1008 0 0'
 main=$id
 "$V" key ctrl+alt+s
 "$V" key ctrl+l
 "$V" type "$url/resize/right"
 "$V" key Return
-expect 'right 507 0 0'
-xdotool mousemove 772 400 mousedown 1 sleep .1 mousemove 600 400 mouseup 1
-expect 'right 679 0 0'
+expect 'right 499 0 0'
+xdotool mousemove 768 400 mousedown 1 sleep .1 mousemove 600 400 mouseup 1
+expect 'right 667 0 0'
 "$V" shot controls window
-"$V" click 522 20
-expect 'left 1016 0 0'
+"$V" click 553 22
+"$V" key m Return
+expect 'left 1008 0 0'
 "$V" shot maximized window
 "$V" key ctrl+alt+Right
-expect 'right 1016 0 0'
+expect 'right 1008 0 0'
 "$V" key Escape
-expect 'right 679 0 0'
+expect 'right 667 0 0'
 "$V" key ctrl+alt+Left
-expect 'left 335 0 0'
+expect 'left 331 0 0'
 "$V" key ctrl+alt+Return
-expect 'left 1016 0 0'
-"$V" click 1205 20
-expect 'left 335 0 0'
+expect 'left 1008 0 0'
+"$V" click 1210 22
+expect 'left 331 0 0'
 echo 'PASS maximize follows focus and restores the original divider by Escape and by click'
 "$V" key ctrl+alt+shift+s
-expect 'left 1016 0 0'
-"$V" drag 110 140 1030 320
-expect 'right 507 0 0'
-"$V" click 718 20
-expect 'right 1016 0 0'
+expect 'left 1008 0 0'
+"$V" drag 110 92 1030 320
+expect 'right 499 0 0'
+"$V" click 749 22
+expect 'right 1008 0 0'
 echo 'PASS End split keeps the focused page and close keeps its neighbor'
 
-"$V" drag 110 108 440 450
-expect 'left 507 0 0'
-xdotool mousemove 772 400 mousedown 1 sleep .1 mousemove 600 400 mouseup 1
-expect 'left 335 0 0'
+"$V" drag 110 60 440 450
+expect 'left 499 0 0'
+xdotool mousemove 768 400 mousedown 1 sleep .1 mousemove 600 400 mouseup 1
+expect 'left 331 0 0'
 find_popup() {
     xdotool search --onlyvisible --name Canopy | grep -vx "$main" | head -1
 }
@@ -51,8 +52,9 @@ wait_popup() {
     exit 1
 }
 pop_out() {
-    "$V" click 619 20
-    "$V" click 921 420
+    "$V" click 1230 22
+    "$V" key m m Return
+    "$V" click 913 396
     wait_popup
     xdotool windowmove "$popup" 570 100 windowfocus "$popup" sleep .6
 }
@@ -68,7 +70,7 @@ returned() {
     exit 1
 }
 pop_out
-xdotool mousemove --window "$popup" 21 18 mousedown 1 sleep .1 mousemove 460 340 sleep .3
+xdotool mousemove --window "$popup" 340 22 mousedown 1 sleep .1 mousemove 460 340 sleep .3
 "$V" shot dragging-back
 [[ $(magick "$EVIDENCE/dragging-back.png" -format '%[fx:p{445,650}.g>p{445,650}.r] %[fx:p{860,766}.g>p{860,766}.r]' info:) == '1 1' ]]
 xdotool key Escape mouseup 1
@@ -76,33 +78,33 @@ sleep .3
 find_popup >/dev/null
 "$V" shot cancelled
 [[ $(magick "$EVIDENCE/cancelled.png" -format '%[fx:p{445,650}.g>p{445,650}.r]' info:) == 0 ]]
-xdotool mousemove --window "$popup" 21 18 mousedown 1 sleep .1 mousemove 120 360 mouseup 1
+xdotool mousemove --window "$popup" 340 22 mousedown 1 sleep .1 mousemove 120 360 mouseup 1
 sleep .3
 find_popup >/dev/null
 echo 'PASS Escape and a release over the sidebar leave the pop-out alone'
-xdotool mousemove --window "$popup" 21 18 mousedown 1 sleep .1 mousemove 460 340 mouseup 1
+xdotool mousemove --window "$popup" 340 22 mousedown 1 sleep .1 mousemove 460 340 mouseup 1
 returned
 "$V" click 410 415
-expect 'right 335 1 146'
-"$V" click 701 415
-expect 'left 679 1 100'
+expect 'right 331 1 146'
+"$V" click 705 415
+expect 'left 667 1 100'
 echo 'PASS a quick drop back on the left swaps sides and keeps the divider'
 pop_out
-xdotool mousemove --window "$popup" 21 18 mousedown 1 sleep .1 mousemove 760 760 sleep .15 mouseup 1
+xdotool mousemove --window "$popup" 340 22 mousedown 1 sleep .1 mousemove 760 760 sleep .15 mouseup 1
 returned
-"$V" click 701 415
-expect 'left 679 2 100'
+"$V" click 705 415
+expect 'left 667 2 100'
 echo 'PASS dropping back on the right keeps both live documents'
 
 pop_out
-xdotool mousemove --window "$popup" 719 18 click 1
+xdotool mousemove --window "$popup" 718 22 click 1
 returned
-expect 'right 1016 1 146'
+expect 'right 1008 1 146'
 "$V" key ctrl+alt+p
 wait_popup
-xdotool windowfocus "$popup" sleep .5 mousemove --window "$popup" 637 18 click 1
+xdotool windowfocus "$popup" sleep .5 mousemove --window "$popup" 616 22 click 1 sleep .4 key Return
 returned
-expect 'right 1016 1 146'
+expect 'right 1008 1 146'
 [[ $(wc -l < "$RUN/port.hits") == 2 && $(sql 'select count(*) from visits') == 2 ]]
 echo 'PASS pop-out controls return to a single live page without another request'
 close_window

@@ -39,11 +39,11 @@ same "$draft" 'a second Ctrl+W leaves the warning up'
 expect onex
 echo 'PASS Stay keeps the tab and its text'
 
-"$V" click 130 108
+"$V" click 130 60
 expect Target
 same "$target" 'the first tab is showing'
 sleep 5
-xdotool mousemove 130 140 click 2
+xdotool mousemove 130 92 click 2
 expect onex
 "$V" shot background window
 "$V" key Return
@@ -56,7 +56,7 @@ expect Draft
 "$V" type tree
 expect tree
 draft=$(visit)
-"$V" click 130 108
+"$V" click 130 60
 expect Target
 "$V" key ctrl+shift+w
 expect tree

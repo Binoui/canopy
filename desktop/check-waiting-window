@@ -20,7 +20,7 @@ window_is() {
     done
     fail "Expected the window to be $1"
 }
-point() { xdotool mousemove 1100 300 sleep .1 mousemove 1150 21; window_is open; }
+point() { xdotool mousemove 1100 300 sleep .1 mousemove 1195 21; window_is open; }
 away() { xdotool mousemove 500 600; }
 row() { echo $((109 + 46 * $1)); }
 queue() { xdotool mousemove "${2:-400}" "$1" sleep .12 keydown ctrl click 1 keyup ctrl; }
@@ -69,9 +69,9 @@ sleep .4
 "$V" shot opened window
 echo 'PASS the preview is a picture of the loaded page, and clicking it opens that page without a reload'
 
-xdotool mousemove 1100 300 sleep .1 mousemove 1150 21 sleep .5 mousemove 1000 "$(row 2)" sleep .2
+xdotool mousemove 1100 300 sleep .1 mousemove 1195 21 sleep .5 mousemove 1000 "$(row 2)" sleep .2
 "$V" shot row-actions window
-xdotool mousemove 1152 "$(row 2)" click 1
+xdotool mousemove 1171 "$(row 2)" click 1
 expect Held-One
 sleep .4
 "$V" shot beside window
@@ -109,7 +109,7 @@ echo 'PASS dragging a row out of the window places the page on the right'
 away
 sleep .5
 point
-xdotool mousemove 1000 "$(row 0)" sleep .2 mousemove 1179 "$(row 0)" click 1
+xdotool mousemove 1000 "$(row 0)" sleep .2 mousemove 1197 "$(row 0)" click 1
 sleep .4
 [[ $(sql "$(waiting /waiting/landed) and dismissed_at is null and branch_settled_at is null") == '' ]] || fail 'Close left the page waiting'
 window_is folded
@@ -125,7 +125,7 @@ window_is folded
 echo 'PASS a link under the window stays visible after it is opened'
 
 point
-xdotool mousemove 1173 70 click 1
+xdotool mousemove 1199 72 click 1
 away
 sleep 1.4
 window_is open
@@ -136,7 +136,7 @@ expect Links
 for _ in {1..80}; do [[ $(brightness 600 700) -gt 200 ]] && break; sleep .1; done
 window_is open
 "$V" shot pinned window
-xdotool mousemove 1173 70 click 1
+xdotool mousemove 1199 72 click 1
 away
 sleep 1
 window_is folded

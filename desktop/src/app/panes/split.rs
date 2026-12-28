@@ -1,6 +1,7 @@
 use gpui::{Bounds, Pixels, point, px, size};
 
-pub(super) const GAP: Pixels = px(2.);
+/// Wide enough to grab between two pages.
+pub(super) const GAP: Pixels = px(10.);
 const MIN_WIDTH: Pixels = px(200.);
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -99,12 +100,12 @@ mod tests {
     use super::*;
 
     fn area(width: f32) -> Bounds<Pixels> {
-        Bounds::new(point(px(264.), px(42.)), size(px(width), px(600.)))
+        Bounds::new(point(px(264.), px(44.)), size(px(width), px(600.)))
     }
 
     #[test]
     fn new_pairs_give_the_odd_pixel_to_the_right() {
-        let [left, right] = Split::default().layout(area(803.)).panes;
+        let [left, right] = Split::default().layout(area(811.)).panes;
         assert_eq!(left.size.width, px(400.));
         assert_eq!(right.size.width, px(401.));
     }
@@ -114,12 +115,12 @@ mod tests {
         let split = Split::default().moved_to(area(1002.), px(564.8));
         let layout = split.layout(area(1002.));
         assert_eq!(layout.center, px(565.));
-        assert_eq!(layout.panes[0], area(300.));
+        assert_eq!(layout.panes[0], area(296.));
         assert_eq!(
             layout.panes[1],
-            Bounds::new(point(px(566.), px(42.)), size(px(700.), px(600.)))
+            Bounds::new(point(px(570.), px(44.)), size(px(696.), px(600.)))
         );
-        assert_eq!(split.layout(area(1502.)).center, px(715.));
+        assert_eq!(split.layout(area(1502.)).center, px(714.));
     }
 
     #[test]
@@ -135,9 +136,9 @@ mod tests {
     fn narrow_windows_share_the_space_and_keep_the_remainder_on_the_right() {
         let split = Split::default().moved_to(area(802.), px(465.));
         let [left, right] = split.layout(area(301.)).panes;
-        assert_eq!(left.size.width, px(149.));
-        assert_eq!(right.size.width, px(150.));
-        assert_eq!(right.left() - left.right(), px(2.));
+        assert_eq!(left.size.width, px(145.));
+        assert_eq!(right.size.width, px(146.));
+        assert_eq!(right.left() - left.right(), GAP);
         assert_eq!(right.right(), area(301.).right());
     }
 
@@ -152,7 +153,7 @@ mod tests {
 
     #[test]
     fn dragging_without_space_for_pages_keeps_a_usable_split() {
-        for width in [0., 1., 2.] {
+        for width in [0., 2., 10.] {
             let bounds = area(width);
             let split = Split::default().moved_to(bounds, px(300.));
             assert_eq!(

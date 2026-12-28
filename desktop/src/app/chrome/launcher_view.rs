@@ -2,20 +2,24 @@ use super::*;
 use canopy::{browser::BookmarkDraft, suggest::SuggestionKey};
 use launcher::{Layout, Recommendation, SLOTS};
 
+const TILE: f32 = 88.;
+const LINE: f32 = 36.;
+
 #[derive(Clone)]
 struct BookmarkDrag(Url, String);
 
 impl Render for BookmarkDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = colors(cx);
         row()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .shadow_lg()
-            .bg(rgb(colors(cx).active))
-            .text_color(rgb(colors(cx).text))
-            .child(colors(cx).monogram(&self.0, 16.))
+            .gap(px(8.))
+            .h(px(32.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .shadow(c.near())
+            .bg(rgb(c.active))
+            .text_color(rgb(c.ink))
+            .child(c.monogram(&self.0, 16.))
             .child(label(self.1.clone()).max_w(px(220.)))
     }
 }
@@ -96,15 +100,17 @@ impl Shell {
         .group("bookmark-entry")
         .min_w_0()
         .flex_1()
+        .text_color(c.soft())
         .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-        .when(selected, |d| d.bg(rgb(c.active)));
+        .when(selected, |d| d.bg(rgb(c.active)).text_color(rgb(c.ink)));
         let entry = if let Some(slot) = slot {
             entry
                 .flex_col()
                 .justify_center()
-                .gap_2()
-                .h(px(92.))
-                .px_1()
+                .gap(px(9.))
+                .h(px(TILE))
+                .px(px(6.))
+                .rounded(px(10.))
                 .when(editing, |d| {
                     d.border_1()
                         .border_color(rgb(if selected { c.green } else { c.border }))
@@ -113,15 +119,15 @@ impl Shell {
                 .on_drop(cx.listener(move |s, drag: &BookmarkDrag, _, cx| {
                     s.set_shortcut(&drag.0, Some(slot), cx)
                 }))
-                .child(self.site_icon(&b.url, 42., cx))
-                .child(label(b.label().to_owned()).max_w_full().text_size(px(12.5)))
+                .child(self.site_icon(&b.url, 40., cx))
+                .child(label(b.label().to_owned()).max_w_full().text_size(px(12.)))
         } else {
             entry
-                .h(px(39.))
+                .h(px(LINE))
                 .gap(px(10.))
-                .pl_1()
-                .pr(px(24.))
-                .child(self.site_icon(&b.url, 17., cx))
+                .pl(px(8.))
+                .pr(px(30.))
+                .child(self.site_icon(&b.url, 16., cx))
                 .child(label(b.label().to_owned()).text_size(px(13.)))
         };
         let pin = button(("shortcut-pin", index), cx, move |s, cx| {
@@ -134,15 +140,16 @@ impl Shell {
             }
         })
         .absolute()
-        .right_0()
-        .top(px(if slot.is_some() { 1. } else { 8. }))
-        .size(px(23.))
+        .right(px(4.))
+        .top(px(4.))
+        .size(px(24.))
+        .rounded(px(6.))
         .justify_center()
-        .when(!pinned && !editing, |b| {
+        .when(!editing, |b| {
             b.opacity(0.)
                 .group_hover("bookmark-entry", |s| s.opacity(1.))
         })
-        .child(icon("pinned", 14., if pinned { c.ink } else { c.muted }))
+        .child(icon("pinned", 13., if editing { c.ink } else { c.faint }))
         .tooltip(move |_, cx| {
             cx.new(|_| {
                 Tip(if pinned {
@@ -163,41 +170,58 @@ impl Shell {
         i: usize,
         page: &Recommendation,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let c = colors(cx);
         let scope = p.scope;
         let url = page.url.clone();
         let save = page.clone();
         let decline = SuggestionKey::Page(url.clone());
-        stack()
-            .py_2()
-            .border_b_1()
-            .border_color(rgb(c.border))
-            .child(
-                button(("often", i), cx, move |s, cx| {
-                    s.choose_in(scope, Act::Go(url.clone(), scope.target()), cx)
-                })
-                .h(px(28.))
-                .gap_2()
-                .px_1()
-                .child(self.site_icon(&page.url, 17., cx))
+        let tool = |id, symbol: &'static str, tip: &'static str| {
+            row()
+                .id((id, i))
+                .size(px(24.))
+                .rounded(px(6.))
+                .justify_center()
+                .cursor_pointer()
+                .hover(|b| b.bg(rgb(c.border)))
+                .child(icon(symbol, 14., c.muted))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        };
+        let tip = page.url.to_string();
+        button(("often", i), cx, move |s, cx| {
+            s.choose_in(scope, Act::Go(url.clone(), scope.target()), cx)
+        })
+        .group("often-entry")
+        .relative()
+        .h(px(48.))
+        .gap(px(10.))
+        .px(px(8.))
+        .text_color(c.soft())
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .child(self.site_icon(&page.url, 16., cx))
+        .child(
+            stack()
+                .flex_1()
                 .child(label(page.title.clone()).text_size(px(13.)))
-                .tooltip({
-                    let tip = page.url.to_string();
-                    move |_, cx| cx.new(|_| Tip(tip.clone())).into()
-                }),
-            )
-            .child(
-                row()
-                    .pl_1()
-                    .child(
-                        label(page.reason.clone())
-                            .text_size(px(11.5))
-                            .text_color(rgb(c.muted))
-                            .flex_1(),
-                    )
-                    .child(
-                        button(("keep", i), cx, move |s, cx| {
+                .child(
+                    label(page.reason.clone())
+                        .text_size(px(12.))
+                        .text_color(rgb(c.muted)),
+                ),
+        )
+        .child(
+            row()
+                .absolute()
+                .right(px(4.))
+                .gap(px(2.))
+                .rounded(px(6.))
+                .bg(rgb(c.hover))
+                .opacity(0.)
+                .group_hover("often-entry", |s| s.opacity(1.))
+                .child(
+                    tool("keep", "bookmark", "Save bookmark").on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            cx.stop_propagation();
                             let result = (|| -> Result<()> {
                                 let draft = BookmarkDraft::from_input(
                                     save.url.as_str(),
@@ -211,14 +235,13 @@ impl Shell {
                                 s.notice(format!("Could not save bookmark. {e}"))
                             }
                             cx.notify();
-                        })
-                        .size(px(26.))
-                        .justify_center()
-                        .child(icon("bookmark", 15., c.muted))
-                        .tooltip(|_, cx| cx.new(|_| Tip("Save bookmark".into())).into()),
-                    )
-                    .child(
-                        button(("decline", i), cx, move |s, cx| {
+                        },
+                    )),
+                )
+                .child(
+                    tool("decline", "close", "Dismiss suggestion").on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            cx.stop_propagation();
                             if let Err(e) = s
                                 .tree
                                 .browser
@@ -228,13 +251,10 @@ impl Shell {
                                 s.notice(format!("Could not dismiss page. {e}"))
                             }
                             cx.notify();
-                        })
-                        .size(px(26.))
-                        .justify_center()
-                        .child(icon("close", 15., c.muted))
-                        .tooltip(|_, cx| cx.new(|_| Tip("Dismiss suggestion".into())).into()),
-                    ),
-            )
+                        },
+                    )),
+                ),
+        )
     }
 
     pub(super) fn launcher_view(
@@ -249,29 +269,36 @@ impl Shell {
         let compact = width < 260;
         let editing = matches!(p.presentation, Presentation::Arrange(_));
         let heading = |text: &'static str| {
-            row().h(px(34.)).flex_shrink_0().gap_2().child(
+            row().h(px(28.)).flex_shrink_0().gap(px(2.)).child(
                 label(text)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.)),
+                    .text_size(px(13.)),
             )
+        };
+        let quiet = |entry: Stateful<Div>| {
+            entry
+                .h(px(28.))
+                .px(px(8.))
+                .gap(px(6.))
+                .flex_shrink_0()
+                .text_size(px(12.))
+                .text_color(rgb(c.muted))
         };
         let mut start = stack()
             .id("launcher")
             .flex_1()
-            .pt(px(14.))
+            .pt(px(18.))
             .pb(px(16.))
             .overflow_y_scroll();
-        let mut header = heading(if self.bookmarks.is_empty() {
-            "Bookmarks"
-        } else if compact {
+        let mut header = heading(if compact && !self.bookmarks.is_empty() {
             ""
         } else {
-            "Shortcuts"
+            "Bookmarks"
         })
         .child(div().flex_1());
         if !self.bookmarks.is_empty() {
             header = header.child(
-                button("arrange", cx, move |s, cx| {
+                quiet(button("arrange", cx, move |s, cx| {
                     s.present(
                         if editing {
                             Presentation::Page
@@ -280,56 +307,43 @@ impl Shell {
                         },
                         cx,
                     );
-                })
-                .px_2()
-                .h(px(28.))
-                .text_color(rgb(if editing { c.ink } else { c.muted }))
+                }))
+                .when(editing, |b| b.text_color(rgb(c.ink)))
                 .child(if editing { "Done" } else { "Arrange" }),
             );
         }
         start = start.child(
             header.child(
-                button("add-bookmark", cx, |s, cx| s.edit(Draft::Bookmark, cx))
-                    .px_2()
-                    .h(px(28.))
-                    .bg(rgb(c.active))
-                    .text_color(rgb(c.ink))
-                    .child(icon("plus", 14., c.ink))
-                    .child("Add"),
+                quiet(button("add-bookmark", cx, |s, cx| {
+                    s.edit(Draft::Bookmark, cx)
+                }))
+                .child(icon("plus", 14., c.muted))
+                .child("Add"),
             ),
         );
         if self.bookmarks.is_empty() {
-            let hint = row()
-                .gap_1()
-                .text_color(rgb(c.muted))
-                .when(!compact, |r| r.child("Press"))
-                .child(c.shortcut("Ctrl D"))
-                .child(if compact {
-                    "Add bookmark"
-                } else {
-                    "on a page to bookmark it."
-                });
+            let hint = c.muted().text_center().child(if compact {
+                "Ctrl+D adds a bookmark."
+            } else {
+                "Press Ctrl+D on a page to bookmark it."
+            });
             if layout.suggestions.is_empty() {
                 return start.child(
                     stack()
-                        .flex_1()
                         .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .pb(px(72.))
-                        .child(canopy(216_f32.min(width as f32), cx))
+                        .gap(px(6.))
+                        .py(px(40.))
+                        .child(canopy(128_f32.min(width as f32), cx).mb(px(14.)))
                         .child(
                             div()
-                                .mt_2()
-                                .text_size(px(18.))
+                                .text_size(px(13.))
                                 .text_center()
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .child("Your bookmarks will appear here"),
                         )
                         .child(hint),
                 );
             }
-            start = start.child(hint.mt_2());
+            start = start.child(row().h(px(28.)).child(hint));
         } else {
             let per_row = if compact {
                 2
@@ -342,7 +356,7 @@ impl Shell {
                 if !editing && slots.iter().all(Option::is_none) {
                     continue;
                 }
-                let mut strip = row().w_full().gap_1().flex_shrink_0();
+                let mut strip = row().w_full().gap(px(4.)).mt(px(8.)).flex_shrink_0();
                 for (col, index) in slots.iter().enumerate() {
                     let slot = r * per_row + col;
                     strip = if let Some(i) = index {
@@ -356,7 +370,8 @@ impl Shell {
                                 }
                             })
                             .flex_1()
-                            .h(px(92.))
+                            .h(px(TILE))
+                            .rounded(px(10.))
                             .justify_center()
                             .border_1()
                             .border_color(rgb(c.border))
@@ -378,8 +393,9 @@ impl Shell {
                         || "Drag a bookmark onto a shortcut, or select one to move it.".to_owned(),
                         |url| format!("Choose a position for {}.", site_key(url)),
                     ))
-                    .text_color(rgb(c.ink))
-                    .mt_1(),
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted))
+                    .mt(px(8.)),
                 );
             }
         }
@@ -387,11 +403,8 @@ impl Shell {
         let mut lower = div()
             .flex()
             .min_w_0()
-            .mt_4()
-            .pt_3()
-            .gap_4()
-            .border_t_1()
-            .border_color(rgb(c.border))
+            .mt(px(22.))
+            .gap(px(24.))
             .when(narrow, |d| d.flex_col());
         if !layout.remaining.is_empty() {
             let available = if often && !narrow {
@@ -413,7 +426,7 @@ impl Shell {
                     };
                     range
                         .map(|n| {
-                            let mut line = row().w_full().gap_2().h(px(39.));
+                            let mut line = row().w_full().gap(px(4.)).h(px(LINE));
                             for col in 0..cols {
                                 line = if let Some(index) = layout.remaining.get(n * cols + col) {
                                     line.child(s.bookmark_entry(p, *index, None, cx))
@@ -427,7 +440,8 @@ impl Shell {
                 }),
             )
             .w_full()
-            .h(px(rows as f32 * 39.))
+            .mt(px(4.))
+            .h(px(rows as f32 * LINE))
             .max_h(px((self.requested.1 as f32
                 - if narrow { 430. } else { 306. })
             .max(120.)));
@@ -436,10 +450,14 @@ impl Shell {
                     .when(!narrow, |d| d.flex_1())
                     .child(
                         heading(if compact { "More" } else { "More bookmarks" })
-                            .child(c.muted().child(layout.remaining.len().to_string()))
+                            .child(
+                                c.muted()
+                                    .ml(px(6.))
+                                    .child(layout.remaining.len().to_string()),
+                            )
                             .child(div().flex_1())
                             .child(
-                                button("order", cx, |s, cx| {
+                                quiet(button("order", cx, |s, cx| {
                                     if let Err(e) = s
                                         .shortcuts
                                         .toggle_order(&s.dir)
@@ -448,10 +466,7 @@ impl Shell {
                                         s.notice(format!("Could not save bookmark order. {e}"))
                                     }
                                     cx.notify();
-                                })
-                                .px_2()
-                                .h(px(28.))
-                                .text_color(rgb(c.muted))
+                                }))
                                 .child(if self.shortcuts.alphabetical() {
                                     "A to Z"
                                 } else {
@@ -467,10 +482,7 @@ impl Shell {
             lower = lower.child(
                 stack()
                     .when(!narrow && !layout.remaining.is_empty(), |d| {
-                        d.w(gpui::relative(0.33))
-                            .pl_4()
-                            .border_l_1()
-                            .border_color(rgb(c.border))
+                        d.w(gpui::relative(0.36))
                     })
                     .when(narrow || layout.remaining.is_empty(), |d| d.w_full())
                     .child(heading("Often visited"))

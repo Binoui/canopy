@@ -58,7 +58,12 @@ use url::Url;
 
 const APP_ID: &str = "dev.binoui.canopy.gpui";
 const RAIL: f32 = 264.;
-const BAR: f32 = 42.;
+const BAR: f32 = 44.;
+/// How much of the shell shows beside and below a page.
+const GUTTER: f32 = 8.;
+/// The corner radius of a page.
+const CARD: f32 = 10.;
+const FONT: &str = "Inter Variable";
 
 pub(super) fn run() -> Result<()> {
     let Some(cli::Launch {
@@ -86,9 +91,16 @@ pub(super) fn run() -> Result<()> {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             cx.text_system()
-                .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-                    "../../../assets/fonts/InterVariable.ttf"
-                ))])
+                .add_fonts(
+                    // The text system loads a variable font at its default weight only.
+                    [
+                        include_bytes!("../../../assets/fonts/InterVariable.ttf").as_slice(),
+                        include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+                        include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
+                    ]
+                    .map(std::borrow::Cow::Borrowed)
+                    .into(),
+                )
                 .expect("load Canopy font");
             let open = cx.open_window(
                 WindowOptions {
@@ -346,6 +358,15 @@ impl Mode {
                 | Self::Settings(_)
                 | Self::Vault(_)
         ) && self.pane_launcher().is_none()
+    }
+
+    /// Whether something takes the place of the pages. Quick open only covers them.
+    fn screen(&self) -> bool {
+        self.overlay() && !matches!(self, Self::Find(p) if p.quick())
+    }
+
+    fn launching(&self) -> bool {
+        matches!(self, Self::Find(p) if p.launching())
     }
 }
 
@@ -1968,7 +1989,12 @@ impl Shell {
         self.exit_fullscreen(true, cx);
         self.map = None;
         self.panes.menu = None;
-        self.panes.inactive_launcher = None;
+        if matches!(presentation, Presentation::Quick) {
+            // An empty pane keeps its list of pages in view behind Quick open.
+            self.blur_pane_launcher();
+        } else {
+            self.panes.inactive_launcher = None;
+        }
         let value = if address && let Scope::Reference(visit) = scope {
             self.panes
                 .reference
@@ -2134,6 +2160,7 @@ impl Shell {
             self.open(Scope::Search(PaletteScope::NewTree), false, cx);
         } else {
             self.mode = Mode::Read;
+            self.focus_pane_launcher(cx);
             self.rebuild();
             cx.notify();
         }
@@ -2720,26 +2747,20 @@ impl Render for Shell {
         self.sync_windows(cx);
         self.prune_surfaces(cx);
         let bounds = self.page_bounds(window);
-        let side = f32::from(bounds.left());
         let w = f32::from(bounds.size.width);
         let h = f32::from(bounds.size.height);
         self.requested = (w as u32, h as u32);
         let local_headers = bounds.top() == Pixels::ZERO;
-        let mut surface = div()
-            .absolute()
-            .top(bounds.top())
-            .left(px(side))
-            .w(px(w))
-            .h(px(h))
-            .overflow_hidden()
-            .bg(rgb(c.bg));
         let floating_only = self.reference_is_main();
-        if self.map_in(false) {
-            surface = surface.child(self.map_view(w, h, cx));
-        } else if self.mode.overlay() && !self.detached_focused() {
-            surface = surface.child(self.overlay(cx));
+        let content = div().size_full().overflow_hidden();
+        let mut framed = true;
+        let content = if self.map_in(false) {
+            content.child(self.map_view(bounds, cx))
+        } else if self.mode.screen() && !self.detached_focused() {
+            content.child(self.overlay(cx))
         } else if self.pages_visible() && !floating_only {
-            surface = surface.child(self.page_area(bounds, window, cx));
+            framed = false;
+            self.page_area(bounds, window, cx)
         } else if let Some(load) = &self.loading
             && let Target::Select { document, .. } = load.target
             && let Some(frame) = self.frame_for(document)
@@ -2747,7 +2768,7 @@ impl Render for Shell {
                 p.document == document && p.committed.page_url.origin() == load.url.origin()
             })
         {
-            surface = surface.child(page_image(frame, ObjectFit::Fill));
+            content.child(page_image(frame, ObjectFit::Fill, CARD))
         } else {
             let (headline, hint) = if let Some(error) = &self.error {
                 ("Page unavailable", error.message.as_str())
@@ -2766,7 +2787,7 @@ impl Render for Shell {
             } else {
                 ("Open your first tab", "Open Search to enter an address.")
             };
-            surface = surface
+            content
                 .flex()
                 .flex_col()
                 .items_center()
@@ -2779,27 +2800,36 @@ impl Render for Shell {
                 })
                 .child(
                     div()
-                        .text_2xl()
+                        .text_size(px(20.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(headline),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(13.))
                         .text_color(rgb(c.muted))
                         .child(hint.to_owned()),
                 )
-                .child(chrome::enter_address("focus", cx).mt_3());
+                .child(chrome::enter_address("focus", cx).mt_3())
+        };
+        // Each pane is a card of its own.
+        let mut surface = if framed {
+            panes::card(content, false, cx)
+        } else {
+            div().child(content)
         }
+        .absolute()
+        .left(bounds.left())
+        .top(bounds.top())
+        .w(bounds.size.width)
+        .h(bounds.size.height);
         let mut float_bounds = if local_headers {
             panes::content_bounds(bounds)
         } else {
             bounds
         };
         if self.map_in(false) {
-            float_bounds.origin.y += px(map::HEADER);
-            float_bounds.size.height =
-                (bounds.size.height - px(map::HEADER + map::FOOTER)).max(px(1.));
+            float_bounds.size.height = (bounds.size.height - px(map::DOCK)).max(px(1.));
         }
         if let Some(overlay) = self.reference_overlay(float_bounds, window, cx) {
             surface = surface.child(
@@ -2816,16 +2846,22 @@ impl Render for Shell {
             .bg(rgb(c.chrome))
             .relative()
             .size_full()
-            .font_family("Inter Variable")
+            .font_family(FONT)
             .text_size(px(12.5))
             .text_color(rgb(c.text))
             .on_key_down(cx.listener(Self::key))
             .on_drop(cx.listener(Self::drop_images))
             .when(!local_headers, |root| {
-                root.child(self.toolbar(side, cx).child(self.profile_button(cx)))
+                root.child(
+                    self.toolbar(cx)
+                        .absolute()
+                        .left(bounds.left())
+                        .top_0()
+                        .w(bounds.size.width),
+                )
             })
             .child(surface)
-            .child(Self::rail_panel(side > 0., cx))
+            .child(Self::rail_panel(!self.collapsed, cx))
             .children(self.waiting_window(window, cx))
             .children(self.placement_menu(window, cx))
             .children(self.reading_panel(cx))
@@ -2833,6 +2869,7 @@ impl Render for Shell {
             .when(!self.detached_focused(), |root| {
                 root.children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
                     .children(self.form_dialog(cx))
+                    .children(self.quick_open(cx))
             })
             .children(self.context_menu(window, cx))
     }

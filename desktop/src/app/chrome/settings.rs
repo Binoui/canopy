@@ -22,6 +22,8 @@ pub(crate) struct Form {
     template: Address,
     error: Option<String>,
     scroll: gpui::ScrollHandle,
+    /// Whether the arrow keys are in use, so the focused setting needs a ring.
+    keys: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -116,6 +118,7 @@ impl Shell {
             template: Address::selected(template),
             error: self.permissions.save_error.take(),
             scroll: gpui::ScrollHandle::new(),
+            keys: false,
         }));
         cx.notify();
     }
@@ -337,10 +340,10 @@ impl Shell {
             let index = fields.iter().position(|f| *f == form.focus).unwrap_or(0);
             let next = cycle(index, fields.len());
             form.focus = fields[next];
+            form.keys = true;
             form.scroll.scroll_to_item(
-                next + 1
-                    + usize::from(matches!(form.focus, Permission(_)))
-                        * (1 + usize::from(form.profiles.is_empty()))
+                next + usize::from(matches!(form.focus, Permission(_)))
+                    * (1 + usize::from(form.profiles.is_empty()))
                     - usize::from(name == "tab" && next > 0),
             );
             return;
@@ -427,55 +430,38 @@ impl Shell {
             SearchEngine::Preset(_) => "Search engine".to_owned(),
             SearchEngine::Custom(custom) => format!("Search engine · {}", custom.host()),
         };
-        let heading = row()
-            .justify_between()
-            .mb(px(12.))
-            .child(
-                label("Settings and privacy")
-                    .text_size(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                button("done", cx, Self::dismiss)
-                    .px_3()
-                    .h(px(32.))
-                    .bg(rgb(c.active))
-                    .text_color(rgb(c.ink))
-                    .child("Done"),
-            );
-        let mut themes = row().flex_wrap().gap_1();
+        let mut modes = segments(c);
         for (mode, name) in THEMES {
-            themes = themes.child(choice(name, self.theme == mode, Choice::Theme(mode), cx));
+            modes = modes.child(segment(name, self.theme == mode, Choice::Theme(mode), cx));
         }
-        let current = self.themes.active();
-        themes = themes.child(
-            button("choose-theme", cx, |s, cx| {
-                s.choose_setting(Choice::Colors, cx)
-            })
-            .ml_auto()
-            .h(px(31.))
-            .px_2()
-            .bg(rgb(c.tile))
-            .border_1()
-            .border_color(rgb(if form.focus == Colors {
-                c.green
-            } else {
-                c.border
-            }))
-            .child(div().size(px(13.)).rounded_full().bg(rgb(c.green)))
-            .child(format!("{} theme", current.label()))
-            .child(icon("forward", 15., c.muted)),
-        );
-        let mut engines = row().flex_wrap().gap_1();
+        let look = clickable("choose-theme", cx, |s, cx| {
+            s.choose_setting(Choice::Colors, cx)
+        })
+        .h(px(34.))
+        .px(px(11.))
+        .gap(px(8.))
+        .rounded(px(9.))
+        .bg(rgb(c.tile))
+        .hover(|s| s.bg(rgb(c.border)))
+        .border_1()
+        .border_color(rgb(if form.keys && form.focus == Colors {
+            c.green
+        } else {
+            c.tile
+        }))
+        .child(div().size(px(12.)).rounded_full().bg(rgb(c.green)))
+        .child(format!("{} theme", self.themes.active().label()))
+        .child(icon("forward", 14., c.muted));
+        let mut engines = segments(c);
         for preset in SearchPreset::ALL {
-            engines = engines.child(choice(
+            engines = engines.child(segment(
                 preset.label(),
                 engine.preset() == Some(preset),
                 Choice::Preset(preset),
                 cx,
             ));
         }
-        let custom = button("template", cx, |s, cx| {
+        let custom = clickable("template", cx, |s, cx| {
             if let Mode::Settings(form) = &mut s.mode {
                 form.focus = Field::Custom;
                 cx.notify();
@@ -485,8 +471,9 @@ impl Shell {
         .flex_1()
         .min_w_0()
         .h(px(34.))
-        .px_2()
-        .bg(rgb(c.bg))
+        .px(px(10.))
+        .rounded(px(9.))
+        .bg(rgb(c.tile))
         .border_1()
         .border_color(rgb(if form.focus == Custom {
             c.green
@@ -503,53 +490,65 @@ impl Shell {
             label(form.template.text().to_owned())
         });
         let on = self.blocking.prefs.status().on;
+        let detail = self.blocking.detail().filter(|_| on);
         let mut panel = stack()
             .id("settings-panel")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&form.scroll)
             .items_center()
-            .p(px(24.))
-            .child(frame().child(heading))
-            .child(form.section(Theme, "Appearance", cx).child(themes))
+            .px(px(24.))
+            .py(px(12.))
+            .text_size(px(13.))
+            .child(
+                form.section(Theme, "Appearance", cx).child(
+                    row()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(modes)
+                        .child(look),
+                ),
+            )
             .child(form.section(Search, &search_title, cx).child(engines))
             .child(
-                form.section(Custom, "Custom search URL · Use %s for the query", cx)
-                    .child(row().gap_2().child(custom).child(choice(
+                form.section(Custom, "Custom search address · Use %s for the query", cx)
+                    .child(row().gap(px(8.)).child(custom).child(labeled(
+                        "Save",
                         "Save",
                         false,
-                        Choice::Custom,
+                        false,
                         cx,
+                        |s, cx| s.choose_setting(Choice::Custom, cx),
                     ))),
             )
-            .child(
-                form.section(Blocking, "Block ads and trackers", cx)
-                    .child(toggle(on, Choice::Blocking, cx))
-                    .when_some(self.blocking.detail().filter(|_| on), |s, detail| {
-                        s.child(c.muted().child(detail.to_owned()))
-                    }),
-            );
+            .child(form.line(
+                Blocking,
+                "Block ads and trackers",
+                detail,
+                toggle(on, Choice::Blocking, cx),
+                cx,
+            ));
         if let Some((origin, blocked)) = self.site_switch() {
-            panel = panel.child(
-                form.section(Site, "Block on this site", cx).child(
-                    row()
-                        .gap_2()
-                        .child(toggle(blocked, Choice::Site, cx))
-                        .child(c.muted().truncate().child(origin.as_str().to_owned())),
-                ),
-            );
+            panel = panel.child(form.line(
+                Site,
+                "Block on this site",
+                Some(origin.as_str()),
+                toggle(blocked, Choice::Site, cx),
+                cx,
+            ));
         }
-        let mut providers = row().gap_1().flex_wrap();
+        let mut providers = segments(c);
         for (index, (name, provider)) in form.providers.iter().enumerate() {
-            let focus = form.focus == Autofill && form.cursor == index;
+            let focus = form.keys && form.focus == Autofill && form.cursor == index;
             providers = providers.child(
-                choice(
+                segment(
                     name.clone(),
                     self.provider == *provider,
                     Choice::Provider(index),
                     cx,
                 )
-                .when(focus, |button| button.border_color(rgb(c.ink)).underline()),
+                .when(focus, |s| s.border_color(rgb(c.ink))),
             );
         }
         let warning = if self.replication.logins.is_none() {
@@ -561,122 +560,93 @@ impl Shell {
         } else {
             None
         };
+        let push = |name: &'static str, choice: Choice, cx: &mut Context<Self>| {
+            labeled(name, name, false, false, cx, move |s, cx| {
+                s.choose_setting(choice, cx)
+            })
+        };
         panel = panel
             .child(
                 form.section(Autofill, "Offer to fill and save passwords", cx)
                     .child(providers)
                     .when_some(warning, |s, warning| s.child(c.muted().child(warning))),
             )
-            .child(
-                frame().mt_2().child(
-                    button("manage", cx, |s, cx| s.choose_setting(Choice::Manage, cx))
-                        .h(px(38.))
-                        .px_3()
-                        .bg(rgb(c.tile))
-                        .text_color(rgb(c.ink))
-                        .border_1()
-                        .border_color(rgb(if form.focus == Manage {
-                            c.green
-                        } else {
-                            c.border
-                        }))
-                        .child("Manage passwords")
-                        .child(icon("forward", 15., c.ink)),
-                ),
-            );
-        panel = panel.child(
-            form.section(PageWindows, "Page windows", cx)
-                .child(toggle(self.panes.enabled, Choice::PageWindows, cx))
-                .child(c.muted().child(
-                    "Float a page, arrange up to three panes, or open a separate window. Ctrl+E opens the map.",
-                )),
-        );
-        panel = panel.child(
-            form.section(AgentWrites, "Let agents change trees", cx)
-                .child(toggle(self.agent_writes.on(), Choice::AgentWrites, cx))
-                .child(c.muted().child(
-                    "Allow local programs to open pages, rename trees, and save or close background trees. They can read page text even when this is off.",
-                )),
-        );
+            .child(form.line(
+                Manage,
+                "Saved passwords",
+                None,
+                push("Manage passwords", Choice::Manage, cx),
+                cx,
+            ))
+            .child(form.line(
+                PageWindows,
+                "Page windows",
+                Some("Float a page, arrange up to three panes, or open a separate window. Ctrl+E opens the map."),
+                toggle(self.panes.enabled, Choice::PageWindows, cx),
+                cx,
+            ))
+            .child(form.line(
+                AgentWrites,
+                "Let agents change trees",
+                Some("Allow local programs to open pages, rename trees, and save or close background trees. They can read page text even when this is off."),
+                toggle(self.agent_writes.on(), Choice::AgentWrites, cx),
+                cx,
+            ));
         if let Ok(images) = self.tree.browser.image_settings() {
+            let mut downloads = segments(c);
+            for (name, mode) in [
+                ("On demand", ImageDownload::OnDemand),
+                ("Wi-Fi only", ImageDownload::Wifi),
+                ("Always", ImageDownload::Always),
+            ] {
+                downloads = downloads.child(segment(
+                    name,
+                    images.download == mode,
+                    Choice::Download(mode),
+                    cx,
+                ));
+            }
             panel = panel
-                .child(
-                    form.section(ImageSync, "Upload original images", cx)
-                        .child(toggle(images.upload_originals, Choice::ImageSync, cx))
-                        .child(
-                            c.muted()
-                                .child("When off, only previews upload with your trees."),
-                        ),
-                )
-                .child(
-                    form.section(Downloads, "Download original images", cx)
-                        .child(
-                            row()
-                                .gap_1()
-                                .child(choice(
-                                    "On demand",
-                                    images.download == ImageDownload::OnDemand,
-                                    Choice::Download(ImageDownload::OnDemand),
-                                    cx,
-                                ))
-                                .child(choice(
-                                    "Wi-Fi only",
-                                    images.download == ImageDownload::Wifi,
-                                    Choice::Download(ImageDownload::Wifi),
-                                    cx,
-                                ))
-                                .child(choice(
-                                    "Always",
-                                    images.download == ImageDownload::Always,
-                                    Choice::Download(ImageDownload::Always),
-                                    cx,
-                                )),
-                        ),
-                )
-                .child(
-                    form.section(ClearImages, "Image storage", cx)
-                        .child(choice(
-                            "Clear cached images",
-                            false,
-                            Choice::ClearImages,
-                            cx,
-                        ))
-                        .child(
-                            c.muted()
-                                .child("Keeps images you added here or marked to keep offline."),
-                        ),
-                );
-        }
-        panel = panel.child(
-            form.section(Remember, "Remember pages", cx)
-                .child(toggle(self.remember_pages, Choice::Remember, cx))
-                .child(c.muted().child(
-                    "Save page text for search. Turning this off keeps text you already saved.",
-                )),
-        );
-        panel = panel.child(
-            form.section(BrowsingData, "Browsing data", cx)
-                .child(choice(
-                    "Clear browsing data…",
-                    false,
-                    Choice::BrowsingData,
+                .child(form.line(
+                    ImageSync,
+                    "Upload original images",
+                    Some("When off, only previews upload with your trees."),
+                    toggle(images.upload_originals, Choice::ImageSync, cx),
                     cx,
                 ))
                 .child(
-                    c.muted()
-                        .child("Remove cookies, cache, or site storage for one site or all sites."),
-                ),
-        );
+                    form.section(Downloads, "Download original images", cx)
+                        .child(downloads),
+                )
+                .child(form.line(
+                    ClearImages,
+                    "Image storage",
+                    Some("Keeps images you added here or marked to keep offline."),
+                    push("Clear cached images", Choice::ClearImages, cx),
+                    cx,
+                ));
+        }
+        panel = panel
+            .child(form.line(
+                Remember,
+                "Remember pages",
+                Some("Save page text for search. Turning this off keeps text you already saved."),
+                toggle(self.remember_pages, Choice::Remember, cx),
+                cx,
+            ))
+            .child(form.line(
+                BrowsingData,
+                "Browsing data",
+                Some("Remove cookies, cache, or site storage for one site or all sites."),
+                push("Clear browsing data…", Choice::BrowsingData, cx),
+                cx,
+            ));
         if form.profiles.is_empty() {
             panel = panel.child(
-                frame()
-                    .px_4()
-                    .py_2()
-                    .child(label("Import from another browser").font_weight(FontWeight::SEMIBOLD))
-                    .child(
-                        c.muted()
-                            .child("No Chrome, Chromium, Brave or Firefox profiles found."),
-                    ),
+                frame().child(name("Import from another browser")).child(
+                    c.muted()
+                        .child("No Chrome, Chromium, Brave or Firefox profiles found."),
+                ),
             );
         }
         let busy = matches!(self.imports.status, imports::Status::Running);
@@ -687,74 +657,55 @@ impl Shell {
             } else {
                 "Copy history, bookmarks, cookies and saved passwords into this profile. Cookies can sign you in. Passwords go to the Canopy vault."
             };
-            let mut section = form
-                .section(Import(index), &title, cx)
-                .child(c.muted().child(detail))
-                .child(c.muted().child(profile.path.display().to_string()));
-            if !busy {
-                section = section.child(
-                    row().child(
-                        button(("import", index), cx, move |s, cx| {
-                            s.choose_setting(Choice::Import(index), cx)
-                        })
-                        .h(px(32.))
-                        .px_3()
-                        .bg(rgb(c.active))
-                        .text_color(rgb(c.ink))
-                        .child("Import"),
-                    ),
-                );
-            }
-            panel = panel.child(section);
+            let path = profile.path.display().to_string();
+            let import = if busy {
+                div().into_any_element()
+            } else {
+                labeled(
+                    ("import", index),
+                    "Import",
+                    false,
+                    false,
+                    cx,
+                    move |s, cx| s.choose_setting(Choice::Import(index), cx),
+                )
+                .into_any_element()
+            };
+            panel = panel.child(
+                form.line(Import(index), &title, Some(detail), import, cx)
+                    .child(c.muted().truncate().child(path)),
+            );
         }
         panel = panel.child(
             frame()
-                .mt_4()
-                .mb_2()
-                .child(label("Site permissions").font_weight(FontWeight::SEMIBOLD)),
+                .child(name("Site permissions"))
+                .when(form.permissions.is_empty(), |s| {
+                    s.child(c.muted().child("No saved permissions."))
+                }),
         );
-        if form.permissions.is_empty() {
-            panel = panel.child(frame().child(c.muted().child("No saved permissions.")));
-        }
         for (index, (origin, entry)) in form.permissions.iter().enumerate() {
-            panel = panel.child(
-                frame().child(
-                    row()
-                        .py_2()
-                        .gap_2()
-                        .child(
-                            stack()
-                                .flex_1()
-                                .child(div().child(origin.as_str().to_owned()))
-                                .child(c.muted().child(format!(
-                                    "{} · {}",
-                                    entry.kind.label(),
-                                    entry.decision.label()
-                                ))),
-                        )
-                        .child(
-                            button(("revoke", index), cx, move |s, cx| {
-                                s.choose_setting(Choice::Revoke(index), cx)
-                            })
-                            .px_3()
-                            .h(px(32.))
-                            .bg(rgb(c.tile))
-                            .border_1()
-                            .border_color(rgb(if form.focus == Permission(index) {
-                                c.green
-                            } else {
-                                c.border
-                            }))
-                            .child("Revoke"),
-                        ),
-                ),
+            let detail = format!("{} · {}", entry.kind.label(), entry.decision.label());
+            let revoke = labeled(
+                ("revoke", index),
+                "Revoke",
+                false,
+                false,
+                cx,
+                move |s, cx| s.choose_setting(Choice::Revoke(index), cx),
             );
+            panel = panel.child(form.line(
+                Permission(index),
+                origin.as_str(),
+                Some(&detail),
+                revoke,
+                cx,
+            ));
         }
         stack()
             .size_full()
             .child(panel)
             .map(|s| {
-                let status = div().px_6().py_2();
+                let status = div().px(px(38.)).py(px(10.)).text_size(px(12.));
                 match &self.imports.status {
                     imports::Status::Idle => s,
                     imports::Status::Running => s.child(status.child("Importing browser data…")),
@@ -769,8 +720,9 @@ impl Shell {
             .when_some(self.imports.delivery_error.as_ref(), |s, error| {
                 s.child(
                     div()
-                        .px_6()
-                        .py_2()
+                        .px(px(38.))
+                        .py(px(10.))
+                        .text_size(px(12.))
                         .text_color(rgb(c.danger))
                         .child(error.clone()),
                 )
@@ -778,8 +730,9 @@ impl Shell {
             .when_some(form.error.as_ref(), |s, error| {
                 s.child(
                     div()
-                        .px_6()
-                        .py_2()
+                        .px(px(38.))
+                        .py(px(10.))
+                        .text_size(px(12.))
                         .text_color(rgb(c.danger))
                         .child(error.clone()),
                 )
@@ -788,27 +741,90 @@ impl Shell {
 }
 
 fn frame() -> Div {
-    stack().w_full().max_w(px(620.)).flex_shrink_0()
+    stack()
+        .w_full()
+        .max_w(px(620.))
+        .flex_shrink_0()
+        .py(px(11.))
+        .px(px(14.))
+        .gap(px(9.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+}
+
+fn name(text: &str) -> Div {
+    label(text.to_owned()).font_weight(FontWeight(550.))
 }
 
 impl Form {
+    pub(super) fn title(&self) -> &'static str {
+        if self.themes.is_some() {
+            "Themes"
+        } else if self.data.is_some() {
+            "Browsing data"
+        } else {
+            "Settings"
+        }
+    }
+
+    /// Returns to the list of settings from one of its parts.
+    pub(super) fn leave_part(&mut self) -> bool {
+        self.themes.take().is_some() || self.data.take().is_some()
+    }
+
+    fn outline(&self, field: Field, cx: &App) -> Div {
+        frame().when(self.keys && self.focus == field, |s| {
+            s.border_color(rgb(colors(cx).green))
+        })
+    }
+
+    /// A setting with its choices below its name.
     fn section(&self, field: Field, title: &str, cx: &App) -> Div {
-        let c = colors(cx);
-        frame()
-            .py(px(9.))
-            .px(px(15.))
-            .gap(px(7.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .when(self.focus == field, |s| {
-                s.bg(rgb(c.chrome)).border_color(rgb(c.green))
-            })
-            .child(label(title.to_owned()).font_weight(FontWeight::SEMIBOLD))
+        self.outline(field, cx).child(name(title))
+    }
+
+    /// A setting with one control, on the same line.
+    fn line(
+        &self,
+        field: Field,
+        title: &str,
+        detail: Option<&str>,
+        control: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        self.outline(field, cx).child(
+            row()
+                .gap(px(20.))
+                .child(
+                    stack()
+                        .flex_1()
+                        .gap(px(3.))
+                        .child(name(title))
+                        .children(detail.map(|text| {
+                            colors(cx)
+                                .muted()
+                                .line_height(px(18.))
+                                .child(text.to_owned())
+                        })),
+                )
+                .child(control),
+        )
     }
 }
 
-fn choice(
+/// The track that a group of choices sits in.
+fn segments(c: theme::Colors) -> Div {
+    row()
+        .flex_wrap()
+        .self_start()
+        .p(px(3.))
+        .gap(px(2.))
+        .rounded(px(9.))
+        .bg(rgb(c.tile))
+}
+
+fn segment(
     name: impl Into<gpui::SharedString>,
     active: bool,
     action: Choice,
@@ -820,33 +836,40 @@ fn choice(
         Choice::Provider(index) => gpui::ElementId::from(("provider", index)),
         _ => gpui::ElementId::from(name.clone()),
     };
-    button(id, cx, move |s, cx| s.choose_setting(action, cx))
+    let mark = match action {
+        Choice::Data(data::Action::Cookies | data::Action::Cache | data::Action::Storage)
+            if active =>
+        {
+            Some("task")
+        }
+        Choice::Theme(ThemeMode::Dark) => Some("moon"),
+        Choice::Theme(ThemeMode::Light) => Some("sun"),
+        Choice::Theme(ThemeMode::System) => Some("monitor"),
+        _ => None,
+    };
+    clickable(id, cx, move |s, cx| s.choose_setting(action, cx))
         .px(px(11.))
-        .h(px(31.))
+        .h(px(28.))
+        .gap(px(6.))
+        .rounded(px(7.))
         .border_1()
-        .border_color(rgb(if active { c.green } else { c.border }))
-        .bg(rgb(if active { c.active } else { c.tile }))
-        .when(active, |s| {
-            s.text_color(rgb(c.ink)).font_weight(FontWeight::SEMIBOLD)
+        .border_color(gpui::transparent_black())
+        .map(|s| {
+            if active {
+                s.bg(rgb(c.active))
+                    .text_color(rgb(c.ink))
+                    .font_weight(FontWeight(550.))
+            } else {
+                s.text_color(c.soft())
+                    .hover(|s| s.bg(rgb(c.border)).text_color(rgb(c.text)))
+            }
         })
-        .when_some(
-            match action {
-                Choice::Data(
-                    data::Action::Cookies | data::Action::Cache | data::Action::Storage,
-                ) if active => Some("task"),
-                Choice::Theme(ThemeMode::Dark) => Some("moon"),
-                Choice::Theme(ThemeMode::Light) => Some("sun"),
-                Choice::Theme(ThemeMode::System) => Some("monitor"),
-                _ => None,
-            },
-            |s, mark| s.child(icon(mark, 16., if active { c.ink } else { c.muted })),
-        )
+        .children(mark.map(|mark| icon(mark, 15., if active { c.ink } else { c.muted })))
         .child(name)
 }
 
 fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
-    let c = colors(cx);
-    button(
+    clickable(
         match action {
             Choice::Site => "site",
             Choice::PageWindows => "page-windows",
@@ -858,16 +881,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
         cx,
         move |s, cx| s.choose_setting(action, cx),
     )
-    .gap_2()
-    .h(px(26.))
-    .child(
-        row()
-            .rounded_full()
-            .p(px(3.))
-            .w(px(32.))
-            .bg(rgb(if on { c.green } else { c.faint }))
-            .when(on, |s| s.justify_end())
-            .child(div().rounded_full().size(px(13.)).bg(rgb(c.bg))),
-    )
-    .child(if on { "On" } else { "Off" })
+    .flex_shrink_0()
+    .p(px(5.))
+    .child(switch(on, cx))
 }

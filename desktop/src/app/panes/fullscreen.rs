@@ -291,12 +291,12 @@ impl Shell {
             self.keyboard_root(window, cx)
                 .relative()
                 .size_full()
-                .font_family("Inter Variable")
+                .font_family(FONT)
                 .text_size(px(12.5))
                 .text_color(rgb(c.text))
                 .bg(rgb(0x000000))
                 .on_key_down(cx.listener(Self::key))
-                .child(self.web_view(doc, full, window, cx))
+                .child(self.web_view(doc, full, 0., window, cx))
                 .children(self.context_menu(window, cx)),
         )
     }

@@ -85,7 +85,7 @@ expect Target
 sound 2
 "$V" shot two-players window
 mute_first_tree() {
-    xdotool mousemove 100 98 click 3
+    xdotool mousemove 100 60 click 3
     sleep .4
     "$V" key End
     "$V" key Up

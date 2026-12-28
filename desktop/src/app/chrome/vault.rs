@@ -351,10 +351,7 @@ impl Shell {
         };
         let key = &event.keystroke;
         if key.key == "escape" {
-            if matches!(form.page, Page::List) {
-                return self.open_settings(cx);
-            }
-            return self.vault_action(&Action::Cancel, cx);
+            return self.leave_vault(cx);
         }
         if key.modifiers.alt {
             return;
@@ -393,35 +390,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// Leaves an open login or question first, then the list.
+    pub(super) fn leave_vault(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.mode, Mode::Vault(form) if !matches!(form.page, Page::List)) {
+            self.vault_action(&Action::Cancel, cx);
+        } else {
+            self.open_settings(cx);
+        }
+    }
+
     pub(crate) fn vault_panel(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
-        let back = button("vault-back", cx, Self::open_settings)
-            .h(px(32.))
-            .px(px(8.))
-            .child(icon("back", 15., c.muted))
-            .child("Settings");
-        let title = match &form.page {
-            Page::Login(draft) if draft.original.is_some() => "Edit login",
-            Page::Login(_) => "Add login",
-            Page::Exception(_) => "Never save passwords",
-            _ => "Passwords",
-        };
         let mut pane = stack()
             .w_full()
             .max_w(px(720.))
             .h_full()
             .gap(px(14.))
-            .py(px(26.))
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        label(title)
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(back),
-            );
+            .py(px(20.));
         if let Some(message) = &form.message {
             pane = pane.child(div().child(message.clone()));
         }
@@ -431,12 +416,8 @@ impl Shell {
                     fields.flex_shrink_0().gap(px(14.)).child(
                         row()
                             .gap(px(8.))
-                            .child(
-                                action("Save", 0, Action::Save, cx)
-                                    .bg(rgb(c.active))
-                                    .text_color(rgb(c.ink)),
-                            )
-                            .child(action("Cancel", 0, Action::Cancel, cx)),
+                            .child(action("Save", true, Action::Save, cx))
+                            .child(action("Cancel", false, Action::Cancel, cx)),
                     ),
                 ),
             )
@@ -446,8 +427,8 @@ impl Shell {
             (Some(vault), Page::List | Page::Revealed(..)) => form.list(vault, cx),
             (_, Page::Choosing { .. }) => c.muted().child("Choose a CSV file…"),
             (_, Page::Import { preview, .. }) => stack()
-                .gap_3()
-                .child(label("Import passwords").font_weight(FontWeight::SEMIBOLD))
+                .gap(px(12.))
+                .child(label("Import passwords").font_weight(FontWeight(550.)))
                 .child(div().child(format!(
                     "{} new, {} existing, {} invalid",
                     preview.new_count, preview.conflict_count, preview.skipped_invalid
@@ -455,10 +436,10 @@ impl Shell {
                 .child(
                     row()
                         .flex_wrap()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(action(
                             "Import new",
-                            0,
+                            true,
                             Action::Import(CsvConflictPolicy::Skip),
                             cx,
                         ))
@@ -466,30 +447,30 @@ impl Shell {
                             row.child(
                                 action(
                                     "Import and overwrite existing",
-                                    0,
+                                    false,
                                     Action::Import(CsvConflictPolicy::Overwrite),
                                     cx,
                                 )
                                 .text_color(rgb(c.danger)),
                             )
                         })
-                        .child(action("Cancel", 0, Action::Cancel, cx)),
+                        .child(action("Cancel", false, Action::Cancel, cx)),
                 ),
             (_, Page::Export(path)) => stack()
-                .gap_3()
-                .child(label("Export all passwords?").font_weight(FontWeight::SEMIBOLD))
+                .gap(px(12.))
+                .child(label("Export all passwords?").font_weight(FontWeight(550.)))
                 .child(div().child(
                     "Anyone who can open this file can read your passwords. Delete it after use.",
                 ))
                 .child(div().child(path.display().to_string()))
                 .child(
                     row()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(
-                            action("Export unencrypted CSV", 0, Action::Export, cx)
+                            action("Export unencrypted CSV", false, Action::Export, cx)
                                 .text_color(rgb(c.danger)),
                         )
-                        .child(action("Cancel", 0, Action::Cancel, cx)),
+                        .child(action("Cancel", false, Action::Cancel, cx)),
                 ),
             (_, Page::Exception(site)) => edit_form(
                 stack().child(input("Site", site, Field::Site, true, cx)),
@@ -514,25 +495,39 @@ impl Shell {
         };
         stack()
             .size_full()
-            .bg(rgb(c.bg))
             .items_center()
             .px(px(24.))
+            .text_size(px(13.))
             .child(pane.child(content))
     }
 }
 
 fn action(
     name: &'static str,
+    accept: bool,
+    action: Action,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    labeled(name, name, accept, false, cx, move |s, cx| {
+        s.vault_action(&action, cx)
+    })
+}
+
+/// A quieter button for one row of the list.
+fn row_action(
+    name: &'static str,
     index: usize,
     action: Action,
     cx: &mut Context<Shell>,
 ) -> Stateful<Div> {
     let c = colors(cx);
-    button((name, index), cx, move |s, cx| s.vault_action(&action, cx))
+    clickable((name, index), cx, move |s, cx| s.vault_action(&action, cx))
         .flex_shrink_0()
-        .px(px(10.))
-        .h(px(32.))
-        .bg(rgb(c.tile))
+        .px(px(9.))
+        .h(px(28.))
+        .text_size(px(12.))
+        .text_color(rgb(c.muted))
+        .hover(|s| s.bg(rgb(c.tile)).text_color(rgb(c.text)))
         .child(name)
 }
 
@@ -545,7 +540,7 @@ fn input(
 ) -> Div {
     let c = colors(cx);
     stack().gap(px(5.)).child(c.muted().child(title)).child(
-        button(title, cx, move |s, cx| {
+        clickable(title, cx, move |s, cx| {
             if let Mode::Vault(form) = &mut s.mode
                 && let Page::Login(draft) = &mut form.page
             {
@@ -556,6 +551,7 @@ fn input(
         .cursor_text()
         .px(px(12.))
         .h(px(38.))
+        .rounded(px(9.))
         .bg(rgb(c.tile))
         .border_1()
         .border_color(rgb(if focused { c.green } else { c.border }))
@@ -568,26 +564,31 @@ fn input(
 }
 
 impl Form {
+    pub(super) fn title(&self) -> &'static str {
+        match &self.page {
+            Page::Login(draft) if draft.original.is_some() => "Edit login",
+            Page::Login(_) => "Add login",
+            Page::Exception(_) => "Never save passwords",
+            _ => "Passwords",
+        }
+    }
+
     fn list(&self, vault: &Logins, cx: &mut Context<Shell>) -> Div {
         let c = colors(cx);
-        let search = row()
+        let search = c
+            .field()
             .flex_1()
             .min_w_0()
             .h(px(36.))
-            .gap(px(8.))
+            .gap(px(9.))
             .px(px(12.))
-            .bg(rgb(c.tile))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(c.green))
-            .child(icon("search", 16., c.muted))
+            .child(icon("search", 15., c.muted))
             .child(editor(&self.search, "Search sites and usernames", cx));
         let mut panel = stack().flex_1().gap(px(12.)).child(
-            row().gap(px(10.)).child(search).child(
-                action("Add login", 0, Action::Login(None), cx)
-                    .bg(rgb(c.active))
-                    .text_color(rgb(c.ink)),
-            ),
+            row()
+                .gap(px(8.))
+                .child(search)
+                .child(action("Add login", true, Action::Login(None), cx).h(px(36.))),
         );
         if let Some((_, deleted)) = &self.undo {
             panel = panel.child(
@@ -596,7 +597,7 @@ impl Form {
                     .child(
                         label(format!("Login removed for {}", deleted.origin().as_str())).flex_1(),
                     )
-                    .child(action("Undo", 0, Action::Undo, cx).text_color(rgb(c.ink))),
+                    .child(action("Undo", true, Action::Undo, cx)),
             );
         }
         let rows = self.rows.get_or_init(|| {
@@ -637,27 +638,28 @@ impl Form {
                 _ => None,
             };
             let toggle = if revealed.is_some() {
-                action("Hide", index, Action::Cancel, cx)
+                row_action("Hide", index, Action::Cancel, cx)
             } else {
-                action("Reveal", index, Action::Reveal(id), cx)
+                row_action("Reveal", index, Action::Reveal(id), cx)
             };
             let details = stack()
                 .flex_1()
                 .min_w(px(140.))
-                .child(label(entry.origin.as_str().to_owned()))
-                .child(label(username.to_owned()).text_color(rgb(c.muted)));
+                .gap(px(2.))
+                .child(label(entry.origin.as_str().to_owned()).font_weight(FontWeight(550.)))
+                .child(c.muted().truncate().child(username.to_owned()));
             let actions = row()
-                .gap(px(5.))
+                .gap(px(2.))
                 .flex_wrap()
-                .child(action("Copy password", index, Action::Copy(id), cx))
+                .child(row_action("Copy password", index, Action::Copy(id), cx))
                 .child(toggle)
-                .child(action(
+                .child(row_action(
                     "Edit",
                     index,
                     Action::Login(Some(entry.clone())),
                     cx,
                 ))
-                .child(action("Delete", index, Action::Delete(id), cx));
+                .child(row_action("Delete", index, Action::Delete(id), cx));
             item = item.child(row().flex_wrap().gap(px(8.)).child(details).child(actions));
             if let Some(password) = revealed {
                 item = item.child(
@@ -674,8 +676,8 @@ impl Form {
                 .justify_between()
                 .pt(px(20.))
                 .pb(px(8.))
-                .child(label("Never save passwords").font_weight(FontWeight::SEMIBOLD))
-                .child(action("Add site", 0, Action::Exception, cx)),
+                .child(label("Never save passwords").font_weight(FontWeight(550.)))
+                .child(action("Add site", false, Action::Exception, cx)),
         );
         for (index, site) in rows.exceptions.iter().enumerate() {
             list = list.child(
@@ -684,7 +686,7 @@ impl Form {
                     .py(px(5.))
                     .gap(px(8.))
                     .child(label(site.as_str().to_owned()).flex_1())
-                    .child(action(
+                    .child(row_action(
                         "Allow saving",
                         index,
                         Action::Allow(site.clone()),
@@ -694,19 +696,23 @@ impl Form {
         }
         panel.child(list).child(
             row()
-                .gap_2()
-                .child(
-                    button("import-csv", cx, |s, cx| s.choose_csv(false, cx))
-                        .h(px(32.))
-                        .px_2()
-                        .child("Import CSV…"),
-                )
-                .child(
-                    button("export-csv", cx, |s, cx| s.choose_csv(true, cx))
-                        .h(px(32.))
-                        .px_2()
-                        .child("Export CSV…"),
-                ),
+                .gap(px(8.))
+                .child(labeled(
+                    "import-csv",
+                    "Import CSV…",
+                    false,
+                    false,
+                    cx,
+                    |s, cx| s.choose_csv(false, cx),
+                ))
+                .child(labeled(
+                    "export-csv",
+                    "Export CSV…",
+                    false,
+                    false,
+                    cx,
+                    |s, cx| s.choose_csv(true, cx),
+                )),
         )
     }
 }

@@ -32,6 +32,13 @@ pub(in crate::app) enum SidebarDrop {
     },
 }
 
+/// The places in the sidebar's footer that would accept the dragged page.
+pub(in crate::app) struct Zones {
+    pub(in crate::app) tree: bool,
+    pub(in crate::app) session: bool,
+    pub(in crate::app) hide: bool,
+}
+
 pub(in crate::app) struct DropHit {
     pub(in crate::app) action: SidebarDrop,
     pub(in crate::app) index: usize,
@@ -104,8 +111,13 @@ impl Shell {
                         .detach();
                         cx.notify();
                     });
-                } else if drag.sidebar {
-                    shell.update(cx, |s, _| s.panes.rail_drag = Some(preview.downgrade()));
+                } else {
+                    shell.update(cx, |s, cx| {
+                        s.panes.rail_drag = Some(preview.downgrade());
+                        cx.observe_release(&preview, |_, _, cx| cx.notify())
+                            .detach();
+                        cx.notify();
+                    });
                 }
                 preview
             })
@@ -309,6 +321,28 @@ impl Shell {
             }))
     }
 
+    pub(in crate::app) fn drop_zones(&self, cx: &App) -> Option<Zones> {
+        let preview = self.panes.rail_drag.as_ref()?.upgrade()?;
+        let drag = preview.read(cx).drag;
+        if self.loading.is_some() || self.page_drag(drag.visit, drag.sidebar) != Some(drag) {
+            return None;
+        }
+        let whole = self.dragging_tree(drag);
+        let grouped = self.organization.layout.group(drag.source).is_some();
+        let zones = Zones {
+            tree: if whole {
+                grouped
+            } else {
+                self.organization
+                    .branch_to_move(&self.forest, drag.visit, None)
+                    .is_some()
+            },
+            session: whole && !grouped,
+            hide: drag.sidebar && self.visible_page(drag.visit).is_some(),
+        };
+        (zones.tree || zones.session || zones.hide).then_some(zones)
+    }
+
     fn dragging_tree(&self, drag: PageDrag) -> bool {
         !drag.sidebar
             || self.organization.folded(drag.source)
@@ -405,19 +439,6 @@ impl Shell {
         if !self.dragging_tree(drag) {
             let beside = match target {
                 RailRow::Group(_) | RailRow::Draft(_) => return None,
-                RailRow::AddBranch(_) => {
-                    let row = RailRow::branch_slot(rows, index)?.id;
-                    if tree == drag.source {
-                        if row == drag.visit {
-                            return None;
-                        }
-                        return hit(SidebarDrop::Row {
-                            row,
-                            at: DropAt::After,
-                        });
-                    }
-                    None
-                }
                 RailRow::Page(page) if edge && !self.organization.folded(tree) => {
                     Some((page.id, at))
                 }
@@ -432,7 +453,7 @@ impl Shell {
         if !same_group && !edge {
             return hit(SidebarDrop::Join(tree));
         }
-        let anchor = if matches!(target, RailRow::Group(_) | RailRow::AddBranch(_)) {
+        let anchor = if matches!(target, RailRow::Group(_)) {
             if !edge {
                 return None;
             }
@@ -550,8 +571,8 @@ impl Render for Preview {
             div()
                 .w(pane.size.width)
                 .h(pane.size.height)
-                .rounded_xl()
-                .bg(gpui::rgba((c.green << 8) | 0x24))
+                .rounded(px(CARD))
+                .bg(rgb(c.green).alpha(0.14))
                 .border_2()
                 .border_color(rgb(c.green))
         };
@@ -567,7 +588,7 @@ impl Render for Preview {
                     let pane = area.preview(target);
                     let at = point(
                         pane.center().x - px(50.),
-                        shell.page_bounds(window).top() + px(3.),
+                        shell.page_bounds(window).top() + px((BAR - 30.) / 2.),
                     );
                     overlay = overlay
                         .child(anchored().position(pane.origin).child(outline(pane)))
@@ -579,7 +600,7 @@ impl Render for Preview {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded_lg()
+                                    .rounded(px(9.))
                                     .shadow_md()
                                     .bg(rgb(c.active))
                                     .text_size(px(13.))
@@ -659,7 +680,7 @@ impl Render for Preview {
                 overlay = overlay.child(
                     anchored()
                         .position(bounds.origin)
-                        .child(outline(bounds).rounded_lg()),
+                        .child(outline(bounds).rounded(px(8.))),
                 );
                 Some(text)
             }
@@ -683,7 +704,7 @@ impl Render for Preview {
                             .items_center()
                             .justify_center()
                             .gap_2()
-                            .rounded_lg()
+                            .rounded(px(9.))
                             .shadow_md()
                             .bg(rgb(if pop { c.active } else { c.tile }))
                             .border_1()
@@ -718,8 +739,8 @@ impl Render for Preview {
                         .flex()
                         .gap_2()
                         .items_center()
-                        .rounded_lg()
-                        .shadow_lg()
+                        .rounded(px(9.))
+                        .shadow(c.near())
                         .bg(rgb(c.tile))
                         .border_1()
                         .border_color(rgb(c.border))
@@ -747,10 +768,10 @@ mod tests {
     fn web_input_origins_follow_each_header_in_a_stacked_split() {
         let (pair, third) = split::with_third(narrow(), Split::default());
         let [left, right] = pair.panes.map(content_bounds);
-        assert_eq!(left.origin, point(px(264.), px(42.)));
-        assert_eq!(right.origin, point(px(658.), px(42.)));
-        assert_eq!(right.bottom(), px(369.));
-        assert_eq!(content_bounds(third).origin, point(px(658.), px(413.)));
+        assert_eq!(left.origin, point(px(264.), px(44.)));
+        assert_eq!(right.origin, point(px(662.), px(44.)));
+        assert_eq!(right.bottom(), px(365.));
+        assert_eq!(content_bounds(third).origin, point(px(662.), px(419.)));
         assert_eq!(content_bounds(third).bottom(), px(740.));
     }
 
@@ -758,14 +779,14 @@ mod tests {
     fn stacked_reference_and_its_header_are_outside_the_right_drop_target() {
         let area = DropArea::new(narrow(), Some(Split::default()), true);
         let target = |y| area.target(point(px(840.), px(y)), false);
-        assert_eq!(target(41.), None);
-        assert_eq!(target(42.), Some(Placement::Right));
-        assert_eq!(target(368.), Some(Placement::Right));
-        assert_eq!(target(369.), None);
-        assert_eq!(target(371.), None);
+        assert_eq!(target(43.), None);
+        assert_eq!(target(44.), Some(Placement::Right));
+        assert_eq!(target(364.), Some(Placement::Right));
+        assert_eq!(target(365.), None);
+        assert_eq!(target(375.), None);
         assert_eq!(target(550.), None);
-        assert_eq!(area.preview(Placement::Right).top(), px(50.));
-        assert_eq!(area.preview(Placement::Right).bottom(), px(361.));
+        assert_eq!(area.preview(Placement::Right).top(), px(52.));
+        assert_eq!(area.preview(Placement::Right).bottom(), px(357.));
         assert_eq!(area.preview(Placement::Left).bottom(), px(732.));
     }
 
@@ -775,10 +796,10 @@ mod tests {
         bounds.size.height = px(130.);
         let area = DropArea::new(bounds, Some(Split::default()), true);
         assert_eq!(
-            area.target(point(px(680.), px(60.)), false),
+            area.target(point(px(680.), px(59.)), false),
             Some(Placement::Float)
         );
-        assert_eq!(area.target(point(px(680.), px(65.)), false), None);
+        assert_eq!(area.target(point(px(680.), px(60.)), false), None);
     }
 
     #[test]
@@ -786,10 +807,10 @@ mod tests {
         let bounds = Bounds::new(point(px(264.), px(0.)), size(px(1204.), px(740.)));
         let area = DropArea::new(bounds, Some(Split::default()), true);
         let target = |x| area.target(point(px(x), px(550.)), false);
-        assert_eq!(target(1065.), Some(Placement::Right));
-        assert_eq!(target(1066.), None);
-        assert_eq!(target(1068.), None);
-        assert_eq!(area.preview(Placement::Right).right(), px(1058.));
+        assert_eq!(target(1063.), Some(Placement::Right));
+        assert_eq!(target(1064.), None);
+        assert_eq!(target(1074.), None);
+        assert_eq!(area.preview(Placement::Right).right(), px(1056.));
         assert_eq!(area.preview(Placement::Right).bottom(), px(732.));
         assert_eq!(
             area.target(point(px(665.), px(75.)), false),
@@ -807,17 +828,17 @@ mod tests {
         assert_eq!(target(565., 200.), Some(Placement::Right));
         assert_eq!(target(565., 550.), None);
         assert_eq!(target(600., 550.), None);
-        assert_eq!(area.preview(Placement::Right).left(), px(574.));
-        assert_eq!(area.preview(Placement::Right).bottom(), px(361.));
+        assert_eq!(area.preview(Placement::Right).left(), px(578.));
+        assert_eq!(area.preview(Placement::Right).bottom(), px(357.));
     }
 
     #[test]
     fn single_page_excludes_its_header_from_both_drop_targets() {
         let area = DropArea::new(narrow(), None, false);
-        assert_eq!(area.side(point(px(300.), px(41.))), None);
-        assert_eq!(area.side(point(px(300.), px(42.))), Some(Placement::Left));
+        assert_eq!(area.side(point(px(300.), px(43.))), None);
+        assert_eq!(area.side(point(px(300.), px(44.))), Some(Placement::Left));
         assert_eq!(area.side(point(px(840.), px(739.))), Some(Placement::Right));
-        assert_eq!(area.preview(Placement::Right).top(), px(50.));
+        assert_eq!(area.preview(Placement::Right).top(), px(52.));
     }
 
     #[test]
@@ -826,12 +847,12 @@ mod tests {
         let split = Split::default().moved_to(bounds, px(565.));
         let area = DropArea::new(bounds, Some(split), false);
         let target = |x, y| area.target(point(px(x), px(y)), false);
-        assert_eq!(target(840., 41.), None);
+        assert_eq!(target(840., 43.), None);
         assert_eq!(target(840., 550.), Some(Placement::Right));
         assert_eq!(target(564., 200.), Some(Placement::Left));
         assert_eq!(target(565., 200.), Some(Placement::Right));
-        assert_eq!(area.preview(Placement::Left).right(), px(556.));
-        assert_eq!(area.preview(Placement::Right).left(), px(574.));
+        assert_eq!(area.preview(Placement::Left).right(), px(552.));
+        assert_eq!(area.preview(Placement::Right).left(), px(578.));
         assert_eq!(target(765., 75.), Some(Placement::Float));
         assert_eq!(
             area.target(point(px(765.), px(75.)), true),

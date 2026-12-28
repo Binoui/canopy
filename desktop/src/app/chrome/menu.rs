@@ -5,6 +5,9 @@ use canopy_desktop::page::MenuTarget;
 
 mod share;
 
+/// How far a menu stays from the right and bottom edges of its window.
+const EDGE: f32 = GUTTER + 2.;
+
 pub(crate) struct Menu {
     position: (f32, f32),
     items: Vec<(String, Action)>,
@@ -215,12 +218,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Where a menu hangs from the last button in the bar.
+    pub(super) fn menu_corner(&self) -> (f32, f32) {
+        let left = if self.collapsed { GUTTER } else { RAIL };
+        (left + self.requested.0 as f32 - 250., BAR - 4.)
+    }
+
     pub(super) fn toolbar_menu(&mut self, cx: &mut Context<Self>) {
-        let menu = Menu::new(
-            self.requested.0 as f32 + if self.collapsed { 0. } else { RAIL } - 250.,
-            BAR,
-        );
-        self.show_toolbar_menu(menu, cx);
+        let (x, y) = self.menu_corner();
+        self.show_toolbar_menu(Menu::new(x, y), cx);
     }
 
     pub(crate) fn pane_menu(
@@ -229,7 +235,10 @@ impl Shell {
         actions: &[panes::PaneAction],
         cx: &mut Context<Self>,
     ) {
-        let mut menu = Menu::new(f32::from(rect.right()) - 250., f32::from(rect.top()) + BAR);
+        let mut menu = Menu::new(
+            f32::from(rect.right()) - 250.,
+            f32::from(rect.top()) + BAR - 4.,
+        );
         for &action in actions {
             menu.add(action.label().1, Action::Pane(action));
         }
@@ -581,8 +590,13 @@ impl Shell {
         self.menu = Some(menu);
     }
 
-    pub(super) fn show_downloads(&mut self, id: VisitId, cx: &mut Context<Self>) {
-        let mut menu = Menu::new(330., BAR);
+    pub(super) fn show_downloads(
+        &mut self,
+        id: VisitId,
+        (x, y): (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let mut menu = Menu::new(x, y);
         match self.tree.browser.downloads() {
             Ok(files) => {
                 for file in files.into_iter().rev().filter(|d| d.visit == id) {
@@ -672,7 +686,7 @@ impl Shell {
                     self.notice(e.to_string());
                 }
             }
-            Action::Downloads(id) => self.show_downloads(id, cx),
+            Action::Downloads(id) => self.show_downloads(id, menu.position, cx),
             Action::Pane(action) => action.run(self, cx),
             Action::Settings => self.open_settings(cx),
             Action::Sync => self.open_sync(cx),
@@ -787,9 +801,13 @@ impl Shell {
         let width = width.min(f32::from(size.width));
         let height = (menu.items.len() as f32 * 30. + menu.dividers.len() as f32 * 9. + 14.)
             .min(f32::from(size.height));
-        let x = menu.position.0.min(f32::from(size.width) - width).max(0.);
-        let y = menu.position.1.min(f32::from(size.height) - height).max(0.);
-        let list = stack()
+        let (x, y) = menu.position;
+        let x = x.min(f32::from(size.width) - width - EDGE).max(0.);
+        let y = y.min(f32::from(size.height) - height - EDGE).max(0.);
+        let list = c
+            .panel(if menu.share.is_some() { 14. } else { 10. })
+            .flex()
+            .flex_col()
             .id("page-menu")
             .when(menu.share.is_none(), |s| {
                 s.absolute().left(px(x)).top(px(y))
@@ -798,12 +816,8 @@ impl Shell {
             .max_h(size.height)
             .overflow_y_scroll()
             .track_scroll(&menu.scroll)
-            .bg(rgb(c.chrome))
-            .shadow_lg()
-            .rounded_lg()
             .p(px(6.))
-            .border_1()
-            .border_color(rgb(c.border))
+            .text_size(px(13.))
             .occlude()
             .when_some(menu.share.as_ref(), |s, share| s.child(share.header(cx)))
             .children(menu.items.iter().enumerate().map(|(i, (title, action))| {
@@ -811,7 +825,8 @@ impl Shell {
                     .w_full()
                     .h(px(30.))
                     .flex_shrink_0()
-                    .px_2()
+                    .px(px(9.))
+                    .rounded(px(6.))
                     .when(menu.dividers.contains(&i), |b| {
                         b.relative().mt(px(9.)).child(
                             div()
@@ -838,10 +853,7 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .when(menu.share.is_some(), |s| {
-                    s.flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(gpui::rgba(0x00000040))
+                    s.flex().items_center().justify_center().bg(c.veil())
                 })
                 .occlude()
                 .on_mouse_down(

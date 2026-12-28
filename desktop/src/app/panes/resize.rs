@@ -55,7 +55,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let c = chrome::colors(cx);
-        let half = px(5.);
+        let half = split::GAP / 2.;
         let resizing = self.panes.resize.is_some();
         let drag = cx.listener(|s, e: &MouseMoveEvent, window, cx| {
             s.move_divider(e.position.x, window, cx);
@@ -82,9 +82,10 @@ impl Shell {
             .group("divider")
             .child(
                 div()
-                    .h_full()
-                    .w(split::GAP)
-                    .bg(rgb(if resizing { c.green } else { c.border }))
+                    .mt(px(BAR))
+                    .w(px(2.))
+                    .rounded_full()
+                    .when(resizing, |line| line.bg(rgb(c.green)))
                     .group_hover("divider", |s| s.bg(rgb(c.green))),
             )
             .on_mouse_down(

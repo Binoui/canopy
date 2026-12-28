@@ -1,6 +1,10 @@
 use super::*;
 use canopy::address::{WebOrigin, web_url};
 
+const RADIUS: f32 = 14.;
+/// The frame around the page, like a floating page has.
+const EDGE: f32 = 6.;
+
 pub(crate) struct Popup {
     pub(in crate::app) document: u32,
     pub(in crate::app) hand: bool,
@@ -65,7 +69,7 @@ impl Shell {
         let w = p.width.min((width - 32.).max(1.));
         let h = p.height.min((height - BAR - 32.).max(1.));
         let left = (width - w) * 0.5;
-        let top = (height - h - BAR) * 0.5;
+        let top = (height - h - BAR - EDGE) * 0.5;
         self.panes.offset = (left, top + BAR);
         let target = (w as u32, h as u32);
         if let Some(command) = self.panes.viewport(
@@ -92,15 +96,19 @@ impl Shell {
         let title = row()
             .w_full()
             .h(px(BAR))
-            .px_2()
-            .gap_2()
-            .child(label(origin).flex_1().font_weight(FontWeight::SEMIBOLD))
-            .children(self.login_button(true, cx))
+            .pl(px(12.))
+            .pr(px(4.))
+            .gap(px(8.))
             .child(
-                button("close-popup", cx, |s, _| s.popup_input("close"))
-                    .p_1()
-                    .child(icon("close", 16., c.text)),
-            );
+                label(origin)
+                    .flex_1()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight(550.)),
+            )
+            .children(self.login_button(true, cx))
+            .child(tool("close-popup", "close", "Close window", cx, |s, _| {
+                s.popup_input("close")
+            }));
         let frame = self
             .popup_frame
             .as_ref()
@@ -111,7 +119,9 @@ impl Shell {
             .w(px(w))
             .h(px(h))
             .when(frame.is_some() && p.hand, |view| view.cursor_pointer())
-            .children(frame.map(|f| page_image(f, ObjectFit::Fill)))
+            .rounded(px(RADIUS - EDGE))
+            .bg(rgb(c.bg))
+            .children(frame.map(|f| page_image(f, ObjectFit::Fill, RADIUS - EDGE)))
             .children(self.widget_view(p.document, target))
             .children(self.page_dialog(p.document, cx))
             .on_mouse_down(
@@ -136,7 +146,7 @@ impl Shell {
             div()
                 .absolute()
                 .inset_0()
-                .bg(gpui::rgba(0x00000088))
+                .bg(c.veil())
                 .occlude()
                 .on_mouse_up(
                     MouseButton::Left,
@@ -146,15 +156,16 @@ impl Shell {
                     }),
                 )
                 .child(
-                    stack()
+                    c.panel(RADIUS)
+                        .flex()
+                        .flex_col()
+                        .items_center()
                         .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .w(px(w))
-                        .rounded_lg()
-                        .overflow_hidden()
+                        .left(px(left - EDGE - 1.))
+                        .top(px(top - 1.))
+                        .w(px(w + 2. * EDGE + 2.))
+                        .h(px(BAR + h + EDGE + 2.))
                         .bg(rgb(c.chrome))
-                        .shadow_lg()
                         .child(title)
                         .child(content),
                 ),

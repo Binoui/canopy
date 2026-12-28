@@ -3,7 +3,7 @@ source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
 echo on > "$profile/experimental-page-windows"
 open_window "$url/resize/left"
-expect 'left 1016 0 0'
+expect 'left 1008 0 0'
 "$V" key ctrl+alt+s
 "$V" key ctrl+l
 "$V" type "$url/live"
@@ -23,7 +23,7 @@ sleep .8
 expect Target
 [[ $(sql "select title from visits where id='$ref'") == '1 draft new 0' ]]
 xdotool windowfocus "$id" sleep .2 key ctrl+1
-expect 'left 1016 0 0'
+expect 'left 1008 0 0'
 "$V" shot back
 xdotool windowfocus "$popup" sleep .3 mousemove --window "$popup" 310 380 click 1
 expect '2 draft new 0'
