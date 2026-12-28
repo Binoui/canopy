@@ -105,6 +105,7 @@ class Session final : public CefBaseRefCounted {
     std::map<int, CefRefPtr<Page>> provisional;
     std::map<int, CefRefPtr<Page>> parked;
     std::map<int, CefRefPtr<Page>> transfers;
+    Downloads::Controls downloads;
     CefRefPtr<BrowsingData> clearing;
     int live = 0;
     bool failed = false;
@@ -252,7 +253,7 @@ class Page final : public CefClient,
     void OnDownloadUpdated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefDownloadItem> item,
                            CefRefPtr<CefDownloadItemCallback> callback) override {
         downloads_->OnDownloadUpdated(browser, item, callback);
-        if (downloads_->active && item->IsValid() && !item->IsInProgress() && browser &&
+        if (downloads_->active && item->IsValid() && !item->IsInProgress() && !downloads_->pending() && browser &&
             session_.transfers.contains(browser->GetIdentifier()))
             Close();
     }
@@ -734,6 +735,8 @@ class Page final : public CefClient,
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+        if (downloads_)
+            downloads_->close();
         dialogs_.cancel();
         files_.cancel();
         if (blocker_)
@@ -1228,7 +1231,7 @@ class Page final : public CefClient,
     Keyboard keyboard_;
     CefRefPtr<Permissions> permissions_ = new Permissions;
     const CefRefPtr<Downloads> downloads_ =
-        mode_ == Mode::Browser || mode_ == Mode::Popup ? new Downloads : nullptr;
+        mode_ == Mode::Browser || mode_ == Mode::Popup ? new Downloads(session_.downloads) : nullptr;
     CefRefPtr<Logins> logins_;
     CefRefPtr<CefRegistration> observer_;
     CefRefPtr<CefRegistration> worker_observer_;
@@ -1426,6 +1429,9 @@ void Session::Input(const std::string &line) {
         if (reference && reference != active && reference != companion)
             reference->Input(line);
     }
+    uint32_t download;
+    if (sscanf(line.c_str(), "cancel-download %u", &download) == 1)
+        return Downloads::cancel(downloads, download);
     int document, request, muted, offset = 0;
     if (sscanf(line.c_str(), "clear-data %d %n", &request, &offset) == 1 && request > 0) {
         clearing = new BrowsingData(live, request);

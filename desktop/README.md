@@ -107,7 +107,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+F**, **Enter**, **Shift+Enter** | Find text and move between matches. Use **F3** or **Ctrl+G** to continue searching. **Esc** closes Find. |
 | **Ctrl++**, **Ctrl+−**, **Ctrl+0**, **Ctrl+wheel** | Zoom in, zoom out or reset. Canopy remembers the size for each scheme, host and port. |
 | **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire tree. |
-| **Ctrl+J** | Show this visit’s downloads. Choose a filename to open it or its details to open the folder. |
+| **Ctrl+J** | Check progress or cancel an active download. For files saved during this visit, choose a filename to open it or its details to open the folder. |
 | **Ctrl+,** or the sliders below the tabs | Open Settings and privacy. |
 | **Ctrl+Shift+S** or **…** then **Sync** | Create or enter a sync code, sign in with email, or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
@@ -354,6 +354,8 @@ Run `desktop/check-capture` to test device grants and shutdown with FFmpeg test 
 Run `desktop/check-input` to check French dead keys, held keys, shortcuts and plain-text clipboard operations in a page, a popup and a reference pane. Run `desktop/check-ime` with Fcitx 5, its Unicode and Classic UI addons, and Python Xlib to check candidate placement and insertion. The helper sends selected text to the desktop for Copy and Cut. A secure page can also copy plain text with `document.execCommand("copy")` during a direct click in the focused page, or with `navigator.clipboard` within five seconds of a click or key press. Images and other formats stay inside the page. Run `desktop/check-copy` to check `navigator.clipboard`. This does not grant clipboard read access. For games and other sites that use `KeyboardEvent.code`, Canopy infers key positions from the active XKB layout. GPUI does not expose physical scan codes, so custom remaps, keypad keys and right-side modifiers can be ambiguous. Unknown layouts fall back to US positions.
 
 Run `desktop/check-clicks` to check right and middle drags, simultaneous buttons, release outside the page and on focus changes, and single, double and triple clicks in pages and popups.
+
+Run `desktop/check-downloads` to cancel one of two active downloads with the same name and check the saved files and visit history.
 
 Run `desktop/check-everyday` for the private browser test. It checks visible Find highlights, site zoom, context menus, downloaded bytes and visit history, sign-in popups, mute and permission choices. It captures the PCM sent to a test player without using your speakers.
 

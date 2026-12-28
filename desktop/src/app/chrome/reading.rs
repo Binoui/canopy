@@ -236,11 +236,6 @@ impl Shell {
         }
         match (ctrl, key) {
             (true, "m") => self.toggle_mute(shift, cx),
-            (true, "j") => {
-                if let Some(id) = self.forest.current() {
-                    self.show_downloads(id, self.menu_corner(), cx)
-                }
-            }
             (true, "f") => self.open_find(cx),
             (true, "+" | "=" | "plus" | "equal" | "add" | "kp_add") => self.zoom(1, cx),
             (true, "-" | "minus" | "subtract" | "kp_subtract") => self.zoom(-1, cx),
