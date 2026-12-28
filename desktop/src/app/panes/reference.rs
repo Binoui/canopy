@@ -602,7 +602,11 @@ impl Shell {
                 r.page.view.failed();
                 return self.notice("Dock the page to return to this history entry.".into());
             }
-            Target::Reload { scroll, .. } => Target::Load { scroll },
+            Target::Reload {
+                document,
+                scroll,
+                bypass_cache,
+            } if !bypass_cache || Some(document) != r.page.doc => Target::Load { scroll },
             other => other,
         };
         let mut load = self.start_load(url, target);

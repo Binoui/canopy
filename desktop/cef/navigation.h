@@ -202,7 +202,9 @@ class Navigation {
         flush();
     }
 
-    bool load(CefRefPtr<CefBrowser> browser, int id, const std::string &address, bool reload = false) {
+    enum class LoadMode { Open, Reload, HardReload };
+
+    bool load(CefRefPtr<CefBrowser> browser, int id, const std::string &address, LoadMode mode = LoadMode::Open) {
         CefURLParts parts;
         if (!CefParseURL(address, parts)) {
             reject(id, ERR_INVALID_URL);
@@ -213,7 +215,14 @@ class Navigation {
             reject(id, ERR_INVALID_URL);
             return false;
         }
-        load_ = Load{id, url, false, reload};
+        load_ = Load{id, url, false, mode != LoadMode::Open};
+        if (mode == LoadMode::HardReload && committed_get_ == url) {
+            auto entry = browser->GetHost()->GetVisibleNavigationEntry();
+            if (entry && !entry->HasPostData() && entry->GetURL() == url) {
+                browser->ReloadIgnoreCache();
+                return true;
+            }
+        }
         browser->GetMainFrame()->LoadURL(url);
         return true;
     }

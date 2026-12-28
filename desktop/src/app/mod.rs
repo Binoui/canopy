@@ -453,8 +453,17 @@ impl Load {
             } => {
                 format!("traverse {id} {document} {} {}", entry.0, u8::from(post))
             }
-            Target::Reload { document, scroll } => {
-                format!("reload {id} {document} {scroll} {}", self.url)
+            Target::Reload {
+                document,
+                scroll,
+                bypass_cache,
+            } => {
+                let command = if bypass_cache {
+                    "hard-reload"
+                } else {
+                    "reload"
+                };
+                format!("{command} {id} {document} {scroll} {}", self.url)
             }
             Target::Load { scroll } => format!("open {id} {scroll} {}", self.url),
             Target::Fragment => format!("load {id} {}", self.url),
@@ -1176,9 +1185,9 @@ impl Shell {
                             Err(error) => return self.failure(error.to_string(), cx),
                         }
                     }
-                    Target::Reload { document, scroll } if self.document != Some(document) => {
-                        Target::Load { scroll }
-                    }
+                    Target::Reload {
+                        document, scroll, ..
+                    } if self.document != Some(document) => Target::Load { scroll },
                     Target::Fragment if self.document.is_none_or(|doc| self.keep_live(doc)) => {
                         Target::Load { scroll: 0 }
                     }
@@ -1528,7 +1537,11 @@ impl Shell {
                 && self.document == Some(document)
                 && let Target::Load { scroll } = self.tree.missing_document()? =>
             {
-                return self.retry(Target::Reload { document, scroll });
+                return self.retry(Target::Reload {
+                    document,
+                    scroll,
+                    bypass_cache: false,
+                });
             }
             // Chromium aborts a navigation before handing an attachment to the download handler.
             Event::Failed {
@@ -2644,7 +2657,10 @@ impl Shell {
             return;
         }
         match (ctrl, alt, key) {
-            (true, false, "r") | (_, false, "f5") => return self.page_command(Act::Reload, cx),
+            (true, false, "r") | (_, false, "f5") => {
+                let hard = shift || (ctrl && key == "f5");
+                return self.page_command(if hard { Act::HardReload } else { Act::Reload }, cx);
+            }
             (false, true, "left") => return self.page_command(Act::Back, cx),
             (false, true, "right") => return self.page_command(Act::Forward, cx),
             (false, true, "up" | "down") => {

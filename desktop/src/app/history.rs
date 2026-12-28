@@ -444,7 +444,8 @@ mod tests {
                 .1,
             Target::Reload {
                 document: page.document,
-                scroll: 0
+                scroll: 0,
+                bypass_cache: false,
             }
         );
         Ok(())

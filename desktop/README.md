@@ -113,7 +113,9 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
 | **Alt+Right**, **Alt+Left** in History | Expand or collapse the selected tree. Use Up and Down to select a page, then Enter to reopen it. |
 | **Shift+Delete** in History | Delete the selected page, branch or tree. Release Shift between deletions. |
-| **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go Back, go Forward, reload or quit. |
+| **Alt+Left**, **Alt+Right**, **Ctrl+Q** | Go Back, go Forward or quit. |
+| **Ctrl+R** or **F5** | Reload the focused page. |
+| **Ctrl+Shift+R**, **Ctrl+F5** or **Shift+F5** | Reload the focused page without using the cache. |
 
 In **History**, search by page title or URL, or click the arrow beside a closed tree to see its pages. **Delete page** removes just that visit. **Delete branch** also removes every page opened from it. **Delete tree** removes the entire tree. **Undo** restores the last deletion until you leave History or delete something else. Bookmarks and downloaded files stay in place.
 
@@ -333,6 +335,8 @@ Run `desktop/check-presentation` with Python Xlib to check for blank frames acro
 
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
+Run `desktop/check-hard-refresh` to compare normal and hard reloads with a cacheable script. It also checks scroll position, visit identity, pane focus, form submissions and the leave prompt.
+
 Run `desktop/check-page-drag` for sidebar drops, cancellation, title drags, and the **Move page…** menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
 
 Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
@@ -375,7 +379,9 @@ Run `desktop/check-passwords` to check CSV confirmation, file permissions and pa
 
 ## CEF protocol
 
-Both desktops use the shared Rust palette, tab summaries and session page order. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load, including an explicit reload, it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
+Both desktops use the shared Rust palette, tab summaries and session page order. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
+
+To reload a live document, the window sends `reload <request> <document> <scroll-y> <url>` or `hard-reload` with the same arguments. The helper registers the request first. A hard reload bypasses the cache when the visible entry matches the committed GET. Otherwise the helper loads the saved URL with a GET to avoid resubmitting a form.
 
 Before Chromium starts, Canopy reads site icons from the selected profile’s Chromium and WebKit databases. It groups icons by the page’s origin. Opening New page does not contact the bookmarked sites.
 
