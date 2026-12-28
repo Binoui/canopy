@@ -11,8 +11,7 @@ source "$CANOPY_RUN/run.env"
 export DISPLAY="$DISPLAY_NUM"
 position() {
     xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
-    "$V" resize 740 700
-    "$V" keyup Shift_L
+    "$V" resize 735 700
 }
 sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
 title() { sql 'SELECT title FROM session JOIN visits ON current_id=id'; }
@@ -26,9 +25,9 @@ icon() {
 from PIL import Image
 import sys
 area = {
-    "bookmark-restored": (280, 265, 430, 378),
+    "bookmark-restored": (320, 280, 390, 345),
     "header-bookmarks": (108, 151, 185, 202),
-}.get(sys.argv[2], (8, 44, 67, 80))
+}.get(sys.argv[2], (8, 44, 64, 80))
 rail = Image.open(sys.argv[1]).convert("RGB").crop(area)
 if not any(color == (219, 39, 119) for _, color in rail.getcolors(rail.width * rail.height)):
     sys.exit("The saved site's pink favicon is missing in " + sys.argv[2])
@@ -41,8 +40,8 @@ home=$(sql 'SELECT current_id FROM session')
 "$V" shot empty window
 "$V" key ctrl+d
 "$V" key ctrl+t
-"$V" click 355 313 right
-"$V" key Return
+"$V" click 353 313 right
+"$V" click 390 334
 expect_site "$home"
 [[ $(sql 'SELECT count(*) FROM visits') == 1 ]]
 icon bookmarked
@@ -55,7 +54,8 @@ echo "PASS a bookmark can also appear above the tabs"
 "$V" key End Return
 [[ ! -e "$RUN/data/favorites.json" ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
-"$V" key shift+F10 p Return
+"$V" click 690 20
+"$V" key End Up Up Up Return
 expect_site "$home"
 [[ $(sql 'SELECT count(*) FROM visits') == 1 ]]
 icon added
@@ -80,6 +80,7 @@ discussion=$(sql 'SELECT current_id FROM session')
 "$V" click 36 66
 [[ $(sql 'SELECT current_id FROM session') == "$video" ]]
 "$V" click 36 66
+[[ $(sql 'SELECT current_id FROM session') == "$home" ]]
 [[ $(title) == "Favorite proof" ]]
 [[ $(sql "SELECT count(*) FROM visits WHERE id IN ('$discussion','$video')") == 2 ]]
 [[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
