@@ -29,6 +29,7 @@ impl Shell {
     }
 
     pub(crate) fn reset_logins(&mut self) {
+        self.suggestions = None;
         self.logins.new_document();
         self.login_panel = None;
     }
@@ -44,9 +45,10 @@ impl Shell {
     }
 
     fn login_page(&self) -> Option<&Url> {
-        if !self.provider_enabled() {
-            return None;
-        }
+        self.secure_form_page().filter(|_| self.provider_enabled())
+    }
+
+    pub(super) fn secure_form_page(&self) -> Option<&Url> {
         self.document?;
         if self.loading.is_some() || self.error.is_some() {
             return None;

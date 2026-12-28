@@ -100,11 +100,14 @@ class Page;
 
 class Session final : public CefBaseRefCounted {
   public:
+    explicit Session(bool private_session) : private_session(private_session) {}
+    const bool private_session;
     std::unique_ptr<GpuFrames> gpu;
     CefRefPtr<Page> active, companion, reference;
     std::map<int, CefRefPtr<Page>> provisional;
     std::map<int, CefRefPtr<Page>> parked;
     std::map<int, CefRefPtr<Page>> transfers;
+    Downloads::Controls downloads;
     CefRefPtr<BrowsingData> clearing;
     int live = 0;
     bool failed = false;
@@ -252,7 +255,7 @@ class Page final : public CefClient,
     void OnDownloadUpdated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefDownloadItem> item,
                            CefRefPtr<CefDownloadItemCallback> callback) override {
         downloads_->OnDownloadUpdated(browser, item, callback);
-        if (downloads_->active && item->IsValid() && !item->IsInProgress() && browser &&
+        if (downloads_->active && item->IsValid() && !item->IsInProgress() && !downloads_->pending() && browser &&
             session_.transfers.contains(browser->GetIdentifier()))
             Close();
     }
@@ -523,7 +526,7 @@ class Page final : public CefClient,
         return !url.starts_with("https://") && url != "about:blank" && !url.starts_with("blob:https://");
     }
 
-    void Queue(const CefString &url) {
+    void Queue(const CefString &url, WindowOpenDisposition disposition = CEF_WOD_NEW_BACKGROUND_TAB) {
         if (closing_)
             return;
         if (opener_)
@@ -534,6 +537,10 @@ class Page final : public CefClient,
         event->SetString("event", "queue");
         event->SetInt("document", navigation_.document());
         event->SetString("url", url);
+        if (disposition == CEF_WOD_NEW_FOREGROUND_TAB || disposition == CEF_WOD_NEW_WINDOW) {
+            event->SetString("destination", disposition == CEF_WOD_NEW_WINDOW ? "window" : "child");
+            return SendEvent(event);
+        }
         auto address = CefValue::Create();
         address->SetString(url);
         auto params = CefDictionaryValue::Create();
@@ -557,9 +564,9 @@ class Page final : public CefClient,
     }
 
     bool OnOpenURLFromTab(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, const CefString &url,
-                          WindowOpenDisposition, bool gesture) override {
+                          WindowOpenDisposition disposition, bool gesture) override {
         if (gesture && (mode_ == Mode::Browser || opener_))
-            Queue(url);
+            Queue(url, disposition);
         return true;
     }
 
@@ -570,6 +577,7 @@ class Page final : public CefClient,
         if (closing_ || !gesture || (!opener_ && (mode_ != Mode::Browser || session_.Focused() != this)))
             return true;
         if (!features.isPopup && !features.widthSet && !features.heightSet && !url.empty() && url != "about:blank") {
+            // Plain target=_blank links report a foreground tab here. Modified clicks use OnOpenURLFromTab.
             Queue(url);
             return true;
         }
@@ -712,6 +720,12 @@ class Page final : public CefClient,
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
             logins_->attach(browser);
             if (mode_ == Mode::Browser) {
+                if (!session_.private_session) {
+                    logins_->active_form = [this](int document) {
+                        return session_.active == this && !session_.native && AcceptsInput() &&
+                               navigation_.document() == document;
+                    };
+                }
                 navigation_observer_ = browser->GetHost()->AddDevToolsMessageObserver(this);
                 worker_observer_ = WorkerNotifications::attach(browser);
             }
@@ -734,6 +748,8 @@ class Page final : public CefClient,
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+        if (downloads_)
+            downloads_->close();
         dialogs_.cancel();
         files_.cancel();
         if (blocker_)
@@ -922,6 +938,8 @@ class Page final : public CefClient,
                 popup_->logins_->enable(popup_->browser_, popup_->popup_document_, logins_enabled_);
             else
                 logins_->enable(browser_, navigation_.document(), logins_enabled_);
+        } else if (mode_ == Mode::Browser && line.starts_with("form-fill ")) {
+            logins_->fill(browser_, navigation_.document(), std::string_view(line).substr(10), true);
         } else if (mode_ == Mode::Browser && line.starts_with("fill ")) {
             auto page = popup_ && popup_->browser_ ? popup_.get() : this;
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
@@ -959,27 +977,28 @@ class Page final : public CefClient,
                 ReleaseAuxiliaryButtons(*host);
             keyboard_.Edit(*browser_, document, line.substr(offset));
         } else if (mode_ == Mode::Browser && (action == "right" || action == "middle")) {
-            int document, x, y, offset = 0;
-            if (sscanf(line.c_str(), "%*s %d %d %d %n", &document, &x, &y, &offset) != 3 ||
+            int document, x, y;
+            char phase[8] = {};
+            unsigned modifiers = 0;
+            if (sscanf(line.c_str(), "%*s %d %d %d %7s %u", &document, &x, &y, phase, &modifiers) < 3 ||
                 document != navigation_.document())
                 return;
-            const auto phase = std::string_view(line).substr(offset);
             const auto button = action == "right" ? MBT_RIGHT : MBT_MIDDLE;
             // The previous installed shell shares this helper and sends a whole click without a phase.
-            if (phase == "down" || phase.empty())
-                AuxiliaryButton(*host, button, false, x, y);
-            if (phase == "up" || phase.empty())
-                AuxiliaryButton(*host, button, true, x, y);
+            if (std::string_view(phase) == "down" || !*phase)
+                AuxiliaryButton(*host, button, false, x, y, modifiers);
+            if (std::string_view(phase) == "up" || !*phase)
+                AuxiliaryButton(*host, button, true, x, y, modifiers);
         } else if (action == "click" || action == "scroll" ||
                    (mode_ != Mode::Fixture && (action == "down" || action == "up" || action == "move"))) {
             double x, y, value = 1;
-            const int count = sscanf(line.c_str(), "%*s %lf %lf %lf", &x, &y, &value);
-            if (count != (action == "click" || action == "move" ? 2 : 3))
+            unsigned modifiers = line.ends_with(" ctrl") ? EVENTFLAG_CONTROL_DOWN : 0;
+            const int count = sscanf(line.c_str(), "%*s %lf %lf %lf %u", &x, &y, &value, &modifiers);
+            if (action == "click" || action == "move" ? count != 2 : count < 3)
                 return;
             mouse_.x = std::lround(x);
             mouse_.y = std::lround(y);
             auto mouse = mouse_;
-            const auto modifiers = line.ends_with(" ctrl") ? EVENTFLAG_CONTROL_DOWN : 0;
             mouse.modifiers |= modifiers;
             if (action == "scroll") {
                 host->SendMouseWheelEvent(mouse, 0, std::lround(value));
@@ -1123,7 +1142,8 @@ class Page final : public CefClient,
         return true;
     }
 
-    void AuxiliaryButton(CefBrowserHost &host, cef_mouse_button_type_t button, bool up, int x, int y) {
+    void AuxiliaryButton(CefBrowserHost &host, cef_mouse_button_type_t button, bool up, int x, int y,
+                         unsigned modifiers = 0) {
         const auto flag = button == MBT_RIGHT ? EVENTFLAG_RIGHT_MOUSE_BUTTON : EVENTFLAG_MIDDLE_MOUSE_BUTTON;
         const bool held = (mouse_.modifiers & flag) != 0;
         if (up != held)
@@ -1134,7 +1154,9 @@ class Page final : public CefClient,
             mouse_.modifiers &= ~flag;
         else
             mouse_.modifiers |= flag;
-        host.SendMouseClickEvent(mouse_, button, up, 1);
+        auto mouse = mouse_;
+        mouse.modifiers |= modifiers;
+        host.SendMouseClickEvent(mouse, button, up, 1);
     }
 
     void ReleaseAuxiliaryButtons(CefBrowserHost &host) {
@@ -1228,7 +1250,7 @@ class Page final : public CefClient,
     Keyboard keyboard_;
     CefRefPtr<Permissions> permissions_ = new Permissions;
     const CefRefPtr<Downloads> downloads_ =
-        mode_ == Mode::Browser || mode_ == Mode::Popup ? new Downloads : nullptr;
+        mode_ == Mode::Browser || mode_ == Mode::Popup ? new Downloads(session_.downloads) : nullptr;
     CefRefPtr<Logins> logins_;
     CefRefPtr<CefRegistration> observer_;
     CefRefPtr<CefRegistration> worker_observer_;
@@ -1426,6 +1448,9 @@ void Session::Input(const std::string &line) {
         if (reference && reference != active && reference != companion)
             reference->Input(line);
     }
+    uint32_t download;
+    if (sscanf(line.c_str(), "cancel-download %u", &download) == 1)
+        return Downloads::cancel(downloads, download);
     int document, request, muted, offset = 0;
     if (sscanf(line.c_str(), "clear-data %d %n", &request, &offset) == 1 && request > 0) {
         clearing = new BrowsingData(live, request);
@@ -1643,11 +1668,15 @@ void Session::Input(const std::string &line) {
         return;
     }
     int scroll;
-    if (sscanf(line.c_str(), "reload %d %d %d %n", &request, &document, &scroll, &offset) == 3 && request > 0) {
-        if (active->navigation_.document() != document)
+    if ((command == "reload" || command == "hard-reload") &&
+        sscanf(line.c_str(), "%*s %d %d %d %n", &request, &document, &scroll, &offset) == 3 && request > 0) {
+        const bool hard = command == "hard-reload";
+        auto page = hard ? Focused() : active.get();
+        if (!page || !page->browser_ || page->closing_ || page->navigation_.document() != document)
             return Navigation::reject(request, ERR_FAILED);
-        active->restore_y_ = scroll;
-        active->navigation_.load(active->browser_, request, line.substr(offset), true);
+        page->restore_y_ = scroll;
+        page->navigation_.load(page->browser_, request, line.substr(offset),
+                               hard ? Navigation::LoadMode::HardReload : Navigation::LoadMode::Reload);
         return;
     }
     const bool unseen = sscanf(line.c_str(), "preload %d %n", &request, &offset) == 1;
@@ -1740,7 +1769,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
         return ok ? 0 : 1;
     }
     auto blocker = filtering ? Blocker::start() : nullptr;
-    CefRefPtr<Session> session = new Session;
+    CefRefPtr<Session> session = new Session(private_session);
     if (gpu)
         session->gpu = GpuFrames::Create();
     auto &page = session->active;

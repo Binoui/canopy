@@ -7,6 +7,7 @@ mod share;
 
 /// How far a menu stays from the right and bottom edges of its window.
 const EDGE: f32 = GUTTER + 2.;
+const DOWNLOAD_HEIGHT: f32 = 48.;
 
 pub(crate) struct Menu {
     position: (f32, f32),
@@ -15,6 +16,12 @@ pub(crate) struct Menu {
     selected: usize,
     scroll: gpui::ScrollHandle,
     share: Option<share::Share>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct DownloadKey {
+    generation: u64,
+    id: u32,
 }
 
 enum Action {
@@ -33,6 +40,7 @@ enum Action {
     Third(Act),
     Download(Url),
     Downloads(VisitId),
+    CancelDownload(DownloadKey, String),
     File(PathBuf),
     Folder(PathBuf),
     Select(VisitId),
@@ -78,6 +86,49 @@ impl Menu {
 
     fn add(&mut self, title: impl Into<String>, action: Action) {
         self.items.push((title.into(), action));
+    }
+
+    fn is_downloads(&self) -> bool {
+        matches!(
+            self.items.first(),
+            Some((_, Action::CancelDownload(..) | Action::File(_)))
+        )
+    }
+
+    fn active_downloads(&self) -> usize {
+        self.items
+            .iter()
+            .take_while(|(_, action)| matches!(action, Action::CancelDownload(..)))
+            .count()
+    }
+
+    fn set_active_downloads(&mut self, page: &mut recovery::Connection) {
+        let generation = page.generation;
+        let active = self.active_downloads();
+        let previous = self.items.len();
+        let selected = match self.items.get(self.selected) {
+            Some((_, Action::CancelDownload(key, _))) => Some(*key),
+            _ => None,
+        };
+        let rows = page
+            .run()
+            .into_iter()
+            .flat_map(|run| run.transfers.rows())
+            .map(|(id, name, progress)| {
+                (
+                    name.to_owned(),
+                    Action::CancelDownload(DownloadKey { generation, id }, progress),
+                )
+            });
+        self.items.splice(..active, rows);
+        let next = match selected {
+            None if previous == 0 => 0,
+            Some(key) => self.items.iter().position(|(_, action)| {
+                matches!(action, Action::CancelDownload(other, _) if key == *other)
+            }).unwrap_or(self.selected),
+            None => self.selected - active + self.active_downloads(),
+        };
+        self.selected = next.min(self.items.len().saturating_sub(1));
     }
 
     fn divider(&mut self) {
@@ -608,20 +659,37 @@ impl Shell {
         self.menu = Some(menu);
     }
 
-    pub(super) fn show_downloads(
-        &mut self,
-        id: VisitId,
-        (x, y): (f32, f32),
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_private() {
+    pub(crate) fn open_downloads(&mut self, cx: &mut Context<Self>) {
+        self.show_downloads(self.forest.current(), self.menu_corner(), cx);
+    }
+
+    pub(crate) fn refresh_downloads(&mut self) {
+        if let Some(menu) = self.menu.as_mut().filter(|m| m.is_downloads()) {
+            menu.set_active_downloads(&mut self.page);
+            if menu.items.is_empty() {
+                self.menu = None;
+            }
+        }
+    }
+
+    fn cancel_download(&mut self, key: DownloadKey, cx: &mut Context<Self>) {
+        if self.page.generation == key.generation {
+            self.menu = None;
+            cx.notify();
+            self.page.send(format!("cancel-download {}", key.id));
+        }
+    }
+
+    fn show_downloads(&mut self, id: Option<VisitId>, (x, y): (f32, f32), cx: &mut Context<Self>) {
+        if self.is_private() && !self.page.downloading() {
             self.notice("Private downloads stay on this device without a history entry.".into());
             return cx.notify();
         }
         let mut menu = Menu::new(x, y);
+        menu.set_active_downloads(&mut self.page);
         match self.tree.browser.downloads() {
             Ok(files) => {
-                for file in files.into_iter().rev().filter(|d| d.visit == id) {
+                for file in files.into_iter().rev().filter(|d| Some(d.visit) == id) {
                     let when =
                         canopy::days::Civil::at(file.saved_at, &canopy::days::Transitions::UTC);
                     let status = if file.path.is_file() {
@@ -637,11 +705,12 @@ impl Shell {
                 }
                 if menu.items.is_empty() {
                     self.notice("No downloads from this page".into());
-                } else {
-                    self.menu = Some(menu);
                 }
             }
             Err(e) => self.notice(e.to_string()),
+        }
+        if !menu.items.is_empty() {
+            self.menu = Some(menu);
         }
         cx.notify();
     }
@@ -654,7 +723,8 @@ impl Shell {
             || (self.loading.is_some()
                 && !matches!(
                     menu.items[index].1,
-                    Action::Pane(_)
+                    Action::CancelDownload(..)
+                        | Action::Pane(_)
                         | Action::PrivateWindow
                         | Action::Settings
                         | Action::Sync
@@ -687,11 +757,8 @@ impl Shell {
             }
             Action::CopySelection => self.edit_page("c", false, cx),
             Action::Paste => self.edit_page("v", false, cx),
-            Action::Open(url, target @ NavigationTarget::ChildOf(_)) => {
-                self.navigate(Act::Go(url, target), cx);
-                if let Some(load) = &mut self.loading {
-                    load.replace_tab = None;
-                }
+            Action::Open(url, NavigationTarget::ChildOf(parent)) => {
+                self.page_command(Act::NewChild(url, parent), cx);
             }
             Action::Open(url, target) => self.navigate(Act::Go(url, target), cx),
             Action::Download(url) => self.page.send(format!("download {url}")),
@@ -709,7 +776,8 @@ impl Shell {
                     self.notice(e.to_string());
                 }
             }
-            Action::Downloads(id) => self.show_downloads(id, menu.position, cx),
+            Action::Downloads(id) => self.show_downloads(Some(id), menu.position, cx),
+            Action::CancelDownload(key, _) => self.cancel_download(key, cx),
             Action::Pane(action) => action.run(self, cx),
             Action::PrivateWindow => self.open_private(cx),
             Action::Settings => self.open_settings(cx),
@@ -817,13 +885,16 @@ impl Shell {
         let c = colors(cx);
         let width: f32 = if menu.share.is_some() {
             288.
-        } else if matches!(menu.items[0].1, Action::File(_)) {
+        } else if menu.is_downloads() {
             360.
         } else {
             248.
         };
         let width = width.min(f32::from(size.width));
-        let height = (menu.items.len() as f32 * 30. + menu.dividers.len() as f32 * 9. + 14.)
+        let height = (menu.active_downloads() as f32 * (DOWNLOAD_HEIGHT - 30.)
+            + menu.items.len() as f32 * 30.
+            + menu.dividers.len() as f32 * 9.
+            + 14.)
             .min(f32::from(size.height));
         let (x, y) = menu.position;
         let x = x.min(f32::from(size.width) - width - EDGE).max(0.);
@@ -845,6 +916,34 @@ impl Shell {
             .occlude()
             .when_some(menu.share.as_ref(), |s, share| s.child(share.header(cx)))
             .children(menu.items.iter().enumerate().map(|(i, (title, action))| {
+                if let Action::CancelDownload(key, progress) = action {
+                    let key = *key;
+                    return row()
+                        .w_full()
+                        .h(px(DOWNLOAD_HEIGHT))
+                        .flex_shrink_0()
+                        .px(px(9.))
+                        .gap_2()
+                        .child(
+                            stack().flex_1().child(label(title.clone())).child(
+                                label(progress.clone())
+                                    .text_size(px(11.))
+                                    .text_color(rgb(c.muted)),
+                            ),
+                        )
+                        .child(
+                            button(("cancel-download", key.id as usize), cx, move |s, cx| {
+                                s.cancel_download(key, cx)
+                            })
+                            .px_2()
+                            .h(px(28.))
+                            .when(menu.selected == i, |b| {
+                                b.bg(rgb(c.active)).text_color(rgb(c.ink))
+                            })
+                            .child("Cancel"),
+                        )
+                        .into_any_element();
+                }
                 button(("page-action", i), cx, move |s, cx| s.run_item(i, cx))
                     .w_full()
                     .h(px(30.))
@@ -871,6 +970,7 @@ impl Shell {
                             .text_color(rgb(c.muted))
                     })
                     .child(label(title.clone()))
+                    .into_any_element()
             }));
         Some(
             div()

@@ -1103,17 +1103,18 @@ impl Shell {
                         "middle"
                     };
                     let (x, y) = local(e.position);
-                    s.input_for(doc, format!("{button} {doc} {x:.0} {y:.0} up"), cx);
+                    let flags = keyboard::flags(window, e.modifiers);
+                    s.input_for(doc, format!("{button} {doc} {x:.0} {y:.0} up {flags}"), cx);
                 }
                 return;
             }
             if s.pressed == Some(doc) {
                 s.pressed = None;
                 let (x, y) = local(e.position);
-                let modifier = if e.modifiers.control { " ctrl" } else { "" };
+                let flags = keyboard::flags(window, e.modifiers);
                 let clicks = e.click_count;
                 s.allow_page_copy(doc);
-                s.input_for(doc, format!("up {x} {y} {clicks}{modifier}"), cx);
+                s.input_for(doc, format!("up {x} {y} {clicks} {flags}"), cx);
                 if let Some(url) = s.panes.link.take() {
                     cx.notify();
                     if s.page_input() != Some(doc) || !s.page_bounds(window).contains(&e.position) {
@@ -1141,6 +1142,7 @@ impl Shell {
         view.when(hand, |view| view.cursor_pointer())
             .child(image(frame))
             .children(self.widget_view(doc, target))
+            .children(self.suggestion_menu(doc, w, h, cx))
             .when(
                 self.panes.link.is_some() && self.pressed == Some(doc),
                 |view| {
@@ -1182,20 +1184,21 @@ impl Shell {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                cx.listener(move |s, e: &MouseDownEvent, window, cx| {
                     if !s.viewing(doc) || s.frame_for(doc).is_none() {
                         return;
                     }
                     s.blur_pane_launcher();
                     s.mode = Mode::Read;
                     s.login_panel = None;
+                    s.suggestions = None;
                     s.focus_page();
                     s.panes.link = None;
                     s.pressed = Some(doc);
                     let (x, y) = local(e.position);
-                    let modifier = if e.modifiers.control { " ctrl" } else { "" };
+                    let flags = keyboard::flags(window, e.modifiers);
                     let clicks = e.click_count;
-                    s.input_for(doc, format!("down {x} {y} {clicks}{modifier}"), cx);
+                    s.input_for(doc, format!("down {x} {y} {clicks} {flags}"), cx);
                     cx.notify();
                 }),
             )
@@ -1203,13 +1206,14 @@ impl Shell {
             .on_mouse_up_out(MouseButton::Left, cx.listener(release))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                cx.listener(move |s, e: &MouseDownEvent, window, cx| {
                     let (x, y) = local(e.position);
                     s.blur_pane_launcher();
                     if e.modifiers.shift && s.document == Some(doc) {
                         s.show_menu(x, y, Default::default());
                     } else {
-                        s.input_for(doc, format!("right {doc} {x:.0} {y:.0} down"), cx);
+                        let flags = keyboard::flags(window, e.modifiers);
+                        s.input_for(doc, format!("right {doc} {x:.0} {y:.0} down {flags}"), cx);
                     }
                     cx.notify();
                 }),
@@ -1226,9 +1230,10 @@ impl Shell {
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                cx.listener(move |s, e: &MouseDownEvent, window, cx| {
                     let (x, y) = local(e.position);
-                    s.input_for(doc, format!("middle {doc} {x:.0} {y:.0} down"), cx);
+                    let flags = keyboard::flags(window, e.modifiers);
+                    s.input_for(doc, format!("middle {doc} {x:.0} {y:.0} down {flags}"), cx);
                 }),
             )
             .on_mouse_up(MouseButton::Middle, cx.listener(release))
@@ -1241,6 +1246,9 @@ impl Shell {
                 }
             }))
             .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {
+                if s.suggestions.take().is_some() {
+                    cx.notify();
+                }
                 let (x, y) = local(e.position);
                 if e.modifiers.control {
                     if s.document == Some(doc) {
@@ -1752,17 +1760,6 @@ impl Shell {
         let view = &mut side.view;
         let prior = view.current().map(|d| d.visit);
         let (doc, present) = match event {
-            Event::Queue {
-                document,
-                url,
-                text,
-            } if *document == old && expected == 0 => {
-                if let Ok(url) = web_url(url) {
-                    let visit = view.queue(&mut self.tree.browser, url, text)?;
-                    self.queued(visit, true, cx)?;
-                }
-                return Ok(true);
-            }
             Event::Title { document, title } if *document == old && expected == 0 => {
                 view.title(&mut self.tree.browser, title)?;
                 self.refresh()?;

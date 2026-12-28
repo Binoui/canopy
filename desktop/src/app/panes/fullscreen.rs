@@ -183,9 +183,9 @@ impl Shell {
     }
 
     fn enter_fullscreen(&mut self, document: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_private()
-            || !self.viewing(document)
+        if !self.viewing(document)
             || self.mode.overlay()
+            || self.is_private()
             || self.map_covers(document)
             || self.popup.is_some()
             || self.document_window(document) != window.window_handle()

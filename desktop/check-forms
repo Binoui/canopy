@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+key() { "$V" key "$@"; }
+write() { "$V" type "$1"; }
+settings() {
+    key ctrl+comma
+    key Down Down Down Down Down Down Down Down Down Down Down Down Down Down Return
+}
+open_window "$url/forms"
+expect Contact
+key ctrl+comma
+key Down Down Down Down Down Left Return Escape
+[[ $(cat "$profile/login-helper") == off ]]
+write Lisbon
+key Tab Tab Tab Tab
+write 438216
+key Tab
+write 4111111111111111
+key Tab
+write excluded
+key Return
+expect 'Sent Lisbon/_/_/_/438216/4111111111111111/excluded/_/_'
+grep -q Lisbon "$profile/forms.json"
+if grep -Eq '438216|4111111111111111|excluded' "$profile/forms.json"; then
+    echo 'FAIL saved a code, card number or excluded value'
+    exit 1
+fi
+echo 'PASS only eligible entries saved with password filling off'
+close_window
+open_window "$url/forms/again"
+expect Contact
+write Li
+expect 'Li/_/_/_/_/_/_/_/_'
+"$V" shot history window
+key Down Escape
+expect 'Li/_/_/_/_/_/_/_/_'
+"$V" click 415 197
+key Down Return
+expect 'Lisbon/_/_/_/_/_/_/_/_'
+load "http://127.0.0.1:$other/forms" Contact
+write Li
+key Down Return
+expect 'Sent Li/_/_/_/_/_/_/_/_'
+echo 'PASS history survived restart and stayed on its origin'
+settings
+key Down Down Return
+write 'Ada Lovelace'
+key Tab
+write 'ada@example.test'
+key Tab
+write '+33123456789'
+key Tab Tab Tab Tab Tab Tab
+write Paris
+"$V" shot editor window
+key Return
+"$V" shot contacts window
+grep -q 'ada@example.test' "$profile/forms.json"
+key Up Return Tab Return
+"$V" shot cleared window
+if grep -q Lisbon "$profile/forms.json"; then
+    echo 'FAIL retained form history'
+    exit 1
+fi
+grep -q 'ada@example.test' "$profile/forms.json"
+key Escape Escape
+close_window
+open_window "$url/forms/contact"
+expect Contact
+write Li
+key Down Return
+expect 'Sent Li/_/_/_/_/_/_/_/_'
+key Tab
+write Ad
+expect '_/Ad/_/_/_/_/_/_/_'
+"$V" shot suggestions window
+key Down Return
+expect '_/Ada Lovelace/ada@example.test/Paris/_/_/_/_/_'
+echo 'PASS contact survived clearing history and restart, filled only the shipping section'
+load "$url/forms/change" Contact
+key Tab
+write Ad
+"$V" click 420 309
+expect '_/Ada Lovelace/_/Paris/_/_/_/_/_'
+echo 'PASS mouse selection skipped a field hidden by the page during fill'
+settings
+key Return Escape Escape
+load "$url/forms/preserve" Contact
+write Dublin
+key Tab Tab
+write 'other@example.test'
+key shift+Tab
+write Ad
+key Down Return
+expect 'Dublin/Ada Lovelace/other@example.test/Paris/_/_/_/_/_'
+key Return
+expect 'Sent Dublin/Ada Lovelace/other@example.test/Paris/_/_/_/_/_'
+if grep -Eq 'Dublin|other@example.test' "$profile/forms.json"; then
+    echo 'FAIL saved entries with history disabled'
+    exit 1
+fi
+echo 'PASS contact fill preserved existing text with history disabled'
+close_window

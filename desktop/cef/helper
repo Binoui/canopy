@@ -31,6 +31,7 @@ if [[ ( ${1:-} == --canopy || ${1:-} == --private ) && -n ${CANOPY_INCOMING_DIR:
 fi
 if [[ ${1:-} == --private ]]; then
     audio=()
+    set -- "$@" --disable-chrome-login-prompt
     storage+=(--perms 0700 --dir /tmp/probe/profile)
 fi
 if [[ ( ${1:-} == --canopy || ${1:-} == --private || -z ${1:-} ) && -S ${CANOPY_GPU_DISPLAY:-} && -S /proc/self/fd/6 ]]; then

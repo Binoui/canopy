@@ -12,8 +12,10 @@ target_link_libraries(cef-page PRIVATE libcef_dll_wrapper "${CEF_LIB_RELEASE}" $
 set_target_properties(cef-page PROPERTIES BUILD_WITH_INSTALL_RPATH YES INSTALL_RPATH "$ORIGIN")
 
 set(FIELDS "${CMAKE_CURRENT_SOURCE_DIR}/../../src/login_fields.js")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FIELDS}")
+set(FORMS "${CMAKE_CURRENT_SOURCE_DIR}/form_fields.js")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FIELDS}" "${FORMS}")
 file(READ "${FIELDS}" LOGIN_FIELDS)
+file(READ "${FORMS}" FORM_FIELDS)
 configure_file(login_script.h.in login_script.h @ONLY)
 target_include_directories(cef-page PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 

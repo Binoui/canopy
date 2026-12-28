@@ -1,4 +1,5 @@
 pub(crate) mod data;
+mod forms;
 mod themes;
 
 use super::*;
@@ -15,6 +16,7 @@ pub(crate) struct Form {
     focus: Field,
     themes: Option<themes::Editor>,
     data: Option<data::Data>,
+    forms: Option<forms::Panel>,
     profiles: Vec<DiscoveredProfile>,
     providers: Vec<(String, ConfiguredProvider)>,
     permissions: Vec<(WebOrigin, SitePermissionEntry)>,
@@ -43,6 +45,7 @@ enum Field {
     ClearImages,
     Remember,
     BrowsingData,
+    Forms,
     Import(usize),
     Permission(usize),
 }
@@ -70,6 +73,8 @@ enum Choice {
     ClearImages,
     Remember,
     BrowsingData,
+    Forms,
+    Form(forms::Action),
     Import(usize),
     Revoke(usize),
     Data(data::Action),
@@ -104,6 +109,7 @@ impl Shell {
             focus: Field::Theme,
             themes: None,
             data: None,
+            forms: None,
             providers,
             profiles: import::discover_profiles(),
             permissions: self
@@ -200,6 +206,18 @@ impl Shell {
                 form.data = Some(data::Data::new(site));
             }
             Choice::Data(action) => self.data_action(action),
+            Choice::Forms => {
+                form.focus = Field::Forms;
+                form.forms = Some(forms::Panel::new());
+            }
+            Choice::Form(forms::Action::Back) => {
+                form.leave_part();
+            }
+            Choice::Form(action) => {
+                if let Some(panel) = &mut form.forms {
+                    panel.activate(action, &mut self.forms, dir)?;
+                }
+            }
             Choice::Remember => {
                 form.focus = Field::Remember;
                 self.tree
@@ -297,6 +315,14 @@ impl Shell {
         if matches!(&self.mode, Mode::Settings(form) if form.data.is_some()) {
             return self.data_key(event, cx);
         }
+        if let Mode::Settings(form) = &mut self.mode
+            && let Some(panel) = &mut form.forms
+        {
+            if let Some(action) = panel.key(event, self.forms.contacts().len(), cx) {
+                self.choose_setting(Choice::Form(action), cx);
+            }
+            return;
+        }
         if key.key == "escape" {
             return self.dismiss(cx);
         }
@@ -329,6 +355,7 @@ impl Shell {
                 ClearImages,
                 Remember,
                 BrowsingData,
+                Forms,
             ];
             fields.extend((0..form.profiles.len()).map(Import));
             fields.extend((0..form.permissions.len()).map(Permission));
@@ -392,6 +419,7 @@ impl Shell {
             PageWindows => Choice::PageWindows,
             Remember => Choice::Remember,
             BrowsingData => Choice::BrowsingData,
+            Forms => Choice::Forms,
             AgentWrites if matches!(name, "enter" | "space") => Choice::AgentWrites,
             AgentWrites => return,
             ImageSync if matches!(name, "enter" | "space") => Choice::ImageSync,
@@ -427,6 +455,9 @@ impl Shell {
         }
         if let Some(data) = &form.data {
             return data.panel(&self.clearing, cx);
+        }
+        if let Some(panel) = &form.forms {
+            return panel.render(&self.forms, form.error.as_deref(), cx);
         }
         let engine = self.search_engine.get();
         let search_title = match engine {
@@ -643,6 +674,13 @@ impl Shell {
                 Some("Remove cookies, cache, or site storage for one site or all sites."),
                 push("Clear browsing data…", Choice::BrowsingData, cx),
                 cx,
+            ))
+            .child(form.line(
+                Forms,
+                "Forms",
+                Some("Manage form history and contacts saved on this device."),
+                push("Manage forms", Choice::Forms, cx),
+                cx,
             ));
         if form.profiles.is_empty() {
             panel = panel.child(
@@ -766,6 +804,8 @@ impl Form {
             "Themes"
         } else if self.data.is_some() {
             "Browsing data"
+        } else if let Some(panel) = &self.forms {
+            panel.title()
         } else {
             "Settings"
         }
@@ -773,6 +813,13 @@ impl Form {
 
     /// Returns to the list of settings from one of its parts.
     pub(super) fn leave_part(&mut self) -> bool {
+        if let Some(panel) = &mut self.forms {
+            self.error = None;
+            if !panel.back() {
+                self.forms = None;
+            }
+            return true;
+        }
         self.themes.take().is_some() || self.data.take().is_some()
     }
 
@@ -879,6 +926,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
             Choice::Remember => "remember-pages",
             Choice::AgentWrites => "agent-writes",
             Choice::ImageSync => "image-sync",
+            Choice::Form(forms::Action::History) => "form-history",
             _ => "blocking",
         },
         cx,

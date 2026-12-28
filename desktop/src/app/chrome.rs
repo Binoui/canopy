@@ -18,6 +18,7 @@ pub(crate) mod reading;
 mod sessions;
 pub(crate) mod settings;
 mod start;
+pub(super) mod suggestions;
 pub(super) use sessions::{RailRow, SidebarItem};
 mod theme;
 pub(crate) mod vault;

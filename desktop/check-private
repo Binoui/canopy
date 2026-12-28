@@ -33,8 +33,8 @@ class Site(BaseHTTPRequestHandler):
         data = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/report":
             reports.put(json.loads(data))
-        elif self.path == "/login":
-            reports.put(["login", data.decode()])
+        elif self.path in ("/login", "/address"):
+            reports.put([self.path[1:], data.decode()])
         self.send_response(204)
         self.end_headers()
 
@@ -68,6 +68,7 @@ class Site(BaseHTTPRequestHandler):
 <button id="permission">Permission</button>
 <form method="post" action="/login"><input name="user"><input type="password" name="password">
 <button>Sign in</button></form>
+<form method="post" action="/address"><input name="city" autocomplete="address-level2"></form>
 <script>
 const [,stage,token] = location.pathname.split('/');
 document.title = stage + ' ' + token;
@@ -172,6 +173,7 @@ def clean():
     assert v("db", "SELECT count(*) FROM downloads").splitlines()[-1] == "0"
     assert command("sqlite3", "-readonly", run / "data/logins.sqlite3", "SELECT count(*) FROM items") == "0"
     assert not (run / "data/permissions.json").exists()
+    assert not (run / "data/forms.json").exists()
 
 
 def profile_released():
@@ -263,6 +265,10 @@ def exercise():
     assert reports.get(timeout=10) == ["permission", "denied"]
     click(private, 4)
     assert reports.get(timeout=10) == ["login", f"user={secret}&password={secret}"]
+    key(private, "Tab")
+    command("xdotool", "type", "--delay", "18", "--", secret)
+    key(private, "Return")
+    assert reports.get(timeout=10) == ["address", "city=" + secret]
     time.sleep(0.5)
     clean()
     key(main, "ctrl+q")
