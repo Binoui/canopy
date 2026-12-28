@@ -370,6 +370,17 @@ impl Shell {
         })
     }
 
+    fn choose_preview_page(&mut self, id: VisitId, cx: &mut Context<Self>) {
+        if self.pin_preview.as_ref().is_some_and(|p| {
+            self.pins.contains(p.scope) && self.preview_pages(p.scope).contains(&id)
+        }) {
+            self.jump_to_pin_page(id, cx);
+        } else {
+            self.hide_pin_preview();
+            cx.notify();
+        }
+    }
+
     pub(super) fn show_pin_preview(&mut self, key: PinKey, cx: &mut Context<Self>) {
         self.hide_pin_preview();
         let Pin::Scope(scope) = key else {
@@ -435,7 +446,7 @@ impl Shell {
                 };
                 let detail = name != page_name;
                 button(("preview-page", i), cx, move |s, cx| {
-                    s.jump_to_pin_page(id, cx)
+                    s.choose_preview_page(id, cx)
                 })
                 .h(px(if detail { 46. } else { 34. }))
                 .flex_shrink_0()
@@ -541,19 +552,21 @@ impl Shell {
         if let Some(preview) = &self.pin_preview
             && let Some(id) = preview.focus
         {
-            let pages = self.preview_pages(preview.scope);
-            if let Some(j) = pages.iter().position(|&page| page == id) {
-                if matches!(key, "up" | "down") {
+            if matches!(key, "enter" | "space") {
+                self.choose_preview_page(id, cx);
+                return true;
+            }
+            if matches!(key, "up" | "down") {
+                let pages = self.preview_pages(preview.scope);
+                if let Some(j) = pages.iter().position(|&page| page == id) {
                     let j = step(j, key == "up", pages.len());
                     let preview = self.pin_preview.as_mut().unwrap();
                     preview.focus = Some(pages[j]);
                     preview.scroll.scroll_to_item(j);
-                    return true;
+                } else {
+                    self.hide_pin_preview();
                 }
-                if matches!(key, "enter" | "space") {
-                    self.jump_to_pin_page(id, cx);
-                    return true;
-                }
+                return true;
             }
         }
         self.hide_pin_preview();
