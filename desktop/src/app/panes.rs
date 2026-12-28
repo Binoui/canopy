@@ -1,5 +1,5 @@
 use super::*;
-use canopy_desktop::page::{MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, Source};
+use canopy_desktop::page::{AuthOwner, MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, Source};
 use gpui::{AnyWindowHandle, Div};
 use split::{Layout, Split};
 use std::collections::HashMap;
@@ -874,7 +874,8 @@ impl Shell {
                             && !s.mode.overlay()))
                 {
                     s.dock(cx);
-                } else if s.map_in(true)
+                } else if s.auth.is_some()
+                    || s.map_in(true)
                     || s.panes.menu.is_some()
                     || s.has_window_reference()
                     || s.pair().is_some_and(|p| p.slots[1] == s.forest.current())
@@ -940,6 +941,59 @@ impl Shell {
                 },
             )
             .children(self.context_menu(window, cx))
+            .children(self.auth_dialog(window, cx))
+    }
+
+    pub(super) fn auth_window(&self, owner: AuthOwner) -> Option<AnyWindowHandle> {
+        if self.shutting_down
+            || self.mode.overlay()
+            || self
+                .fullscreen_document()
+                .is_some_and(|doc| owner != AuthOwner::Document(doc))
+        {
+            return None;
+        }
+        let third = self.third_visible() && self.panes.maximized.is_some();
+        let main_visible = !third || self.focused_reference().is_none();
+        let reference_visible = self.reference_visible() && !(third && main_visible);
+        let peer_visible = self.panes.maximized.is_none() && self.pair().is_some();
+        let detached = match owner {
+            AuthOwner::Request(request) => {
+                let pending = |load: &Option<Load>| {
+                    load.as_ref()
+                        .is_some_and(|l| l.id == request && l.attempt == Attempt::Issued)
+                };
+                if main_visible && pending(&self.loading) {
+                    self.detached_focused()
+                } else if peer_visible && pending(&self.panes.other.loading) {
+                    self.pair().is_some_and(|p| p.detached) && !self.detached_focused()
+                } else if reference_visible && pending(&self.panes.reference.as_ref()?.page.loading)
+                {
+                    self.has_window_reference()
+                } else {
+                    return None;
+                }
+            }
+            AuthOwner::Document(doc) => {
+                if let Some(popup) = &self.popup {
+                    return (popup.document == doc).then_some(self.main_window);
+                }
+                let visible = if Some(doc) == self.reference_doc() {
+                    reference_visible
+                } else {
+                    self.pages_visible()
+                        && ((main_visible && self.document == Some(doc) && self.loading.is_none())
+                            || (peer_visible && self.panes.other.doc == Some(doc)))
+                };
+                return (visible && !self.map_covers(doc)).then(|| self.document_window(doc));
+            }
+        };
+        (!self.map_in(detached)).then(|| {
+            self.panes
+                .window
+                .filter(|_| detached)
+                .unwrap_or(self.main_window)
+        })
     }
 
     pub(super) fn page_input(&self) -> Option<u32> {

@@ -258,7 +258,7 @@ impl Shell {
                 Ok(true)
             }
             // The link stays waiting. Opening it reports the failure or saves the download.
-            Event::Failed { request, .. }
+            Event::Failed { request, .. } | Event::PreloadAuth { request }
                 if self.background.loads.iter().any(|l| l.load.id == *request) =>
             {
                 self.background.crashed(*request);

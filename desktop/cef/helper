@@ -10,13 +10,13 @@ case "${1:-}" in
 esac
 display=()
 storage=()
-extensions=()
+browser=()
 audio=(--mute-audio)
 if [[ ${1:-} == --canopy || ${1:-} == --import-gtk || ${1:-} == --import-storage ]]; then
     [[ ${CANOPY_WEB_DIR:-} == /* && -d $CANOPY_WEB_DIR && ! -L $CANOPY_WEB_DIR ]] || exit 2
     if [[ ${1:-} == --canopy ]]; then
         audio=()
-        extensions=(--load-extension=/browsing-data)
+        browser=(--load-extension=/browsing-data --disable-chrome-login-prompt)
         storage+=(--ro-bind "$PWD/cef/browsing-data" /browsing-data)
     fi
     storage+=(--bind "$CANOPY_WEB_DIR" /tmp/probe/profile)
@@ -47,5 +47,5 @@ else
 fi
 exec linux/sandbox "$mode" "${display[@]}" "${storage[@]}" \
     --ro-bind "$PWD/target/cef/runtime" /app \
-    /app/cef-page "$@" "${extensions[@]}" "${graphics[@]}" --disable-features="$disabled" --disable-background-networking \
+    /app/cef-page "$@" "${browser[@]}" "${graphics[@]}" --disable-features="$disabled" --disable-background-networking \
     --disable-component-update --no-first-run --no-default-browser-check "${audio[@]}"
