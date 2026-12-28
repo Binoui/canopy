@@ -58,7 +58,6 @@ use tree::{Act, Change, Draft, HistoryTarget, LivePage, Target, Tree};
 use url::Url;
 
 const APP_ID: &str = "dev.binoui.canopy.gpui";
-const RAIL: f32 = 264.;
 const BAR: f32 = 44.;
 /// How much of the shell shows beside and below a page.
 const GUTTER: f32 = 8.;
@@ -274,6 +273,7 @@ impl Shell {
                 site_icons,
                 native: Default::default(),
                 favorites_scroll: gpui::ScrollHandle::new(),
+                sidebar_width: panes::SidebarWidth::load(&dir),
                 dir: (!private).then_some(dir),
                 appearance: window.appearance(),
                 replication,
@@ -302,7 +302,7 @@ impl Shell {
                 auth_keys: Default::default(),
                 closing: Vec::new(),
                 popup: None,
-                requested: (0, 0),
+                main_page_bounds: Bounds::default(),
                 tools: chrome::reading::Tools::default(),
                 menu: None,
                 mute: canopy::browser::MutePolicy::default(),
@@ -570,6 +570,7 @@ struct Shell {
     column: Column,
     mode: Mode,
     collapsed: bool,
+    sidebar_width: panes::SidebarWidth,
     shortcuts: launcher::Preferences,
     site_icons: SiteIcons,
     native: chrome::native::Native,
@@ -587,7 +588,7 @@ struct Shell {
     auth_keys: std::collections::HashSet<String>,
     closing: Vec<closing::Closing>,
     popup: Option<chrome::popup::Popup>,
-    requested: (u32, u32),
+    main_page_bounds: Bounds<Pixels>,
     tools: chrome::reading::Tools,
     menu: Option<chrome::menu::Menu>,
     mute: canopy::browser::MutePolicy,
@@ -2358,6 +2359,9 @@ impl Shell {
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
         cx.notify();
+        if key == "escape" && self.cancel_resize() {
+            return;
+        }
         // GPUI on X11 sends repeated key downs without setting is_held.
         if matches!(key, "enter" | "escape")
             && !self.dialog_keys.insert(key.to_owned())
@@ -2416,11 +2420,7 @@ impl Shell {
             }
             return self.page_key(event, window, cx);
         }
-        if key == "escape"
-            && (self.panes.float_box.cancel()
-                || self.cancel_resize()
-                || cx.stop_active_drag(window))
-        {
+        if key == "escape" && (self.panes.float_box.cancel() || cx.stop_active_drag(window)) {
             return;
         }
         if let Mode::Rename(_, input) | Mode::RenameSession(_, input) = &mut self.mode {
@@ -2924,8 +2924,7 @@ impl Render for Shell {
         self.prune_surfaces(cx);
         let bounds = self.page_bounds(window);
         let w = f32::from(bounds.size.width);
-        let h = f32::from(bounds.size.height);
-        self.requested = (w as u32, h as u32);
+        self.main_page_bounds = bounds;
         let local_headers = bounds.top() == Pixels::ZERO;
         let floating_only = self.reference_is_main();
         let content = div().size_full().overflow_hidden();
@@ -3027,6 +3026,7 @@ impl Render for Shell {
             .text_color(rgb(c.text))
             .on_key_down(cx.listener(Self::key))
             .on_drop(cx.listener(Self::drop_images))
+            .child(self.resize_events(cx))
             .when(!local_headers, |root| {
                 root.child(
                     self.toolbar(cx)
@@ -3037,7 +3037,7 @@ impl Render for Shell {
                 )
             })
             .child(surface)
-            .child(Self::rail_panel(!self.collapsed, cx))
+            .child(self.rail_panel(window, cx))
             .children(self.waiting_window(window, cx))
             .children(self.placement_menu(window, cx))
             .children(self.reading_panel(cx))

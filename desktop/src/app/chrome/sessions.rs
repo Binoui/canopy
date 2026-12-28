@@ -53,11 +53,12 @@ fn action(
 }
 
 #[derive(gpui::IntoElement)]
-struct RailBody(gpui::Entity<Shell>);
+struct RailBody(gpui::Entity<Shell>, Pixels);
 
 impl RenderOnce for RailBody {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.0.update(cx, |shell, cx| shell.rail(window, cx))
+        self.0
+            .update(cx, |shell, cx| shell.rail(self.1, window, cx))
     }
 }
 
@@ -709,16 +710,20 @@ impl Shell {
         .child(icon("more", 16., c.muted))
     }
 
-    fn favorites_row(&self, active: Option<TreeId>, cx: &mut Context<Self>) -> Div {
+    fn favorites_row(&self, active: Option<TreeId>, width: Pixels, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let items = self.favorites.items();
-        let overflow = items.len() > 4;
+        const TILE: f32 = 56.;
+        const GAP: f32 = 6.;
+        const MARGIN: f32 = 8.;
+        const STEP: f32 = TILE + GAP;
+        let overflow = px(items.len() as f32 * STEP - GAP + MARGIN * 2.) > width;
         let strip = row()
             .id("favorites")
             .flex_1()
             .min_w_0()
             .h(px(36.))
-            .gap(px(6.))
+            .gap(px(GAP))
             .overflow_x_scroll()
             .track_scroll(&self.favorites_scroll)
             .children(items.iter().enumerate().map(|(i, favorite)| {
@@ -730,7 +735,7 @@ impl Shell {
                 button(("favorite", i), cx, move |s, cx| {
                     s.open_favorite(&home, FavoriteIntent::Resume, cx);
                 })
-                .w(px(56.))
+                .w(px(TILE))
                 .h(px(36.))
                 .flex_shrink_0()
                 .justify_center()
@@ -764,14 +769,14 @@ impl Shell {
         row()
             .flex_shrink_0()
             .mb(px(8.))
-            .mx(px(8.))
-            .gap(px(6.))
+            .mx(px(MARGIN))
+            .gap(px(GAP))
             .when(overflow, |r| {
-                r.child(arrow("earlier-favorites", "back", 62., cx))
+                r.child(arrow("earlier-favorites", "back", STEP, cx))
             })
             .child(strip)
             .when(overflow, |r| {
-                r.child(arrow("later-favorites", "forward", -62., cx))
+                r.child(arrow("later-favorites", "forward", -STEP, cx))
             })
     }
 
@@ -795,7 +800,14 @@ impl Shell {
         })
     }
 
-    pub(in crate::app) fn rail_panel(visible: bool, cx: &Context<Self>) -> impl IntoElement {
+    pub(in crate::app) fn rail_panel(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let width = self.sidebar_width.effective(window.viewport_size().width);
+        let visible = !self.collapsed;
+        let divider = (visible && !cx.has_active_drag()).then(|| self.sidebar_divider(cx));
         let shell = cx.entity();
         let slide = SpringAnimation::new(SpringConfig::new(1600., 80., 1.)).to(visible);
         div()
@@ -805,15 +817,16 @@ impl Shell {
             .with_spring("rail-panel", slide, move |panel, phase| {
                 panel.when(phase.0 > 0., |panel| {
                     panel
-                        .left(px((phase.0 - 1.) * RAIL))
-                        .w(px(RAIL))
+                        .left(width * (phase.0 - 1.))
+                        .w(width)
                         .occlude()
-                        .child(RailBody(shell))
+                        .child(RailBody(shell, width))
+                        .when(phase.0 >= 1., |panel| panel.children(divider))
                 })
             })
     }
 
-    fn rail(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn rail(&self, width: Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let active = self.active().map(|t| t.id);
         let focus = self
@@ -937,7 +950,7 @@ impl Shell {
         let hidden = active.map_or(0, |tree| self.organization.hidden(&self.forest, tree).len());
         stack()
             .h_full()
-            .w(px(RAIL))
+            .w_full()
             .text_size(px(13.))
             .child(
                 row()
@@ -958,7 +971,7 @@ impl Shell {
                     .child(Self::collapse(cx)),
             )
             .when(!self.favorites.items().is_empty(), |r| {
-                r.child(self.favorites_row(active, cx))
+                r.child(self.favorites_row(active, width, cx))
             })
             .child(self.tab_list_target(list, cx))
             .when(!self.mode.overlay() && hidden > 0, |r| {

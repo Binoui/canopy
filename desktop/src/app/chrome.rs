@@ -449,7 +449,8 @@ impl Shell {
     /// The bar above anything that is not a pane: a screen, the map or a page still on its way.
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
-        let (mut start, width) = self.toolbar_start(div(), self.requested.0 as f32, cx);
+        let (mut start, width) =
+            self.toolbar_start(div(), f32::from(self.main_page_bounds.size.width), cx);
         if self.mode.screen() || self.map_in(false) {
             return self.screen_bar(start, cx);
         }

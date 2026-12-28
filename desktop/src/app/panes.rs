@@ -15,6 +15,8 @@ mod reference;
 use reference::Reference;
 mod resize;
 mod saved;
+mod sidebar;
+pub(super) use sidebar::SidebarWidth;
 mod split;
 
 const LINK_EDGE: f32 = 44.;
@@ -1340,9 +1342,9 @@ impl Shell {
         }
         let detached = self.is_detached(window);
         let side = if self.collapsed || detached {
-            GUTTER
+            px(GUTTER)
         } else {
-            RAIL
+            self.sidebar_width.effective(size.width)
         };
         let local = self.panes.enabled
             && self.pages_visible()
@@ -1355,9 +1357,9 @@ impl Shell {
             });
         let top = if detached || local { 0. } else { BAR };
         Bounds::new(
-            gpui::point(px(side), px(top)),
+            gpui::point(side, px(top)),
             gpui::size(
-                (size.width - px(side + GUTTER)).max(px(1.)),
+                (size.width - side - px(GUTTER)).max(px(1.)),
                 (size.height - px(top + GUTTER)).max(px(1.)),
             ),
         )
