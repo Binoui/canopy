@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CANOPY_BLOCKLISTS=""
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --size 1360x860 --seed empty "$@")
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+pins="$RUN/data/favorites.json"
+sessions="$RUN/data/sessions.json"
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+current() { sql 'SELECT current_id FROM session'; }
+visit_history() { sql 'SELECT id,parent_id,url FROM visits ORDER BY id'; }
+position() {
+    xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+    "$V" resize 1280 800
+}
+position
+"$V" open "$("$V" url Alpha)"
+a=$(current)
+"$V" key ctrl+d
+"$V" resize 740 700
+"$V" key ctrl+t
+"$V" drag 350 199 65 22
+jq -e --arg a "$a" 'length == 1 and .[0].anchor == $a' "$pins"
+"$V" key Escape
+position
+"$V" drag 110 117 64 22
+jq -e --arg a "$a" 'length == 2 and .[1].Tree == $a' "$pins"
+"$V" shot mixed window
+"$V" key shift+F6 alt+Right
+jq -e --arg a "$a" '.[0].Tree == $a and .[1].anchor == $a' "$pins"
+"$V" key Escape
+xdotool mousemove 70 62 mousedown 1 sleep .15 mousemove 164 62 sleep .2 key Escape mouseup 1
+jq -e --arg a "$a" '.[0].Tree == $a' "$pins"
+"$V" drag 70 62 164 62
+jq -e --arg a "$a" '.[1].Tree == $a' "$pins"
+echo 'PASS bookmark and tree drops, keyboard reordering, Escape and tile drag'
+
+"$V" open "$("$V" url Bravo)"
+b=$(current)
+"$V" open "$("$V" url Charlie)"
+c=$(current)
+before=$(visit_history)
+"$V" hover 500 350 0.3
+"$V" hover 130 62 0.8
+"$V" shot preview window
+[[ $(current) == "$c" ]]
+"$V" click 106 140
+[[ $(current) == "$a" ]]
+"$V" key ctrl+3
+[[ $(current) == "$c" ]]
+"$V" drag 110 117 130 62
+"$V" shot offer window
+"$V" key Escape
+jq -e 'all(.[];has("Tree"))' "$sessions"
+group() {
+    "$V" drag 110 117 130 62
+    "$V" key Home Return
+    jq -e --arg a "$a" --arg b "$b" '.[0].Group.trees == [$a,$b]' "$sessions"
+    jq -e --arg id "$(jq -r '.[0].Group.id' "$sessions")" '.[1].Session == $id' "$pins"
+    [[ $(current) == "$c" && $(visit_history) == "$before" ]]
+}
+group
+"$V" click 1191 758
+jq -e --arg a "$a" '.[1].Tree == $a' "$pins"
+jq -e 'all(.[];has("Tree"))' "$sessions"
+group
+"$V" drag 110 117 130 62
+jq -e --arg c "$c" '.[0].Group.trees[2] == $c' "$sessions"
+[[ $(current) == "$c" && $(visit_history) == "$before" ]]
+"$V" click 1191 758
+jq -e '.[0].Group.trees | length == 2' "$sessions"
+echo 'PASS grouping needs confirmation, filing keeps focus and Undo restores membership and pins'
+
+"$V" key shift+F6 Right Down Down Return
+[[ $(current) == "$b" ]]
+"$V" click 130 62
+"$V" shot session-map window
+"$V" key ctrl+f
+"$V" type Alpha
+"$V" key Return
+[[ $(current) == "$a" ]]
+"$V" drag 110 117 64 22
+jq -e --arg a "$a" '.[2].Tree == $a' "$pins"
+"$V" click 68 104
+"$V" shot tree-map window
+"$V" key ctrl+f
+"$V" type Bravo
+"$V" key Return
+[[ $(current) == "$a" ]]
+"$V" key Escape Escape
+"$V" click 68 104 right
+"$V" key End Return
+jq -e 'length == 2' "$pins"
+"$V" key ctrl+3
+[[ $(current) == "$c" ]]
+"$V" key shift+F6 Right Down Down Return
+[[ $(current) == "$b" ]]
+"$V" click 130 62
+"$V" key Escape
+"$V" click 130 62
+"$V" click 130 62
+[[ $(current) == "$b" && $(visit_history) == "$before" ]]
+"$V" key ctrl+shift+w
+[[ $(sql "SELECT place FROM tree_state WHERE root_id='$b'") == history ]]
+"$V" key ctrl+shift+t
+[[ $(current) == "$b" ]]
+"$V" key ctrl+shift+w
+"$V" quit
+"$V" start
+"$V" doctor
+position
+jq -e 'length == 2 and .[1].Session != null' "$pins"
+[[ $(sql "SELECT place FROM tree_state WHERE root_id='$b'") == history ]]
+"$V" click 130 62
+[[ $(current) == "$b" && $(visit_history) == "$before" ]]
+"$V" click 130 62 right
+"$V" key End Return
+jq -e 'length == 1 and .[0].home != null' "$pins"
+jq -e --arg a "$a" --arg b "$b" '.[0].Group.trees == [$a,$b]' "$sessions"
+[[ $(sql 'SELECT count(*) FROM bookmarks') == 1 && $(visit_history) == "$before" ]]
+echo 'PASS keyboard preview, map, close, reopen, restart and unpin keep the same visits'
+"$V" drag 135 117 64 22
+jq -e --arg id "$(jq -r '.[0].Group.id' "$sessions")" '.[1].Session == $id' "$pins"
+[[ $(current) == "$b" && $(visit_history) == "$before" ]]
+echo 'PASS dragging a folder pins the same session'
+
+"$V" quit
+jq --arg base "$("$V" url Overflow)" \
+    '. + [range(1;30) | {home: ($base + tostring), title: ("Overflow " + tostring)}]' \
+    "$pins" >"$RUN/mixed.json"
+mv "$RUN/mixed.json" "$pins"
+"$V" start
+"$V" doctor
+position
+"$V" drag 260 400 236 400
+jq -e '. == 240' "$RUN/data/sidebar-width.json"
+"$V" key shift+F6 End
+"$V" shot narrow-end window
+"$V" click 215 306 right
+"$V" key End Return
+jq -e 'length == 30 and .[-1].title == "Overflow 28"' "$pins"
+"$V" drag 236 400 396 400
+jq -e '. == 400' "$RUN/data/sidebar-width.json"
+"$V" shot wide window
+"$V" click 110 391
+[[ $(current) == "$c" && $(visit_history) == "$before" ]]
+echo 'PASS the last pin and ordinary tabs stay reachable at narrow and wide sizes'

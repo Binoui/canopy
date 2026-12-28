@@ -25,6 +25,17 @@ expect_current() {
     exit 1
 }
 position
+pins="$RUN/data/favorites.json"
+jq -e --arg a "$(sql "SELECT id FROM visits WHERE title LIKE 'Ask HN · %'")" \
+    --arg b "$(sql "SELECT id FROM visits WHERE title='canopy · Pull requests'")" \
+    'map(.Tree) == [$a,$b]' "$pins"
+"$V" shot imported-pins window
+for x in 185 70; do
+    "$V" click "$x" 62 right
+    "$V" key End Return
+done
+[[ ! -e "$pins" && $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 20 ]]
+echo 'PASS legacy pins keep their order and unpinning restores the original rows'
 "$V" shot sessions window
 sidebar="$RUN/data/sidebar.json"
 sessions="$RUN/data/sessions.json"
