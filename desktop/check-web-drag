@@ -129,7 +129,7 @@ const path = location.pathname;
 if (path === '/edge') zone.style.width = '60%';
 if (path === '/late-read') document.body.style.height = '200vh';
 if (path === '/fresh') document.title = 'Replaced';
-if (path === '/slow' || path === '/stall') payload = 'empty';
+const delay = path === '/slow' ? 180 : path === '/stall' ? 2400 : 0;
 for (const name of ['dragstart','dragenter','dragover','dragleave','drop','dragend']) {
   document.addEventListener(name, e => {
     const data = e.dataTransfer;
@@ -162,9 +162,10 @@ for (const name of ['dragstart','dragenter','dragover','dragleave','drop','drage
       if (name === 'dragenter') enters++;
       if (name === 'dragover') {
         overs++;
-        if (overs === 1 && (path === '/slow' || path === '/stall')) {
-          const until = performance.now() + (path === '/slow' ? 180 : 2400);
+        if (overs === 1 && delay) {
+          const until = performance.now() + delay;
           while (performance.now() < until) {}
+          payload = 'empty';
         }
         e.preventDefault();
         data.dropEffect = data.types.includes('Files') || data.types.includes('text/uri-list') ? 'copy' : 'move';
@@ -181,7 +182,7 @@ for (const name of ['dragstart','dragenter','dragover','dragleave','drop','drage
       document.title = [starts, ends, drops, data.dropEffect, payload, enters > 0 && overs > 0 && trusted].join(' ');
       if (path === '/' && starts === 1 && enters > 1) document.title = 'Repeated zone entry';
     }
-    if (name !== 'dragover') navigator.sendBeacon('/trace', JSON.stringify([path,name,e.target.id,data.dropEffect,drops,trusted]));
+    if (name !== 'dragover' || delay) navigator.sendBeacon('/trace', JSON.stringify([path,name,e.target.id,data.dropEffect,drops,trusted]));
   });
 }
 async function report(files, target) {
@@ -370,9 +371,10 @@ for kind in slow stall; do
     load "$base/$kind" Ready
     xdotool mousemove 390 120 mousedown 1 sleep .15 mousemove 470 120
     expect 'Dragging 1'
-    xdotool mousemove 870 180 sleep .05
-    if [[ $kind == slow ]]; then xdotool mousemove 390 120; fi
-    xdotool mouseup 1
+    return_to_card=()
+    if [[ $kind == slow ]]; then return_to_card=(mousemove 390 120); fi
+    xdotool mousemove 790 180 sleep .03 mousemove 830 180 sleep .03 mousemove 870 180 sleep .03 \
+        "${return_to_card[@]}" mouseup 1
     expect '1 1 0 none empty true'
     "$V" click 390 460
     expect Clicked
