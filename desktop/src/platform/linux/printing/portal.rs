@@ -18,6 +18,12 @@ const UNCONFIRMED: &str = "Print not confirmed. Check the printer first.";
 pub(super) type Properties = HashMap<String, OwnedValue>;
 type Failure<T> = Result<T, String>;
 
+enum Reply {
+    Response(u32, Properties),
+    Cancelled,
+    TimedOut,
+}
+
 fn fields(results: &mut Properties, name: &str) -> Option<Properties> {
     Properties::try_from(results.remove(name)?).ok()
 }
@@ -29,7 +35,7 @@ async fn ask<B: serde::Serialize + DynamicType>(
     body: &B,
     files: &Receiver<File>,
     dispatch: impl FnOnce(),
-) -> zbus::Result<Option<(u32, Properties)>> {
+) -> zbus::Result<Reply> {
     let bus = portal.connection();
     let sender = bus
         .unique_name()
@@ -55,7 +61,7 @@ async fn ask<B: serde::Serialize + DynamicType>(
         return Err(zbus::Error::Failure("The print service changed".into()));
     }
     if files.is_closed() {
-        return Ok(None);
+        return Ok(Reply::Cancelled);
     }
     dispatch();
     let started: zbus::Result<OwnedObjectPath> = portal.call(method, body).await;
@@ -67,7 +73,8 @@ async fn ask<B: serde::Serialize + DynamicType>(
             .next()
             .await
             .ok_or_else(|| zbus::Error::Failure("No portal response".into()))?;
-        response.body().deserialize().map(Some)
+        let (status, results) = response.body().deserialize()?;
+        Ok(Reply::Response(status, results))
     };
     let lost = async {
         owners.next().await;
@@ -75,14 +82,14 @@ async fn ask<B: serde::Serialize + DynamicType>(
     };
     let cancelled = async {
         let _ = files.recv().await;
-        Ok(None)
+        Ok(Reply::Cancelled)
     };
     let timeout = async {
         async_io::Timer::after(PATIENCE).await;
-        Err(zbus::Error::Failure("The print service timed out".into()))
+        Ok(Reply::TimedOut)
     };
     let result = cancelled.or(lost).or(answer).or(timeout).await;
-    if !matches!(result, Ok(Some(_))) {
+    if !matches!(result, Ok(Reply::Response(..))) {
         let _ = request.call_noreply("Close", &()).await;
     }
     result
@@ -103,7 +110,7 @@ async fn submit(
     let body = (parent, TITLE, Fd::from(&file), options);
     let mut dispatched = false;
     match ask(portal, "Print", "print", &body, files, || dispatched = true).await {
-        Ok(Some((0 | 1, _)) | None) => Ok(()),
+        Ok(Reply::Response(0 | 1, _) | Reply::Cancelled) => Ok(()),
         Err(error) if !dispatched => Err(format!(
             "Could not send the page to the print service. {error}"
         )),
@@ -152,10 +159,15 @@ pub(super) async fn run(
     let empty = HashMap::<&str, Value>::new;
     let body = (parent, TITLE, empty(), empty(), options);
     let mut results = match ask(&portal, "PreparePrint", "prepare", &body, &files, || {}).await {
-        Ok(Some((0, results))) => results,
-        Ok(Some((1, _)) | None) => return Ok(()),
-        Ok(Some((2, _))) => return Err("Nothing was sent to the printer.".into()),
-        Ok(Some(_)) => return Err("The print service returned an unknown response.".into()),
+        Ok(Reply::Response(0, results)) => results,
+        Ok(Reply::Response(1, _) | Reply::Cancelled) => return Ok(()),
+        Ok(Reply::TimedOut) => {
+            return Err("The print dialog timed out. Nothing was sent to the printer.".into());
+        }
+        Ok(Reply::Response(2, _)) => return Err("Nothing was sent to the printer.".into()),
+        Ok(Reply::Response(..)) => {
+            return Err("The print service returned an unknown response.".into());
+        }
         Err(error) => return Err(unavailable(error)),
     };
     let token = results.get("token").and_then(|v| u32::try_from(v).ok());
