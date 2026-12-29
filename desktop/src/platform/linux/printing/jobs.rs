@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const ACTIVATION: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Owner {
     pub generation: u64,
@@ -39,6 +41,15 @@ pub(crate) struct Prints {
 }
 
 impl Prints {
+    pub(super) fn watching(&mut self) -> bool {
+        self.gesture.take_if(|(_, at)| at.elapsed() >= ACTIVATION);
+        self.gesture.is_some() || !self.jobs.is_empty()
+    }
+
+    pub(super) fn contains(&self, job: Job) -> bool {
+        self.jobs.get(&job.id).is_some_and(|print| print.job == job)
+    }
+
     pub(super) fn activate(&mut self, owner: Owner) -> bool {
         if self
             .jobs
@@ -60,10 +71,7 @@ impl Prints {
 
     pub(super) fn open(&mut self, job: Job) -> Option<Receiver<File>> {
         let (_, at) = self.gesture.take_if(|(owner, _)| *owner == job.owner)?;
-        if at.elapsed() >= Duration::from_secs(5)
-            || self.jobs.len() >= 4
-            || self.jobs.contains_key(&job.id)
-        {
+        if at.elapsed() >= ACTIVATION || self.jobs.len() >= 4 || self.jobs.contains_key(&job.id) {
             return None;
         }
         let (file, files) = async_channel::bounded(1);
@@ -163,10 +171,13 @@ mod tests {
     fn only_a_recent_gesture_in_the_same_window_can_open_one_dialog() {
         let mut prints = Prints::default();
         let first = job(5, 1);
+        assert!(!prints.watching());
         assert!(prints.open(first).is_none());
         prints.gesture = Some((first.owner, Instant::now() - Duration::from_secs(6)));
+        assert!(!prints.watching());
         assert!(prints.open(first).is_none());
         prints.activate(first.owner);
+        assert!(prints.watching());
         for owner in [
             Owner {
                 document: 2,
@@ -184,9 +195,12 @@ mod tests {
             assert!(prints.open(Job { owner, ..first }).is_none());
         }
         let files = prints.open(first).unwrap();
+        assert!(prints.contains(first));
+        assert!(!prints.contains(job(6, first.id)));
         assert!(!prints.activate(first.owner));
         assert!(prints.open(job(5, 2)).is_none());
         assert_eq!(prints.end(first), Some(false));
+        assert!(!prints.watching());
         assert!(files.is_closed());
         assert!(prints.open(job(5, 2)).is_none());
     }

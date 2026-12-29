@@ -56,6 +56,9 @@ impl Shell {
     }
 
     pub(in crate::app) fn check_print(&mut self) {
+        if !self.prints.watching() {
+            return;
+        }
         let current = self
             .print_target()
             .and_then(|doc| self.print_owner(doc))
@@ -90,6 +93,9 @@ impl Shell {
             return self.cancel_print(document, id);
         };
         let job = Job { owner, id };
+        if self.prints.contains(job) {
+            return;
+        }
         let Some(files) = self.prints.open(job) else {
             return self.cancel_print(document, id);
         };
