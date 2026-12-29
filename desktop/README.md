@@ -16,9 +16,11 @@ Type an address and press **Enter**. Follow a link, press **Alt+Left**, then fol
 
 Click a drop-down list to see its choices. Click an option, or use the arrow keys and press **Enter**. Press **Esc** or click outside the list to close it.
 
-You can drag a card between targets on the same web page. Press **Esc** to cancel. Dragging page content to another pane or desktop app is unsupported.
+Drag a card between targets on the same web page. Press **Esc** to cancel. A drag can also stop if the page changes, stops responding or crosses into a separately rendered frame. You cannot drag page content to another pane or desktop app.
 
-In a regular window, drop local files on an upload zone or file input. Canopy offers files to the page only after you release the mouse. The site receives temporary copies with their original names. Folders and symbolic links are unsupported. If Chromium explicitly rejects the drop, Canopy tries to import the files as images. A site can accept a drop without displaying a result.
+In a regular window, drop local files on an upload zone or file input. Canopy offers the site temporary copies with their original names only after you release the mouse. Folders, symbolic links and targets that require moving the originals are unsupported. Private windows do not accept files.
+
+Drop an image on the sidebar to open it as a new page. Canopy also tries to import images when a page refuses a drop or Chromium tries to open the dropped file directly. A site can accept a drop without displaying a result.
 
 A page can show a message, ask a question or request text. The dialog names the site and covers only its page. Press **Tab** to move between controls, **Enter** to accept or **Esc** to cancel. A background page waits for your answer until you return to it.
 
@@ -169,7 +171,7 @@ Choose **Fit** or press **0** to see how the branches connect. The button then s
 
 **Drag a link**
 
-If the page accepts a dragged link, it handles the drop. Otherwise, drop the link inside its pane to choose **Left**, **Right**, **Float** or **Window**. You can click a choice or use the arrow keys and **Enter**. Press **Esc** to cancel. Dropping on a green edge opens the link on that side immediately. The new page belongs to the branch you dragged from.
+Drop a link on a green edge to open it on that side immediately, even when the site accepts links. Elsewhere in the pane, the site handles a link it accepts. If it refuses the link, choose **Left**, **Right**, **Float** or **Window**. Click a choice or use the arrow keys and **Enter**. Press **Esc** to cancel. The new page belongs to the branch you dragged from.
 
 **Keep a reference in view**
 
@@ -380,7 +382,7 @@ Run `desktop/check-native-history` to check link navigation, JavaScript history,
 
 Run `desktop/check-hard-refresh` to compare normal and hard reloads with a cacheable script. It also checks scroll position, visit identity, pane focus, form submissions and the leave prompt.
 
-Run `desktop/check-web-drag` with GTK 3 and PyGObject for card and link drags, cancellation, and external file drops. Use `desktop/check-web-drag --state` with the local CEF SDK to check delayed target feedback without a browser.
+Run `desktop/check-web-drag` with GTK 3 and PyGObject for card and link drags, cancellation, uploads, and image import on the sidebar and unhandled pages. Use `desktop/check-web-drag --state` with the local CEF SDK to check delayed target feedback without a browser.
 
 Run `desktop/check-page-drag` for sidebar drops, cancellation, title drags, and the **Move page…** menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
 
