@@ -101,6 +101,7 @@ impl Shell {
 
     pub(super) fn print_target(&self) -> Option<u32> {
         if self.widget.is_some()
+            || self.suggestions.is_some()
             || self.login_panel.is_some()
             || self.permissions.prompting()
             || self.form_question().is_some()
