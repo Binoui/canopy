@@ -1,4 +1,7 @@
+import json
+import os
 import sys
+from itertools import count
 from pathlib import Path
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
@@ -37,9 +40,12 @@ name = dbus.service.BusName(notifier, bus=bus, do_not_queue=True)
 notifications = Notifications(name, "/org/freedesktop/Notifications")
 portal_name = dbus.service.BusName("org.freedesktop.portal.Desktop", bus=bus, do_not_queue=True)
 location = "org.freedesktop.portal.Location"
+printing = "org.freedesktop.portal.Print"
+properties = "org.freedesktop.DBus.Properties"
 root = "/org/freedesktop/portal/desktop"
 mode = Path(sys.argv[2])
 sessions = {}
+tokens = count(100)
 
 
 class Session(dbus.service.Object):
@@ -55,7 +61,58 @@ class Request(dbus.service.Object):
         pass
 
 
+class PrintRequest(Request):
+    @dbus.service.method("org.freedesktop.portal.Request", in_signature="", out_signature="")
+    def Close(self):
+        print(json.dumps({"event": "closed"}), flush=True)
+        self.remove_from_connection()
+
+    def answer(self, status, results):
+        self.Response(status, results)
+        self.remove_from_connection()
+
+
+def print_request(sender, options):
+    path = f"{root}/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
+    return PrintRequest(portal_name, path), path
+
+
 class Portal(dbus.service.Object):
+    @dbus.service.method(properties, in_signature="ss", out_signature="v")
+    def Get(self, interface, name):
+        return dbus.UInt32(4)
+
+    @dbus.service.method(properties, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        return {"version": dbus.UInt32(4)}
+
+    @dbus.service.method(printing, in_signature="ssa{sv}a{sv}a{sv}", out_signature="o", sender_keyword="sender")
+    def PreparePrint(self, parent, title, settings, page, options, sender=None):
+        request, path = print_request(sender, options)
+        choice = json.loads(mode.read_text())
+        print(json.dumps({"event": "prepare", "parent": parent, "title": title, "modal": bool(options["modal"]),
+                          "selection": bool(options["has_selected_pages"])}), flush=True)
+        if choice["prepare"] is not None:
+            paper = dbus.Dictionary({"Width": 210.0, "Height": 297.0, "MarginTop": 10.0, "MarginBottom": 10.0,
+                                     "MarginLeft": 10.0, "MarginRight": 10.0,
+                                     "Orientation": choice.get("orientation", "portrait")}, signature="sv")
+            chosen = dbus.Dictionary(choice.get("settings", {}), signature="sv")
+            results = {"settings": chosen, "page-setup": paper, "token": dbus.UInt32(next(tokens))}
+            GLib.timeout_add(25, request.answer, choice["prepare"], {} if choice["prepare"] else results)
+        return path
+
+    @dbus.service.method(printing, in_signature="ssha{sv}", out_signature="o", sender_keyword="sender")
+    def Print(self, parent, title, fd, options, sender=None):
+        request, path = print_request(sender, options)
+        choice = json.loads(mode.read_text())
+        with os.fdopen(fd.take(), "rb") as source:
+            links = os.fstat(source.fileno()).st_nlink
+            pdf = mode.with_name(f"print-{options['token']}.pdf")
+            pdf.write_bytes(source.read())
+        print(json.dumps({"event": "submit", "title": title, "file": str(pdf), "links": links}), flush=True)
+        GLib.timeout_add(25, request.answer, choice.get("submit", 0), {})
+        return path
+
     @dbus.service.method(location, in_signature="a{sv}", out_signature="o", sender_keyword="sender")
     def CreateSession(self, options, sender=None):
         path = f"{root}/session/{sender[1:].replace('.', '_')}/{options['session_handle_token']}"
