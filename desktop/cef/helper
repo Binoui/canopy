@@ -43,7 +43,7 @@ elif [[ ${1:-} == --check-textures && -n ${WAYLAND_DISPLAY:-} ]]; then
     display=(--ro-bind "$socket" /tmp/probe/wayland-probe --setenv WAYLAND_DISPLAY wayland-probe)
 fi
 # Windowless Chromium exposes PaymentRequest but rejects show() as a background tab.
-disabled=WebPayments
+disabled=WebPayments,EnableOopPrintDrivers
 if (( ${#display[@]} )); then
     graphics=(--ozone-platform=wayland)
     disabled+=,Vulkan

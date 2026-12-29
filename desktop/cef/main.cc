@@ -25,6 +25,7 @@
 #include "page_text.h"
 #include "navigation.h"
 #include "permissions.h"
+#include "printing.h"
 #include "uploads.h"
 #include "worker.h"
 
@@ -205,7 +206,7 @@ class Page final : public CefClient,
     bool OnJSDialog(CefRefPtr<CefBrowser>, const CefString &origin, JSDialogType type, const CefString &message,
                     const CefString &initial, CefRefPtr<CefJSDialogCallback> callback, bool &suppress) override {
         const int doc = popup_document_ ? popup_document_ : navigation_.document();
-        if (!doc || closing_ || unseen_ || dialogs_.pending()) {
+        if (!doc || closing_ || unseen_ || dialogs_.pending() || printing_->choosing()) {
             suppress = true;
             return false;
         }
@@ -243,6 +244,18 @@ class Page final : public CefClient,
         CancelPointer();
         files_.open(mode_ == Mode::Browser && AcceptsInput() ? navigation_.document() : 0, mode, callback);
         return true;
+    }
+
+    CefRefPtr<CefPrintHandler> GetPrintHandler() override { return printing_->handler(); }
+
+    int BeginPrint() {
+        const int doc = popup_document_ ? popup_document_ : navigation_.document();
+        if ((mode_ != Mode::Browser && mode_ != Mode::Popup) || !doc || unseen_ || !AcceptsInput() ||
+            dialogs_.pending())
+            return 0;
+        CancelPointer();
+        LeaveFullscreen();
+        return doc;
     }
 
     CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return downloads_ ? this : nullptr; }
@@ -495,6 +508,7 @@ class Page final : public CefClient,
         if (frame->IsMain() && mode_ == Mode::Popup && !closing_) {
             InvalidateAuth();
             dialogs_.cancel();
+            printing_->leave(browser_);
             EndWidget();
             keyboard_ = {};
             popup_document_ = Navigation::next_document();
@@ -598,6 +612,7 @@ class Page final : public CefClient,
                 return true;
             CancelPointer();
             files_.cancel();
+            printing_->cancel();
             permissions_->cancel();
             // The initial about:blank can arrive after the foreground challenge.
             if (url != "about:blank")
@@ -606,6 +621,7 @@ class Page final : public CefClient,
         }
         if (mode_ == Mode::Popup) {
             InvalidateAuth();
+            printing_->cancel();
             return !url.starts_with("https://") && !url.starts_with("http://") && url != "about:blank";
         }
         return !url.starts_with("https://") && url != "about:blank" && !url.starts_with("blob:https://");
@@ -813,6 +829,7 @@ class Page final : public CefClient,
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         browser_ = browser;
         ++session_.live;
+        printing_->allow = [this] { return BeginPrint(); };
         if (mode_ == Mode::Browser || mode_ == Mode::Popup) {
             logins_ = new Logins;
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
@@ -852,6 +869,8 @@ class Page final : public CefClient,
         InvalidateAuth();
         dialogs_.cancel();
         files_.cancel();
+        printing_->leave(browser_);
+        printing_->allow = nullptr;
         if (blocker_)
             CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
         permissions_->document(0);
@@ -891,6 +910,7 @@ class Page final : public CefClient,
         InvalidateAuth();
         LeaveFullscreen();
         dialogs_.cancel();
+        printing_->crashed();
         fprintf(stderr, "CEF renderer terminated (%d) %s\n", code, reason.ToString().c_str());
         if (mode_ != Mode::Browser) {
             if (mode_ != Mode::Popup)
@@ -923,6 +943,7 @@ class Page final : public CefClient,
     void Retire() {
         InvalidateAuth();
         dialogs_.cancel();
+        printing_->cancel();
         LeaveFullscreen();
         if (closing_ || !browser_ || !downloads_->finish_before_close())
             return Close();
@@ -947,6 +968,7 @@ class Page final : public CefClient,
             CancelPointer();
             InvalidateAuth();
             dialogs_.cancel();
+            printing_->cancel();
             EndWidget();
             files_.cancel();
             if (downloads_)
@@ -1026,6 +1048,7 @@ class Page final : public CefClient,
             if (sscanf(line.c_str(), "load %d %n", &request, &offset) == 1 && request > 0) {
                 InvalidateAuth();
                 CancelPointer();
+                printing_->cancel();
                 navigation_.load(browser_, request, line.substr(offset));
             }
         } else if (mode_ == Mode::Browser && line.starts_with("desktop ")) {
@@ -1056,6 +1079,7 @@ class Page final : public CefClient,
             CancelPointer();
             InvalidateAuth();
             dialogs_.cancel();
+            printing_->cancel();
             EndWidget();
             files_.cancel();
             LeaveFullscreen();
@@ -1226,6 +1250,7 @@ class Page final : public CefClient,
     bool Stop(int request) {
         if (!navigation_.stop(browser_, request))
             return false;
+        printing_->cancel();
         InvalidateAuth();
         return true;
     }
@@ -1270,7 +1295,7 @@ class Page final : public CefClient,
     void Freeze(bool freeze, int token = 0) {
         if (!browser_ || closing_)
             return;
-        if (freeze && (Visible() || dialogs_.pending() || downloads_->pending() || navigation_.traversing() ||
+        if (freeze && (Visible() || dialogs_.pending() || printing_->active() || downloads_->pending() || navigation_.traversing() ||
                        browser_->IsLoading() || (audio_ && audio_->playing()))) {
             navigation_.notify("awake", token);
             return;
@@ -1530,6 +1555,7 @@ class Page final : public CefClient,
         CancelPointer();
         EndWidget();
         files_.cancel();
+        printing_->cancel();
         auto host = browser_->GetHost();
         ReleaseAuxiliaryButtons(*host);
         mouse_ = {};
@@ -1579,6 +1605,7 @@ class Page final : public CefClient,
         CancelPointer();
         InvalidateAuth();
         dialogs_.cancel();
+        printing_->leave(browser_);
         EndWidget();
         files_.cancel();
         LeaveFullscreen();
@@ -1614,6 +1641,7 @@ class Page final : public CefClient,
     std::atomic_uint auth_revision_{0};
     Dialogs dialogs_;
     FileChooser files_;
+    const CefRefPtr<Printing> printing_ = new Printing;
     Keyboard keyboard_;
     CefRefPtr<Permissions> permissions_ = new Permissions;
     const CefRefPtr<Downloads> downloads_ =
@@ -1872,12 +1900,29 @@ void Session::Dispatch(const std::string &line) {
         page->dialogs_.reply(document, request, std::string_view(line).substr(offset), page->navigation_);
         return;
     }
+    if (sscanf(line.c_str(), "print %d", &document) == 1) {
+        auto page = Focused();
+        if (page == active.get() && page && page->popup_)
+            page = page->popup_.get();
+        if (page && page->browser_ && page->BeginPrint() == document)
+            page->printing_->request(page->browser_->GetHost());
+        return;
+    }
+    if (sscanf(line.c_str(), "print-reply %d %d %n", &document, &request, &offset) == 2 && offset > 0) {
+        auto page = Focused();
+        if (page == active.get() && page && page->popup_)
+            page = page->popup_.get();
+        if (page && page->browser_)
+            page->printing_->reply(page->browser_, document, request, std::string_view(line).substr(offset));
+        return;
+    }
     if (sscanf(line.c_str(), "ask-close %d %d", &request, &document) == 2) {
         auto it = parked.find(document);
         auto page = it == parked.end() ? active : it->second;
         // A dialog stops the page's scripts, so it could not answer.
         if (!page->browser_ || page->closing_ || page->navigation_.document() != document || page->dialogs_.pending())
             return Navigation::closable(request);
+        page->printing_->cancel();
         page->Freeze(false);
         page->navigation_.ask_close(page->browser_, request);
         return;
@@ -2050,6 +2095,7 @@ void Session::Dispatch(const std::string &line) {
         page->Freeze(false);
         page->InvalidateAuth();
         page->CancelPointer();
+        page->printing_->cancel();
         page->navigation_.traverse(page->browser_, request, entry, consent == 1);
         return;
     }
@@ -2090,6 +2136,7 @@ void Session::Dispatch(const std::string &line) {
         page->restore_y_ = scroll;
         page->CancelPointer();
         page->InvalidateAuth();
+        page->printing_->cancel();
         page->navigation_.load(page->browser_, request, line.substr(offset),
                                hard ? Navigation::LoadMode::HardReload : Navigation::LoadMode::Reload);
         return;
