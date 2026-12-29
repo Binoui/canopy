@@ -1,5 +1,4 @@
 #!/usr/bin/env -S python3 -I
-"""Check file drops after typing on a private KWin session. See "Wayland drag check" in README.md."""
 
 from contextlib import contextmanager
 import ctypes

@@ -1,5 +1,4 @@
 #!/usr/bin/env -S python3 -I
-"""Check printing. See "Print checks" in README.md for the modes."""
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -47,6 +46,9 @@ PAGES = {
                "<script>getSelection().selectAllChildren(chosen)</script>",
 }
 PAGES["/keys"] = PAGES["/sheet"]
+PAGES["/next"] = PAGES["/other"] + """<script>
+    onload = () => requestAnimationFrame(() => requestAnimationFrame(() => navigator.sendBeacon('/next-painted')))
+</script>"""
 PAGES["/redirect-opener"] = PAGES["/opener"].replace("/receipt", "/redirect")
 WHOLE = {"dpi": 300, "paper": [2480, 3508], "area": [118, 118, 2244, 3272], "landscape": False, "pages": [], "selection": False}
 
@@ -501,9 +503,10 @@ def check_window(run):
             opened()
             drive("key", "ctrl+p")
             portal.quiet()
-            drive("open", origin + "/other")
+            drive("open", origin + "/next")
             portal.expect("closed")
             page("Other")
+            same(BEACONS.get(timeout=12), "/next-painted")
             printed = 0
             print("PASS A second request is ignored and navigation closes the dialog")
 
@@ -690,6 +693,9 @@ def check_dialog(run):
         assert monitor.poll() is None
         return re.findall(r"member=(PreparePrint|Print)\b", calls.read_text())
 
+    def responses():
+        return re.findall(r"member=Response\s+uint32 (\d+)", calls.read_text())
+
     with serve() as origin, private_bus(run):
         running = []
         calls = run / "methods.log"
@@ -706,6 +712,9 @@ def check_dialog(run):
             running.append(monitor)
             until(lambda: "NameAcquired" in calls.read_text(), "the private bus monitor")
             visit(origin + "/sheet", "Ready")
+            main, = subprocess.check_output([*display, "search", "--onlyvisible", "--all", "--pid",
+                                             (run / "canopy.pid").read_text().strip(), "--name", "Canopy"],
+                                            text=True).split()
             baseline = notice(shot("before-dialog"))
             expected = []
             for count, dismissal in ((1, "cancel"), (2, "escape")):
@@ -721,11 +730,11 @@ def check_dialog(run):
                 sleep(.4)
                 image = shot(f"after-{dismissal}")
                 pixels = notice(image)
-                responses = re.findall(r"member=Response\s+uint32 (\d+)", calls.read_text())
-                same(len(responses), count)
-                assert responses[-1] in (["1"] if dismissal == "cancel" else ["1", "2"]), responses
-                same(pixels == baseline, responses[-1] == "1")
-                if responses[-1] == "2" and shutil.which("tesseract"):
+                replies = responses()
+                same(len(replies), count)
+                assert replies[-1] in (["1"] if dismissal == "cancel" else ["1", "2"]), replies
+                same(pixels == baseline, replies[-1] == "1")
+                if replies[-1] == "2" and shutil.which("tesseract"):
                     crop = subprocess.check_output(["convert", image, "-gravity", "NorthEast", "-crop",
                                                     "430x55+10+50", "+repage", "-resize", "300%", "png:-"])
                     text = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "7"], input=crop)
@@ -733,12 +742,14 @@ def check_dialog(run):
                 expected.append("PreparePrint")
                 same(methods(), expected)
                 same(list(home.rglob("*.pdf")), [])
-                print(f"PASS {dismissal} returned {responses[-1]} without submission. Inspect {image}")
+                print(f"PASS {dismissal} returned {replies[-1]} without submission. Inspect {image}")
 
             for count, action in ((3, "shortcut"), (4, "button")):
                 if action == "shortcut":
                     drive("key", "ctrl+p")
                 else:
+                    subprocess.run([*display, "windowfocus", "--sync", main], check=True)
+                    same(subprocess.check_output([*display, "getwindowfocus", "-f"], text=True).strip(), main)
                     drive("click", "780", "390")
                 window, width, height = shown()
                 click(window, 85, 88)
@@ -750,9 +761,12 @@ def check_dialog(run):
                 assert not environment["CUPS_SERVER"].exists()
                 click(window, width - 55, height - 28)
                 page(f"Printed {count}")
+                until(lambda: not dialog(), "dialog dismissal")
                 until(lambda: output.exists() and output.read_bytes().rstrip().endswith(b"%%EOF"), "the whole PDF")
                 same(pdf(output), ALL)
                 expected += ["PreparePrint", "Print"]
+                until(lambda: len(responses()) >= len(expected), "the print service to confirm submission")
+                same(responses()[2:], ["0"] * (len(expected) - 2))
                 same(methods(), expected)
                 output.rename(home / f"{action}.pdf")
                 print(f"PASS The {action} saved the three print-only pages through GTK")
