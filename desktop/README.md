@@ -16,6 +16,10 @@ Type an address and press **Enter**. Follow a link, press **Alt+Left**, then fol
 
 Click a drop-down list to see its choices. Click an option, or use the arrow keys and press **Enter**. Press **Esc** or click outside the list to close it.
 
+You can drag a card between targets on the same web page. Press **Esc** to cancel. Dragging page content to another pane or desktop app is unsupported.
+
+In a regular window, drop local files on an upload zone or file input. Canopy offers files to the page only after you release the mouse. The site receives temporary copies with their original names. Folders and symbolic links are unsupported. If Chromium explicitly rejects the drop, Canopy tries to import the files as images. A site can accept a drop without displaying a result.
+
 A page can show a message, ask a question or request text. The dialog names the site and covers only its page. Press **Tab** to move between controls, **Enter** to accept or **Esc** to cancel. A background page waits for your answer until you return to it.
 
 If a site warns you about unsaved changes, choose **Stay** to keep editing. Choose **Leave** or **Reload** to continue. Closing a tab or a tree also warns you, and a page in the background opens first so you can see it. Quitting Canopy skips this warning.
@@ -47,7 +51,7 @@ Private windows have no sync, saved logins, form history, contact suggestions, b
 
 ### Add a note or an image
 
-Press **Ctrl+N** for a new tree or **Ctrl+T** for a new branch. Choose **Note**, **Image…** or **Paste image** under the address field. Drop image files on the window to import them. From a note, paste a screenshot with **Ctrl+V** to put it directly below the note.
+Press **Ctrl+N** for a new tree or **Ctrl+T** for a new branch. Choose **Note**, **Image…** or **Paste image** under the address field. Drop image files on the sidebar to import them directly. From a note, paste a screenshot with **Ctrl+V** to put it directly below the note.
 
 The first line names the note. Click the checkbox button to add a task. Click its marker to mark it done. The clock button shows recent edits on this computer. Click a link below the text to open a child page. Press **Ctrl+Alt+S** and select the note from the sidebar to read and write side by side.
 
@@ -165,7 +169,7 @@ Choose **Fit** or press **0** to see how the branches connect. The button then s
 
 **Drag a link**
 
-Drop a web link inside the reading area to choose **Left**, **Right**, **Float** or **Window**. You can click a choice or use the arrow keys and **Enter**. Press **Esc** to cancel. Dropping on a green edge opens the link on that side immediately. The new page belongs to the branch you dragged from.
+If the page accepts a dragged link, it handles the drop. Otherwise, drop the link inside its pane to choose **Left**, **Right**, **Float** or **Window**. You can click a choice or use the arrow keys and **Enter**. Press **Esc** to cancel. Dropping on a green edge opens the link on that side immediately. The new page belongs to the branch you dragged from.
 
 **Keep a reference in view**
 
@@ -375,6 +379,8 @@ Run `desktop/check-presentation` with Python Xlib to check for blank frames acro
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
 Run `desktop/check-hard-refresh` to compare normal and hard reloads with a cacheable script. It also checks scroll position, visit identity, pane focus, form submissions and the leave prompt.
+
+Run `desktop/check-web-drag` with GTK 3 and PyGObject for card and link drags, cancellation, and external file drops. Use `desktop/check-web-drag --state` with the local CEF SDK to check delayed target feedback without a browser.
 
 Run `desktop/check-page-drag` for sidebar drops, cancellation, title drags, and the **Move page…** menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
 
