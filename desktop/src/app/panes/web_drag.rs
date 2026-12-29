@@ -292,7 +292,8 @@ impl Shell {
     ) {
         let owner = window.window_handle();
         let position = window.mouse_position();
-        if self.is_private()
+        if !self.take_file_drop(window, cx)
+            || self.is_private()
             || files.paths().is_empty()
             || self.drop_blocked()
             || !self.viewing(document)

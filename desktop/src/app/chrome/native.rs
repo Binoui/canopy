@@ -145,10 +145,10 @@ impl Shell {
     pub(in crate::app) fn drop_images(
         &mut self,
         paths: &gpui::ExternalPaths,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_private() || self.drop_blocked() {
+        if !self.take_file_drop(window, cx) || self.is_private() || self.drop_blocked() {
             return;
         }
         self.import_dropped_images(paths, cx);

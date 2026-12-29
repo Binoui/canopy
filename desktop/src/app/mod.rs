@@ -6,6 +6,7 @@ mod cli;
 mod closing;
 mod column;
 mod favorites;
+mod file_drag;
 mod forms;
 mod history;
 mod imports;
