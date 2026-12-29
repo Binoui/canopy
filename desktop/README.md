@@ -220,13 +220,13 @@ Canopy plays sound through `pacat` on a PulseAudio or PipeWire Pulse server. If 
 
 ### Print pages
 
-Press **Ctrl+P** while a web page has keyboard focus, including in a split pane, separate window or popup. A website’s Print button opens the same system dialog. Choose a destination, paper and pages. If the page has selected text, you can print just the selection.
+Press **Ctrl+P** while a web page has keyboard focus, including in a split pane, separate window or popup. A website’s Print button opens the same system dialog. Choose a destination, paper and pages. Canopy can print selected text if the dialog offers **Selection**. The current GTK and KDE portal dialogs omit that option.
 
-A site can request one dialog within five seconds of a click or key press on that page. A receipt popup can use the opening click on its initial page. Redirects do not inherit the click. Canopy dismisses a pending dialog if the page navigates, closes or moves to another window, or if you open a browser overlay. A receipt that closes itself can finish sending an approved PDF.
+A site can request one dialog within five seconds of a click or key press on that page. A receipt popup opened from the main window can use that click on its initial page. Redirects do not inherit the click. Canopy dismisses a pending dialog if the page navigates, closes or moves to another window, or if you open a browser overlay. A receipt that closes itself can finish sending an approved PDF.
 
-**Cancel** closes the dialog quietly. Some systems give the same response for **Escape** and a dialog error. In that case Canopy says **Nothing was sent to the printer.** If you see **Print not confirmed**, check the printer before trying again. Canopy never retries automatically.
+**Cancel** closes the dialog quietly. After five minutes without a response, Canopy closes the dialog and tells you that nothing was sent. Some systems give the same response for **Escape** and a dialog error. In that case Canopy says **Nothing was sent to the printer.** If you see **Print not confirmed**, check the printer before trying again. Canopy never retries automatically.
 
-Printing needs `xdg-desktop-portal` and a backend with print support, such as `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`. On Wayland the compositor must support exporting the parent window via xdg-foreign. The job name is “Canopy page” to keep the page title and address out of the queue name.
+Printing needs `xdg-desktop-portal` and a backend with print support. Canopy interprets margins using GTK’s paper orientation rules. KDE margins are unverified. On Wayland the compositor must support exporting the parent window via xdg-foreign. The job name is “Canopy page” to keep the page title and address out of the queue name.
 
 ### Settings and privacy
 
@@ -454,7 +454,9 @@ Run `desktop/check-print` with a built desktop and helper, Python’s D-Bus and 
 | `--panes` | Split and detached panes, adjacent shortcuts, docking and quitting | Print portal and dialog |
 | `--dialog` | Desktop portal, GTK dialog, Cancel, Escape and two print-to-file jobs | None |
 
-`--dialog` needs `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `dbus-monitor`, `xdotool` and ImageMagick. It enables only GTK’s file backend. It checks the portal calls, the notice area after each dismissal and the print-only text and page count in each PDF. Inspect the saved screenshots for the wording after Escape. If Tesseract is installed the check also reads the notice. These modes do not exercise Wayland dialogs, KDE’s backend or physical printers.
+`--dialog` needs `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `gdbus`, `dbus-monitor`, `xdotool` and ImageMagick. It enables only GTK’s file backend. It checks the portal calls, the notice area after each dismissal and the print-only text and page count in each PDF. Inspect the saved screenshots for the wording after Escape. If Tesseract is installed the check also reads the notice.
+
+Only `--helper` tests selection printing, using a simulated dialog answer. The GTK dialog check prints whole pages. These modes do not exercise Wayland dialogs, KDE’s backend or physical printers.
 
 ### Wayland drag check
 
