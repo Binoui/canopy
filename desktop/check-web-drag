@@ -33,6 +33,11 @@ int main() {
     assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/7/drop-3/0/other.png"));
     assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/other.png"));
 
+    assert(std::string_view(DragOutcome({}, false)) == "cancelled");
+    assert(std::string_view(DragOutcome({}, true)) == "unconfirmed");
+    assert(std::string_view(DragOutcome(DRAG_OPERATION_NONE, true)) == "rejected");
+    assert(std::string_view(DragOutcome(DRAG_OPERATION_COPY, true)) == "dropped");
+
     DragTarget late(DRAG_OPERATION_MOVE);
     assert(late.enter());
     late.over(false);
@@ -122,6 +127,7 @@ input { left:40%; width:45% }
 let starts = 0, ends = 0, enters = 0, overs = 0, drops = 0, payload = '', trusted = true;
 const path = location.pathname;
 if (path === '/edge') zone.style.width = '60%';
+if (path === '/late-read') document.body.style.height = '200vh';
 if (path === '/fresh') document.title = 'Replaced';
 if (path === '/slow' || path === '/stall') payload = 'empty';
 for (const name of ['dragstart','dragenter','dragover','dragleave','drop','dragend']) {
@@ -180,13 +186,21 @@ for (const name of ['dragstart','dragenter','dragover','dragleave','drop','drage
 }
 async function report(files, target) {
   const f = files[0];
+  const count = files.length;
+  if (path === '/late-read') {
+    window.scrollBy(0, 100);
+    const until = performance.now() + 2400;
+    while (performance.now() < until) {}
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (!window.scrollY) throw new Error('Expected the page to scroll');
+  }
   const bytes = new Uint8Array(await f.arrayBuffer());
   if (f.type === 'image/png' && btoa(String.fromCharCode(...bytes)) !== 'PNG_DATA') {
     document.title = 'Wrong PNG bytes';
     return;
   }
   const content = f.type === 'image/png' ? bytes.slice(0,4).join('.') : new TextDecoder().decode(bytes);
-  document.title = [target, drops, files.length, f.name, content, trusted].join(' ');
+  document.title = [target, drops, count, f.name, content, trusted].join(' ');
 }
 picker.onchange = e => {
   trusted &&= e.isTrusted;
@@ -209,7 +223,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         print(event, flush=True)
         path, name, target, effect, drops, trusted = event
-        if not trusted or (name == "drop" and (path != "/" or target not in ["zone", "picker"])):
+        allowed = (path == "/" and target in ["zone", "picker"]) or (path == "/late-read" and target == "zone")
+        if not trusted or (name == "drop" and not allowed):
             (root / "unexpected-drop").write_text(str(event))
         if path == "/edge" and name == "dragend" and effect == "none" and not drops:
             (root / "edge-ended").touch()
@@ -362,6 +377,13 @@ for kind in slow stall; do
     "$V" click 390 460
     expect Clicked
 done
+load "$base/late-read" Ready
+before_read=$(staged)
+file_drag 370 870 180
+expect 'zone 1 1 a.png 137.80.78.71 true'
+[[ $(images) == 3 && $(sql 'select url from visits join session on current_id=id') == "$base/late-read" ]]
+[[ $(comm -13 <(printf '%s\n' "$before_read") <(staged) | grep -c .) == 1 ]]
+xdotool windowraise "$id" windowfocus "$id"
 load "$base/edge" Ready
 edge_parent=$(sql 'select current_id from session')
 "$V" drag 390 265 1260 180

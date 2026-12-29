@@ -5,6 +5,12 @@
 #include <string>
 #include <string_view>
 
+inline const char *DragOutcome(std::optional<cef_drag_operations_mask_t> operation, bool submitted) {
+    if (!operation)
+        return submitted ? "unconfirmed" : "cancelled";
+    return *operation == DRAG_OPERATION_NONE ? "rejected" : "dropped";
+}
+
 struct FileDelivery {
     std::string first_path;
     int response = 0;

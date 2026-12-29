@@ -1350,13 +1350,14 @@ class Page final : public CefClient,
                navigation_.can_read(navigation_.document());
     }
 
-    static void DragResult(int document, int id, std::optional<DragOperation> result, DragOrigin origin) {
+    static void DragResult(int document, int id, std::optional<DragOperation> result, DragOrigin origin,
+                           bool submitted = false) {
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "dragend");
         event->SetInt("document", document);
         event->SetInt("id", id);
         event->SetBool("files", origin == DragOrigin::Files);
-        event->SetString("outcome", !result ? "cancelled" : *result == DRAG_OPERATION_NONE ? "rejected" : "dropped");
+        event->SetString("outcome", DragOutcome(result, submitted));
         SendEvent(event);
     }
 
@@ -1420,12 +1421,13 @@ class Page final : public CefClient,
         drag_.reset();
         press_ = 0;
         mouse_.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;
+        const bool submitted = drag.delivery && entry_ != DragEntry::ChangedWidget && result != DRAG_OPERATION_NONE;
         if (!CanDrag() || drag.document != navigation_.document())
             result.reset();
         const bool entered = target_.entered();
         target_.leave();
         if (drag.delivery)
-            return DragResult(drag.document, drag.id, result, drag.origin);
+            return DragResult(drag.document, drag.id, result, drag.origin, submitted);
         auto op = result.value_or(DRAG_OPERATION_NONE);
         auto host = browser_->GetHost();
         drag.position.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;

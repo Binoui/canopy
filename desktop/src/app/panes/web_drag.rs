@@ -207,7 +207,8 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let unused_files = files && outcome != DragOutcome::Dropped;
+        let unused_files =
+            files && matches!(outcome, DragOutcome::Rejected | DragOutcome::Cancelled);
         let fallback = WebDrag::finish(&mut self.web_drag, document, id, outcome)
             .filter(|drag| drag.files_for(document) == files && self.visible_drop(drag, window, cx))
             .map(|drag| drag.phase);
@@ -478,7 +479,11 @@ mod tests {
             })
         ));
         assert!(WebDrag::finish(&mut active, 9, 21, DragOutcome::Rejected).is_none());
-        for outcome in [DragOutcome::Dropped, DragOutcome::Cancelled] {
+        for outcome in [
+            DragOutcome::Dropped,
+            DragOutcome::Unconfirmed,
+            DragOutcome::Cancelled,
+        ] {
             let mut active = released();
             assert!(WebDrag::finish(&mut active, 9, 21, outcome).is_none());
             assert!(WebDrag::finish(&mut active, 9, 21, DragOutcome::Rejected).is_none());

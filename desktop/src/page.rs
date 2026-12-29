@@ -200,6 +200,7 @@ pub enum AuthOwner {
 #[serde(rename_all = "lowercase")]
 pub enum DragOutcome {
     Dropped,
+    Unconfirmed,
     Rejected,
     Cancelled,
 }
