@@ -8,14 +8,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import socket
 import struct
 import subprocess
 import sys
-from threading import Thread
-from time import monotonic, sleep
+from threading import Lock, Thread
+from time import monotonic, monotonic_ns, sleep
 
 ROOT = Path(__file__).resolve().parent.parent
 DISPLAY = "canopy-check"
@@ -25,15 +26,18 @@ ENTRY, BETWEEN, TARGET = (1040, 185), (900, 185), (550, 180)
 KEY_CTRL, KEY_Q, KEY_R = 29, 16, 19
 PAGE = """<!doctype html><title>Drop</title>
 <style>
-    body { margin: 0; font: 24px sans-serif } .zone { height: 330px; display: grid; place-items: center }
+    body { margin: 0; font: 24px sans-serif } .zone { height: 330px; width: 50%; float: left; display: grid; place-items: center }
+    #blue { background: #ace } #orange { background: #fb5 }
+    @media(max-width:700px) { .zone { width: 100% } body.left #orange, body.right #blue { display: none } }
     a { position: absolute; top: 380px; left: 25px; width: 220px; height: 100px; background: #ddd }
 </style>
-<div class=zone>Drop here</div><a>Open beside</a>
+<div class=zone id=blue>Drop here</div><div class=zone id=orange>Enter here</div><a>Open beside</a>
 <script>
     let order = 0
     const emit = (name, data) => navigator.sendBeacon('/trace',
         JSON.stringify({ order: ++order, page: location.pathname, name, ...data }))
     document.title = location.pathname
+    document.body.className = location.pathname.slice(1)
     document.querySelector('a').href = `http://localhost:${location.port}/right`
     for (const name of ['click', 'keydown', 'dragenter', 'dragover', 'drop'])
         addEventListener(name, async event => {
@@ -42,7 +46,7 @@ PAGE = """<!doctype html><title>Drop</title>
                 event.preventDefault()
                 event.dataTransfer.dropEffect = 'copy'
             }
-            emit(name, { trusted: event.isTrusted, x: event.clientX, y: event.clientY, key: event.key })
+            emit(name, { zone: event.target.id, trusted: event.isTrusted, x: event.clientX, y: event.clientY, key: event.key })
             if (name === 'drop')
                 emit('files', { files: await Promise.all(files.map(async file => [file.name, await file.text()])) })
         })
@@ -86,7 +90,10 @@ class Site(BaseHTTPRequestHandler):
         self.wfile.write(PAGE.encode())
 
     def do_POST(self):
-        self.server.trace.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with self.server.lock, self.server.log.open("a") as log:
+            log.write(json.dumps(event) + "\n")
+            self.server.trace.append(event)
         self.send_response(204)
         self.end_headers()
 
@@ -103,7 +110,8 @@ def offer_file(run):
             gate.connect(str(run / "rt/file-list"))
             gate.sendall(b"?")
             assert gate.recv(1) == b"!"
-        data.set_uris([(run / "a card.txt").as_uri()])
+            data.set_uris([(run / "a card.txt").as_uri()])
+            gate.sendall(b"+")
 
     window = Gtk.Window(title=SOURCE)
     window.set_decorated(False)
@@ -223,6 +231,20 @@ def place_windows(bus, run):
                   None, None, 0, 5000, None)
 
 
+def check_protocol(trace, typed):
+    enter = next(i for i, line in enumerate(trace) if ".enter(" in line)
+    offer = re.search(r", 1040\.0+, 185\.0+, (wl_data_offer[#@]\d+)\)", trace[enter])
+    assert offer, trace
+    if typed:
+        key = next(i for i, line in enumerate(trace) if re.search(r"\.key\(.*?, 19, 1\)", line))
+        assert any("wl_pointer" in line and ".leave(" in line for line in trace[:key]), trace
+        assert key < enter and not any("wl_pointer" in line for line in trace[key:enter]), trace
+    drop = next(i for i, line in enumerate(trace) if ".drop(" in line)
+    motions = [line for line in trace[enter + 1:drop] if ".motion(" in line]
+    assert motions and re.search(r", 550\.0+, 180\.0+\)", motions[-1]), trace
+    assert any(offer.group(1) + ".finish(" in line for line in trace[drop + 1:]), trace
+
+
 class Check:
     def __init__(self, run, evidence, trace, gate, hands):
         self.run, self.evidence, self.trace, self.gate, self.hands = run, evidence, trace, gate, hands
@@ -243,16 +265,17 @@ class Check:
 
     def protocol(self):
         log = (self.run / "canopy.log").read_text(errors="replace").splitlines()
-        return [line for line in log if "wl_data_device#" in line and any(
-            f".{name}(" in line for name in ("enter", "motion", "leave", "drop"))]
+        return [line for line in log if re.search(
+            r"wl_(?:data_device[#@]\d+\.(?:enter|motion|leave|drop)|data_offer[#@]\d+\.finish"
+            r"|keyboard[#@]\d+\.key|pointer[#@]\d+\.(?:motion|leave))\(", line)]
 
-    def click(self, at, page):
+    def click(self, at, page, zone="blue"):
         start = len(self.trace)
         self.hands.move(at)
         self.hands.button(True)
         self.hands.button(False)
         event, = until(lambda: self.events(start, "click"), f"a click on {page}")
-        same((event["page"], event["trusted"]), (page, True))
+        same((event["page"], event["zone"], event["trusted"]), (page, zone, True))
         return event["x"], event["y"]
 
     def split(self):
@@ -264,18 +287,21 @@ class Check:
         until(lambda: any(row.endswith("/right") for row in self.query("SELECT url FROM visits")), "the second pane")
         sleep(1.5)
 
-    def drop(self, name, typed, list_first, fresh_motion=False):
-        self.click(ENTRY, "/right")
+    def drop(self, name, typed, list_first, fresh_motion=False, single=False):
+        self.click(ENTRY, "/left" if single else "/right", "orange")
         aim = self.click(TARGET, "/left")
+        seen = len(self.protocol())
+        self.hands.move((1360, 230), .2)
+        order = {"source": monotonic_ns()}
         if typed:
             start = len(self.trace)
             self.hands.key(KEY_R, True)
             self.hands.key(KEY_R, False)
             event, = until(lambda: self.events(start, "keydown"), "the typed key")
             same((event["page"], event["key"], event["trusted"]), ("/left", "r", True))
+            order["typed"] = monotonic_ns()
         before, copies, start = self.state(), self.copies(), len(self.trace)
-        seen = len(self.protocol())
-        self.hands.move((1360, 230), .2)
+        order["press"] = monotonic_ns()
         self.hands.button(True)
         self.hands.move((1330, 230), .2)
         self.hands.move((1290, 220), .2)
@@ -283,33 +309,45 @@ class Check:
         with self.gate.accept()[0] as channel:
             channel.settimeout(5)
             same(channel.recv(1), b"?")
-            entered = until(lambda: self.protocol()[seen:], "the drag to enter Canopy")
-            assert ".enter(" in entered[0] and "1040.0" in entered[0], entered
-            if list_first:
+            until(lambda: any(".enter(" in line for line in self.protocol()[seen:]), "the drag to enter Canopy")
+
+            def supply():
                 channel.sendall(b"!")
+                same(channel.recv(1), b"+")
+                order["supplied"] = monotonic_ns()
                 sleep(.8)
+
+            if list_first:
+                supply()
             self.hands.move(BETWEEN, .1)
             self.hands.move(TARGET, .2)
-            until(lambda: ".motion(" in (last := self.protocol()[-1]) and "550.0" in last and "180.0" in last,
-                  "the last motion")
+            until(lambda: any(re.search(r"wl_data_device[#@]\d+\.motion\(.*?, 550\.0+, 180\.0+\)", line)
+                              for line in self.protocol()[seen:]), "the last motion")
+            order["target"] = monotonic_ns()
             if not list_first:
-                channel.sendall(b"!")
-                sleep(.8)
+                supply()
         if fresh_motion:
             self.hands.move((560, 190), .1)
             self.hands.move(TARGET, .2)
+            order["fresh"] = monotonic_ns()
         same((self.events(start, "dragenter", "dragover", "drop"), self.copies()), ([], copies))
+        order["release"] = monotonic_ns()
         self.hands.button(False, 1.3)
+        if list_first or fresh_motion:
+            until(lambda: self.events(start, "files"), "the file bytes")
         pages = self.events(start, "dragenter", "dragover", "drop", "files")
         added = self.copies() - copies
-        record = {"events": pages, "protocol": self.protocol()[seen:], "copies": [path.name for path in added]}
+        record = {"events": pages, "protocol": self.protocol()[seen:], "copies": [path.name for path in added],
+                  "input_ns": order, "aim": aim}
         (self.evidence / f"{name.replace(' ', '-')}.json").write_text(json.dumps(record, indent=2))
+        check_protocol(record["protocol"], typed)
         same(self.state(), before)
         if list_first or fresh_motion:
             same({event["page"] for event in pages}, {"/left"})
-            dropped, = [event for event in pages if event["name"] == "drop"]
-            same((dropped["trusted"], (dropped["x"], dropped["y"])), (True, aim))
-            files, = until(lambda: self.events(start, "files"), "the file bytes")
+            same([event["name"] for event in pages], ["dragenter", "dragover", "drop", "files"])
+            for event in pages[:-1]:
+                same((event["zone"], event["trusted"], (event["x"], event["y"])), ("blue", True, aim))
+            files = pages[-1]
             same(files["files"], [["a card.txt", CONTENT]])
             copy, = added
             same(copy.read_text(), CONTENT)
@@ -325,7 +363,8 @@ def check(run):
     values = subprocess.check_output([os.environ["V"], "env"], text=True)
     settings = dict(line.split("=", 1) for line in values.splitlines())
     evidence, binary = Path(settings["EVIDENCE"]), settings["BIN"]
-    same((os.environ["XDG_RUNTIME_DIR"], os.environ["DISPLAY"][:2]), (str(run / "rt"), ":2"))
+    same(os.environ["XDG_RUNTIME_DIR"], str(run / "rt"))
+    assert re.fullmatch(r":2[0-9][0-9]", os.environ["DISPLAY"])
     subprocess.run([os.environ["V"], "quit"], check=True)
     for name in ("home", "cache", "config", "share"):
         (run / name).mkdir(exist_ok=True)
@@ -339,7 +378,8 @@ def check(run):
     private = dict(graphics, HOME=str(run / "home"), PATH="/usr/local/bin:/usr/bin:/bin", LANG="C.UTF-8",
                    XDG_RUNTIME_DIR=str(run / "rt"), XDG_CACHE_HOME=str(run / "cache"), XDG_SESSION_TYPE="wayland",
                    XDG_CONFIG_HOME=str(run / "config"), XDG_DATA_HOME=str(run / "share"), NO_AT_BRIDGE="1",
-                   DBUS_SESSION_BUS_ADDRESS=address)
+                   DBUS_SESSION_BUS_ADDRESS=address, DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={run}/rt/no-system-bus",
+                   CUPS_SERVER=str(run / "rt/no-cups"), GTK_PRINT_BACKENDS="file")
     client = dict(private, WAYLAND_DISPLAY=DISPLAY, GDK_BACKEND="wayland", CANOPY_SYNC_SECRET_STORE="file",
                   CANOPY_BLOCKLISTS="")
     canopy = [binary, "--data-dir", str(run / "data")]
@@ -357,6 +397,8 @@ def check(run):
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, socket.socket(socket.AF_UNIX) as gate:
         site.trace = []
+        site.lock = Lock()
+        site.log = evidence / "page-events.jsonl"
         Thread(target=site.serve_forever, daemon=True).start()
         gate.bind(str(run / "rt/file-list"))
         gate.listen(1)
@@ -386,6 +428,8 @@ def check(run):
                     until(lambda: any(event["page"] == "/left" for event in site.trace) or press(hands, site.trace),
                           "the page")
                     work = Check(run, evidence, site.trace, gate, hands)
+                    work.drop("single timely list after typing", typed=True, list_first=True, single=True)
+                    work.drop("single late list after typing", typed=True, list_first=False, single=True)
                     work.split()
                     work.drop("timely list", typed=False, list_first=True)
                     work.drop("late list", typed=False, list_first=False)
@@ -427,7 +471,8 @@ def main():
         return check(Path(os.environ["CANOPY_RUN"]))
     require()
     verify = ROOT / ".agents/skills/verify-canopy/scripts/canopy-verify"
-    os.environ["CANOPY_WAYLAND_CHECK"] = "inside"
+    os.environ.update(CANOPY_WAYLAND_CHECK="inside", DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent/canopy-bus",
+                      CUPS_SERVER="/nonexistent/canopy-cups", GTK_PRINT_BACKENDS="file", NO_AT_BRIDGE="1")
     os.execv(verify, [verify, "run", "--seed", "empty", "--size", "1600x1000", *sys.argv[1:], "--",
                       "python3", "-I", __file__])
 
