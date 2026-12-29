@@ -729,6 +729,7 @@ impl Shell {
                 cx.notify();
             }
             self.blur_keyboard();
+            self.dialog_keys.remove("p");
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();
             let dismissed = self.panes.menu.take().is_some() | self.menu.take().is_some();

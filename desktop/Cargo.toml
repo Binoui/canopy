@@ -40,6 +40,7 @@ url = "2"
 zeroize = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "raw_handle", "wayland"] }
 ash = "0.38"
 canopy = { path = "..", default-features = false, features = ["desktop-profile", "sync", "content-blocking"] }
 dirs = "6"

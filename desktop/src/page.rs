@@ -313,6 +313,20 @@ pub enum Event {
         id: u32,
         multiple: bool,
     },
+    Print {
+        document: u32,
+        id: u32,
+        selection: bool,
+    },
+    PrintFile {
+        id: u32,
+        #[serde(deserialize_with = "decimal")]
+        size: u64,
+    },
+    PrintEnd {
+        id: u32,
+        failed: bool,
+    },
     Download {
         #[serde(deserialize_with = "decimal")]
         id: u32,
@@ -853,6 +867,18 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn print_files_keep_exact_sizes_above_the_signed_integer_limit() {
+        let json = r#"{"event":"printfile","id":3,"size":"5368709120"}"#;
+        assert_eq!(
+            serde_json::from_str::<Event>(json).unwrap(),
+            Event::PrintFile {
+                id: 3,
+                size: 5 << 30,
+            }
+        );
     }
 
     #[test]

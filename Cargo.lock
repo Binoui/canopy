@@ -366,6 +366,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
+ "raw-window-handle",
  "serde",
  "serde_repr",
  "wayland-backend",
@@ -1090,6 +1091,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ash",
+ "ashpd 0.13.13",
  "async-channel",
  "async-io",
  "async-process",

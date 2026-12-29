@@ -310,6 +310,7 @@ impl Shell {
                 widget: None,
                 ended_widget: 0,
                 dialogs: Default::default(),
+                prints: Default::default(),
                 auth: None,
                 auth_keys: Default::default(),
                 closing: Vec::new(),
@@ -602,6 +603,7 @@ struct Shell {
     widget: Option<Update>,
     ended_widget: u32,
     dialogs: std::collections::HashMap<u32, chrome::dialogs::Dialog>,
+    prints: platform::printing::Prints,
     auth: Option<chrome::auth::SignIn>,
     auth_keys: std::collections::HashSet<String>,
     closing: Vec<closing::Closing>,
@@ -1458,6 +1460,25 @@ impl Shell {
         {
             self.fullscreen_changed(document, fullscreen, window, cx);
             return Ok(());
+        }
+        match event {
+            Event::Print {
+                document,
+                id,
+                selection,
+            } => {
+                self.print_started(document, id, selection, cx);
+                return Ok(());
+            }
+            Event::PrintFile { id, size } => {
+                self.print_ready(id, size);
+                return Ok(());
+            }
+            Event::PrintEnd { id, failed } => {
+                self.print_ended(id, failed);
+                return Ok(());
+            }
+            _ => {}
         }
         if let Event::Commit {
             previous: document, ..
@@ -2448,6 +2469,17 @@ impl Shell {
         }
         if ctrl && shift && !alt && key == "n" {
             return self.open_private(cx);
+        }
+        if ctrl
+            && !shift
+            && !alt
+            && key == "p"
+            && let Some(document) = self.print_target()
+        {
+            if self.dialog_keys.insert(key.to_owned()) && !event.is_held {
+                self.page.send(format!("print {document}"));
+            }
+            return;
         }
         if key == "escape" && !ctrl && !alt && self.widget.is_some() {
             return self.page_key(event, window, cx);

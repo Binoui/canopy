@@ -285,6 +285,7 @@ impl Shell {
         }
         self.ended_widget = 0;
         self.dialogs.clear();
+        self.prints.clear();
         self.auth = None;
         self.closing.clear();
         self.recovery_error(if restart {
