@@ -99,6 +99,7 @@ impl Shell {
         let Some(files) = self.prints.open(job) else {
             return self.cancel_print(document, id);
         };
+        self.focus_page();
         if self.fullscreen_document() == Some(document) {
             self.exit_fullscreen(true, cx);
         }

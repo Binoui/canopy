@@ -28,6 +28,7 @@ async fn ask<B: serde::Serialize + DynamicType>(
     token: &str,
     body: &B,
     files: &Receiver<File>,
+    dispatch: impl FnOnce(),
 ) -> zbus::Result<Option<(u32, Properties)>> {
     let bus = portal.connection();
     let sender = bus
@@ -56,6 +57,7 @@ async fn ask<B: serde::Serialize + DynamicType>(
     if files.is_closed() {
         return Ok(None);
     }
+    dispatch();
     let started: zbus::Result<OwnedObjectPath> = portal.call(method, body).await;
     let answer = async {
         if started?.as_str() != path {
@@ -99,8 +101,12 @@ async fn submit(
         ("token", Value::from(token)),
     ]);
     let body = (parent, TITLE, Fd::from(&file), options);
-    match ask(portal, "Print", "print", &body, files).await {
-        Ok(Some((0 | 1, _))) => Ok(()),
+    let mut dispatched = false;
+    match ask(portal, "Print", "print", &body, files, || dispatched = true).await {
+        Ok(Some((0 | 1, _)) | None) => Ok(()),
+        Err(error) if !dispatched => Err(format!(
+            "Could not send the page to the print service. {error}"
+        )),
         _ => Err(UNCONFIRMED.into()),
     }
 }
@@ -145,7 +151,7 @@ pub(super) async fn run(
     ]);
     let empty = HashMap::<&str, Value>::new;
     let body = (parent, TITLE, empty(), empty(), options);
-    let mut results = match ask(&portal, "PreparePrint", "prepare", &body, &files).await {
+    let mut results = match ask(&portal, "PreparePrint", "prepare", &body, &files, || {}).await {
         Ok(Some((0, results))) => results,
         Ok(Some((1, _)) | None) => return Ok(()),
         Ok(Some((2, _))) => return Err("Nothing was sent to the printer.".into()),
