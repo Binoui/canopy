@@ -319,11 +319,11 @@ pub enum Event {
         selection: bool,
     },
     PrintFile {
+        document: u32,
         id: u32,
-        #[serde(deserialize_with = "decimal")]
-        size: u64,
     },
     PrintEnd {
+        document: u32,
         id: u32,
         failed: bool,
     },
@@ -870,15 +870,13 @@ mod tests {
     }
 
     #[test]
-    fn print_files_keep_exact_sizes_above_the_signed_integer_limit() {
-        let json = r#"{"event":"printfile","id":3,"size":"5368709120"}"#;
+    fn print_files_identify_the_document_and_job() {
+        let json = r#"{"event":"printfile","document":7,"id":3}"#;
         assert_eq!(
             serde_json::from_str::<Event>(json).unwrap(),
-            Event::PrintFile {
-                id: 3,
-                size: 5 << 30,
-            }
+            Event::PrintFile { document: 7, id: 3 }
         );
+        assert!(serde_json::from_str::<Event>(r#"{"event":"printfile","id":3}"#).is_err());
     }
 
     #[test]

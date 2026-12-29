@@ -117,12 +117,6 @@ impl Transfers {
             }));
         };
         transfer.received = received;
-        let file = self.take(&id.to_string(), received)?;
-        Ok(Some(Finished::Save(transfer, file)))
-    }
-
-    pub(super) fn take(&self, name: &str, size: u64) -> Result<File> {
-        let path = self.incoming.path().join(name);
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -130,9 +124,9 @@ impl Transfers {
         fs::remove_file(&path)?;
         let file = file?;
         let meta = file.metadata()?;
-        ensure!(meta.is_file() && meta.nlink() == 0, "Invalid file");
-        ensure!(meta.len() == size, "Incomplete file");
-        Ok(file)
+        ensure!(meta.is_file() && meta.nlink() == 0, "Invalid download file");
+        ensure!(meta.len() == received, "Incomplete download file");
+        Ok(Some(Finished::Save(transfer, file)))
     }
 }
 

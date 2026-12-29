@@ -1,3 +1,5 @@
+pub(in crate::app) mod transport;
+
 use crate::app::Shell;
 use ashpd::WindowIdentifier;
 use async_channel::{Receiver, Sender};
@@ -355,9 +357,17 @@ impl Shell {
         true
     }
 
-    pub(crate) fn print_ready(&mut self, id: u32, size: u64) {
+    pub(crate) fn print_ready(&mut self, document: u32, id: u32) {
         let Some(run) = self.page.run() else { return };
-        let file = run.transfers.take(&format!("print-{id}"), size);
+        let file = transport::receive(&run.print_socket, document, id);
+        if self
+            .prints
+            .0
+            .get(&id)
+            .is_none_or(|print| print.document != document)
+        {
+            return;
+        }
         let Some(print) = self.prints.take_approved(id) else {
             return;
         };
@@ -369,7 +379,15 @@ impl Shell {
         }
     }
 
-    pub(crate) fn print_ended(&mut self, id: u32, failed: bool) {
+    pub(crate) fn print_ended(&mut self, document: u32, id: u32, failed: bool) {
+        if self
+            .prints
+            .0
+            .get(&id)
+            .is_none_or(|print| print.document != document)
+        {
+            return;
+        }
         if self.prints.end(id).is_some() && failed {
             self.notice("Could not print this page.".into());
         }

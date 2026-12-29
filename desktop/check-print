@@ -8,6 +8,9 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import signal
+import socket
+import fcntl
+import stat
 import struct
 import subprocess
 import sys
@@ -66,11 +69,11 @@ def until(ready, what, seconds=12):
     raise AssertionError(f"Timed out waiting for {what}")
 
 
-def pdf(path):
-    info = subprocess.check_output(["pdfinfo", path], text=True)
+def pdf(path, pass_fds=()):
+    info = subprocess.check_output(["pdfinfo", path], text=True, pass_fds=pass_fds)
     fields = dict(line.split(":", 1) for line in info.splitlines() if ":" in line)
     width, _, height = fields["Page size"].split()[:3]
-    text = subprocess.check_output(["pdftotext", path, "-"], text=True)
+    text = subprocess.check_output(["pdftotext", path, "-"], text=True, pass_fds=pass_fds)
     words = " ".join(text.split())
     return int(fields["Pages"]), float(width) > float(height), words
 
@@ -116,9 +119,14 @@ class Helper(Events):
         for path in (folder / "web", self.incoming):
             path.mkdir(mode=0o700)
         self.log = (folder / "helper.log").open("w+")
+        self.socket, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.socket.settimeout(3)
         self.process = subprocess.Popen(
-            [ROOT / "desktop/cef/helper", kind], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
+            ["bash", "-c", 'exec 7>&"$1"; if [[ $1 != 7 ]]; then fd=$1; exec {fd}>&-; fi; shift; exec "$@"', "helper", str(peer.fileno()),
+             ROOT / "desktop/cef/helper", kind], pass_fds=(peer.fileno(),),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
             env=dict(os.environ, CANOPY_WEB_DIR=folder / "web", CANOPY_INCOMING_DIR=self.incoming))
+        peer.close()
         self.request = 0
         Thread(target=self.read, daemon=True).start()
         self.send("resize 900 600")
@@ -150,12 +158,20 @@ class Helper(Events):
         self.send(f"print-reply {dialog['document']} {dialog['id']} {json.dumps(layout)}")
 
     def file(self, dialog):
-        event = self.expect("printfile", id=dialog["id"])
-        path = self.incoming / f"print-{dialog['id']}"
-        same(path.stat().st_size, int(event["size"]))
-        result = pdf(path)
-        path.unlink()
-        return result
+        self.expect("printfile", document=dialog["document"], id=dialog["id"])
+        packet, descriptors, flags, _ = socket.recv_fds(self.socket, 9, 2, socket.MSG_CMSG_CLOEXEC)
+        try:
+            same(packet, struct.pack("=II", dialog["document"], dialog["id"]))
+            same(flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC), 0)
+            fd, = descriptors
+            info = os.fstat(fd)
+            assert stat.S_ISREG(info.st_mode) and info.st_nlink == 0 and 5 <= info.st_size <= 512 << 20
+            same(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+            same(os.pread(fd, 5, 0), b"%PDF-")
+            return pdf(f"/proc/self/fd/{fd}", (fd,))
+        finally:
+            for fd in descriptors:
+                os.close(fd)
 
     def close(self):
         self.process.stdin.close()
@@ -197,6 +213,7 @@ def helper(kind):
         finally:
             run.process.kill()
             run.process.wait()
+            run.socket.close()
 
 
 def check_helper():

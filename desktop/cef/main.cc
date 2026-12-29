@@ -2216,8 +2216,10 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     const bool gpu = FrameRequest::Inherit() && !check_textures && (kind == Mode::Browser || kind == Mode::Fixture);
     const bool filtering = kind == Mode::Browser && Blocker::inherit();
     auto audio = kind == Mode::Browser ? Audio::inherit() : nullptr;
-    if (kind == Mode::Browser)
+    if (kind == Mode::Browser) {
         Capture::inherit();
+        Printing::inherit();
+    }
     if (!CefInitialize(args, settings, nullptr, nullptr))
         return CefGetExitCode();
     if (mode == "--import-storage") {

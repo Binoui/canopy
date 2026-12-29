@@ -2,7 +2,8 @@
 
 #include "navigation.h"
 
-#include <cerrno>
+#include <cstring>
+#include <sys/socket.h>
 #include <chrono>
 #include <fcntl.h>
 #include <functional>
@@ -12,10 +13,11 @@
 class Printing final : public CefBaseRefCounted {
     static constexpr int dpi = 300, max_edge = 200 * dpi, settle_ms = 10000;
 
-    static std::string path(int id) { return "/tmp/probe/incoming/print-" + std::to_string(id); }
+    static constexpr int socket = 7;
+    static inline bool connected = false;
 
     class Job final : public CefPrintHandler, public CefDevToolsMessageObserver {
-        enum class State { Preparing, Choosing, Rendering, Staging, Ended };
+        enum class State { Preparing, Choosing, Rendering, Ended };
 
       public:
         explicit Job(CefRefPtr<Printing> owner) : owner_(owner) {}
@@ -34,7 +36,7 @@ class Printing final : public CefBaseRefCounted {
         bool OnPrintDialog(CefRefPtr<CefBrowser>, bool selection, CefRefPtr<CefPrintDialogCallback> callback) override {
             owner_->requested_ = {};
             const int document = owner_->active() || !owner_->allow ? 0 : owner_->allow();
-            if (!document)
+            if (!connected || !document)
                 return false;
             static int next_id = 0;
             id_ = ++next_id;
@@ -55,11 +57,21 @@ class Printing final : public CefBaseRefCounted {
                         CefRefPtr<CefPrintJobCallback> callback) override {
             if (state_ != State::Rendering)
                 return false;
-            state_ = State::Staging;
-            registration_ = nullptr;
-            owner_->finished(this);
-            return CefPostTask(TID_FILE_USER_VISIBLE,
-                               base::BindOnce(&Job::Stage, CefRefPtr<Job>(this), pdf.ToString(), callback));
+            CefRefPtr<Job> keep(this);
+            if (!transfer(pdf)) {
+                End(true);
+            } else {
+                state_ = State::Ended;
+                registration_ = nullptr;
+                owner_->finished(this);
+                auto event = CefDictionaryValue::Create();
+                event->SetString("event", "printfile");
+                event->SetInt("document", document_);
+                event->SetInt("id", id_);
+                SendEvent(event);
+            }
+            callback->Continue();
+            return true;
         }
 
         void OnPrintReset(CefRefPtr<CefBrowser>) override {
@@ -67,7 +79,6 @@ class Printing final : public CefBaseRefCounted {
                 owner_->requested_ = {};
             Cancel();
             Fail(State::Rendering);
-            Fail(State::Staging);
         }
 
         void Crashed() { Fail(State::Rendering); }
@@ -168,59 +179,32 @@ class Printing final : public CefBaseRefCounted {
             return settings;
         }
 
-        static int64_t Copy(const std::string &from, const std::string &to) {
-            const int input = open(from.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-            if (input < 0)
-                return 0;
-            const int output = open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-            int64_t total = 0;
-            bool ok = output >= 0;
-            std::vector<char> buffer(1 << 20);
-            while (ok) {
-                const auto count = read(input, buffer.data(), buffer.size());
-                if (count < 0 && errno == EINTR)
-                    continue;
-                if (count <= 0) {
-                    ok = count == 0;
-                    break;
-                }
-                for (ssize_t done = 0; ok && done < count;) {
-                    const auto wrote = write(output, buffer.data() + done, count - done);
-                    if (wrote > 0)
-                        done += wrote;
-                    else
-                        ok = wrote < 0 && errno == EINTR;
-                }
-                total += count;
-            }
-            close(input);
-            if (output >= 0) {
-                ok = !close(output) && ok;
-                if (!ok)
-                    unlink(to.c_str());
-            }
-            return ok ? total : 0;
-        }
-
-        void Stage(std::string pdf, CefRefPtr<CefPrintJobCallback> callback) {
-            const auto size = Copy(pdf, path(id_));
-            CefPostTask(TID_UI, base::BindOnce(&Job::Staged, CefRefPtr<Job>(this), size, callback));
-        }
-
-        void Staged(int64_t size, CefRefPtr<CefPrintJobCallback> callback) {
-            if (state_ != State::Staging) {
-                unlink(path(id_).c_str());
-            } else if (!size) {
-                End(true);
-            } else {
-                state_ = State::Ended;
-                auto event = CefDictionaryValue::Create();
-                event->SetString("event", "printfile");
-                event->SetInt("id", id_);
-                event->SetString("size", std::to_string(size));
-                SendEvent(event);
-            }
-            callback->Continue();
+        bool transfer(const CefString &path) const {
+            const auto name = path.ToString();
+            int file = open(name.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+            if (file < 0)
+                return false;
+            int packet[] = {document_, id_};
+            iovec data{packet, sizeof packet};
+            alignas(cmsghdr) char control[CMSG_SPACE(sizeof file)]{};
+            msghdr message{};
+            message.msg_iov = &data;
+            message.msg_iovlen = 1;
+            message.msg_control = control;
+            message.msg_controllen = sizeof control;
+            auto rights = CMSG_FIRSTHDR(&message);
+            rights->cmsg_level = SOL_SOCKET;
+            rights->cmsg_type = SCM_RIGHTS;
+            rights->cmsg_len = CMSG_LEN(sizeof file);
+            memcpy(CMSG_DATA(rights), &file, sizeof file);
+            struct stat info{};
+            char magic[5];
+            bool sent = unlink(name.c_str()) == 0 && fstat(file, &info) == 0 && S_ISREG(info.st_mode) &&
+                        !info.st_nlink && info.st_size >= 5 && info.st_size <= (512 << 20) &&
+                        pread(file, magic, sizeof magic, 0) == sizeof magic && !memcmp(magic, "%PDF-", sizeof magic) &&
+                        sendmsg(socket, &message, MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof packet;
+            close(file);
+            return sent;
         }
 
         void End(bool failed) {
@@ -230,6 +214,7 @@ class Printing final : public CefBaseRefCounted {
             auto event = CefDictionaryValue::Create();
             event->SetString("event", "printend");
             event->SetInt("id", id_);
+            event->SetInt("document", document_);
             event->SetBool("failed", failed);
             SendEvent(event);
         }
@@ -255,6 +240,14 @@ class Printing final : public CefBaseRefCounted {
     IMPLEMENT_REFCOUNTING(Printing);
 
   public:
+    static void inherit() {
+        int type, domain;
+        socklen_t size = sizeof type;
+        connected = fcntl(socket, F_GETFD) == 0 && fcntl(socket, F_SETFD, FD_CLOEXEC) == 0 &&
+                    getsockopt(socket, SOL_SOCKET, SO_DOMAIN, &domain, &size) == 0 && domain == AF_UNIX &&
+                    getsockopt(socket, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type == SOCK_DGRAM;
+    }
+
     std::function<int()> allow;
 
     CefRefPtr<CefPrintHandler> handler() { return new Job(this); }

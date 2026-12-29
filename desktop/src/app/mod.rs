@@ -1470,12 +1470,16 @@ impl Shell {
                 self.print_started(document, id, selection, cx);
                 return Ok(());
             }
-            Event::PrintFile { id, size } => {
-                self.print_ready(id, size);
+            Event::PrintFile { document, id } => {
+                self.print_ready(document, id);
                 return Ok(());
             }
-            Event::PrintEnd { id, failed } => {
-                self.print_ended(id, failed);
+            Event::PrintEnd {
+                document,
+                id,
+                failed,
+            } => {
+                self.print_ended(document, id, failed);
                 return Ok(());
             }
             _ => {}
