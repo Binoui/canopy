@@ -229,13 +229,7 @@ impl Shell {
             Instant::now(),
             |frame| cx.drop_image(frame.image, None),
         );
-        if self
-            .web_drag
-            .as_ref()
-            .is_some_and(|d| self.page_input() != Some(d.document))
-        {
-            self.cancel_web_drag();
-        }
+        self.check_web_drag();
     }
 
     pub(super) fn paint(&mut self, frame: Update, cx: &mut Context<Self>) {

@@ -1011,6 +1011,10 @@ impl Shell {
     }
 
     pub(super) fn page_input(&self) -> Option<u32> {
+        self.input_document(false)
+    }
+
+    fn input_document(&self, allow_loading: bool) -> Option<u32> {
         if let Some(doc) = self.fullscreen_document() {
             return Some(doc).filter(|d| self.surfaces.live(*d).is_some());
         }
@@ -1025,7 +1029,7 @@ impl Shell {
                 self.document.filter(|doc| {
                     !self.map_covers(*doc)
                         && self.pages_visible()
-                        && self.loading.is_none()
+                        && (allow_loading || self.loading.is_none())
                         && Some(*doc) != self.reference_doc()
                 })
             })

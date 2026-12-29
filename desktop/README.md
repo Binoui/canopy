@@ -16,7 +16,7 @@ Type an address and press **Enter**. Follow a link, press **Alt+Left**, then fol
 
 Click a drop-down list to see its choices. Click an option, or use the arrow keys and press **Enter**. Press **Esc** or click outside the list to close it.
 
-Drag a card between targets on the same web page. Press **Esc** to cancel. A drag can also stop if the page changes, stops responding or crosses into a separately rendered frame. You cannot drag page content to another pane or desktop app.
+Drag a card between targets on the same web page. Press **Esc** to cancel. A drag can also stop if the page changes, stops responding or crosses into a separately rendered frame. You cannot drag page content to another pane or desktop app. Site popups do not support drags or file drops.
 
 In a regular window, drop local files on an upload zone or file input. Canopy offers the site temporary copies with their original names only after you release the mouse. Folders, symbolic links and targets that require moving the originals are unsupported. Private windows do not accept files.
 

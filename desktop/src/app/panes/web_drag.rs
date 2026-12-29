@@ -137,12 +137,9 @@ impl Shell {
         position: Point<Pixels>,
         window: &mut Window,
     ) -> Option<(u32, bool)> {
+        self.check_web_drag();
         let mut drag = self.web_drag.take_if(|d| d.held(document))?;
         let id = drag.id;
-        if self.page_input() != Some(document) || self.popup.is_some() {
-            self.page.send(format!("pointer {document} cancel {id}"));
-            return None;
-        }
         let link = match drag.phase {
             Phase::Dragging(link) => link,
             _ => None,
@@ -262,11 +259,16 @@ impl Shell {
     }
 
     pub(in crate::app) fn check_web_drag(&mut self) {
-        if let Some(drag) = &self.web_drag
-            && !matches!(drag.phase, Phase::Pressed)
-            && (self.drop_blocked()
-                || self.page_input() != Some(drag.document)
-                || self.page.generation != drag.generation)
+        let Some(drag) = &self.web_drag else { return };
+        let pressed = matches!(drag.phase, Phase::Pressed);
+        let blocked = if pressed {
+            self.popup.is_some()
+        } else {
+            self.drop_blocked()
+        };
+        if blocked
+            || self.page.generation != drag.generation
+            || self.input_document(pressed) != Some(drag.document)
         {
             self.cancel_web_drag();
         }

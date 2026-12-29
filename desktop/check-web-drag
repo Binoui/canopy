@@ -126,7 +126,26 @@ input { left:40%; width:45% }
 <script>
 let starts = 0, ends = 0, enters = 0, overs = 0, drops = 0, payload = '', trusted = true;
 const path = location.pathname;
-if (path === '/edge') zone.style.width = '60%';
+if (path === '/edge') {
+  zone.style.width = '60%';
+  const button = document.querySelector('button');
+  const sequence = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+  const events = [];
+  const report = url => navigator.sendBeacon(url, JSON.stringify([
+    document.visibilityState, events, starts, ends, drops
+  ]));
+  for (const name of sequence) {
+    button.addEventListener(name, e => {
+      events.push(e.isTrusted && e.button === 0 ? name : 'invalid');
+      if (name === 'mousedown') {
+        fetch('/edge-probe').then(response => {
+          if (response.ok) report('/edge-report');
+        });
+      }
+      if (name === 'click' || events.length > sequence.length) report('/edge-button');
+    });
+  }
+}
 if (path === '/late-read') document.body.style.height = '200vh';
 if (path === '/fresh') document.title = 'Replaced';
 const delay = path === '/slow' ? 180 : path === '/stall' ? 2400 : 0;
@@ -213,8 +232,23 @@ picker.onchange = e => {
 </script>""".replace(b"PNG_DATA", base64.b64encode(png))
 
 
+clicked = threading.Event()
+verified = threading.Event()
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/edge-probe":
+            (root / "edge-down").touch()
+            clicked.wait(5)
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/other":
+            (root / "edge-request").touch()
+            print("Waiting for the source click", flush=True)
+            if not verified.wait(30):
+                return self.send_error(504, "Missing source click")
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -225,6 +259,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path in ("/edge-button", "/edge-report"):
+            print(self.path, event, flush=True)
+            expected = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]
+            if event != ["visible", expected, 1, 1, 0]:
+                (root / "unexpected-click").write_text(str(event))
+            if self.path == "/edge-button":
+                clicked.set()
+            else:
+                (root / "edge-report").touch()
+                if not (root / "unexpected-click").exists():
+                    verified.set()
+            self.send_response(204)
+            self.end_headers()
+            return
         print(event, flush=True)
         path, name, target, effect, drops, trusted = event
         allowed = (path == "/" and target in ["zone", "picker"]) or (path == "/late-read" and target == "zone")
@@ -393,9 +441,37 @@ expect 'zone 1 1 a.png 137.80.78.71 true'
 xdotool windowraise "$id" windowfocus "$id"
 load "$base/edge" Ready
 edge_parent=$(sql 'select current_id from session')
+wait_for_edge() {
+    for _ in {1..80}; do
+        [[ ! -e "$RUN/$1" ]] || return 0
+        sleep .1
+    done
+    echo "Missing $1" >&2
+    exit 1
+}
+[[ ! -e $RUN/edge-request ]]
 "$V" drag 390 265 1260 180
+wait_for_edge edge-request
+wait_for_edge edge-ended
+[[ $(sql 'select current_id from session') == "$edge_parent" ]]
+xdotool mousemove 390 460 mousedown 1
+wait_for_edge edge-down
+xdotool mouseup 1
+wait_for_edge edge-report
+if [[ -e $RUN/unexpected-click ]]; then
+    cat "$RUN/unexpected-click" >&2
+    exit 1
+fi
 expect Other
 [[ $(sql 'select parent_id,url from visits join session on current_id=id') == "$edge_parent|$base/other" ]]
 [[ -e $RUN/edge-ended && ! -e $RUN/unexpected-drop && $(images) == 3 ]]
+edge_child=$(sql 'select current_id from session')
+"$V" key ctrl+alt+Left
+[[ $(sql 'select current_id from session') == "$edge_parent" ]]
+"$V" key ctrl+alt+Right
+[[ $(sql 'select current_id from session') == "$edge_child" ]]
+[[ $(sql "select count(*) from visits where url='$base/other'") == 1 ]]
+[[ ! -e $RUN/unexpected-click ]]
+echo 'PASS one trusted source click before the right pane responded'
 close_window
 echo 'PASS page drags, cancellation, re-entry, link, uploads and sidebar image import'
