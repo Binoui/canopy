@@ -25,6 +25,14 @@ int main() {
     assert(!file.feedback(DRAG_OPERATION_COPY));
     assert(file.feedback(DRAG_OPERATION_MOVE) == DRAG_OPERATION_NONE);
 
+    FileDelivery delivery{"/tmp/probe/uploads/7/drop-3/0/a file.png"};
+    assert(delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/7/drop-3/0/a file.png"));
+    assert(!delivery.matches(CEF_WOD_CURRENT_TAB, "/tmp/probe/uploads/7/drop-3/0/a file.png"));
+    assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/6/drop-3/0/a file.png"));
+    assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/7/drop-2/0/a file.png"));
+    assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/7/drop-3/0/other.png"));
+    assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/other.png"));
+
     DragTarget late(DRAG_OPERATION_MOVE);
     assert(late.enter());
     late.over(false);

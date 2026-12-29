@@ -2,6 +2,17 @@
 
 #include "include/internal/cef_types.h"
 #include <optional>
+#include <string>
+#include <string_view>
+
+struct FileDelivery {
+    std::string first_path;
+    int response = 0;
+
+    bool matches(cef_window_open_disposition_t disposition, std::string_view path) const {
+        return disposition == CEF_WOD_NEW_FOREGROUND_TAB && path == first_path;
+    }
+};
 
 class DragTarget {
     using Operation = cef_drag_operations_mask_t;

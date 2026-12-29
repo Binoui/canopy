@@ -466,6 +466,11 @@ class Page final : public CefClient,
     }
 
     void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser, int id, bool ok, const void *data, size_t size) override {
+        if (drag_ && drag_->delivery && id == drag_->delivery->response) {
+            if (ok)
+                return EndDrag(DRAG_OPERATION_COPY);
+            return EndDrag();
+        }
         if (page_text_.result(browser, navigation_, id, ok, data, size))
             return;
         if (id != picture_method_ && !links_.contains(id))
@@ -645,6 +650,18 @@ class Page final : public CefClient,
 
     bool OnOpenURLFromTab(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, const CefString &url,
                           WindowOpenDisposition disposition, bool gesture) override {
+        const auto address = url.ToString();
+        if (address.starts_with("file:")) {
+            if (drag_ && drag_->delivery && address.starts_with("file:///tmp/probe/uploads/") &&
+                address.find_first_of("?#") == std::string::npos) {
+                constexpr auto rules = static_cast<cef_uri_unescape_rule_t>(
+                    UU_SPACES | UU_URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS);
+                const auto path = CefURIDecode(address.substr(7), true, rules).ToString();
+                if (drag_->delivery->matches(disposition, path))
+                    EndDrag(DRAG_OPERATION_NONE);
+            }
+            return true;
+        }
         if (gesture && (mode_ == Mode::Browser || opener_))
             Queue(url, disposition);
         return true;
@@ -1322,6 +1339,7 @@ class Page final : public CefClient,
         CefRefPtr<CefDragData> data;
         CefMouseEvent position;
         std::optional<DragOperation> ready;
+        std::optional<FileDelivery> delivery;
         Drag(int id, int document, DragOrigin origin, CefRefPtr<CefDragData> data)
             : id(id), document(document), origin(origin), data(data) {}
     };
@@ -1370,6 +1388,31 @@ class Page final : public CefClient,
         DragMove(mouse, true);
     }
 
+    void CommitDrag() {
+        if (drag_->origin == DragOrigin::Page)
+            return EndDrag(drag_->ready);
+        std::vector<CefString> paths;
+        if (!CanDrag() || drag_->document != navigation_.document() ||
+            !drag_->data->GetFilePaths(paths) || paths.empty())
+            return EndDrag();
+        const int id = drag_->id;
+        drag_->ready.reset();
+        drag_->delivery.emplace(paths.front().ToString());
+        changed_widget_ = false;
+        auto host = browser_->GetHost();
+        host->DragTargetDrop(drag_->position);
+        if (!drag_ || drag_->id != id)
+            return;
+        if (changed_widget_)
+            return EndDrag();
+        const int response = host->ExecuteDevToolsMethod(0, "Page.getLayoutMetrics", nullptr);
+        if (drag_ && drag_->id == id) {
+            if (!response)
+                return EndDrag();
+            drag_->delivery->response = response;
+        }
+    }
+
     void EndDrag(std::optional<DragOperation> result = {}) {
         if (!drag_)
             return;
@@ -1381,6 +1424,8 @@ class Page final : public CefClient,
             result.reset();
         const bool entered = target_.entered();
         target_.leave();
+        if (drag.delivery)
+            return DragResult(drag.document, drag.id, result, drag.origin);
         auto op = result.value_or(DRAG_OPERATION_NONE);
         auto host = browser_->GetHost();
         drag.position.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;
@@ -1772,7 +1817,7 @@ void Session::ViewInput(std::string_view command, std::string_view args) {
             if (input.starts_with("edge ") && page->drag_->origin == Page::DragOrigin::Page)
                 page->EndDrag(DRAG_OPERATION_NONE);
             else if (input.starts_with("commit "))
-                page->EndDrag(page->drag_->ready);
+                page->CommitDrag();
         }
     } else if (command == "pointer" && (input.starts_with("move ") || input.starts_with("scroll ")))
         page->Input(std::string(input));
