@@ -207,7 +207,7 @@ impl Shell {
         self.map = None;
         self.menu = None;
         self.panes.menu = None;
-        self.panes.link = None;
+        self.cancel_web_drag();
         self.login_panel = None;
         self.pending_page = None;
         self.end_reading();

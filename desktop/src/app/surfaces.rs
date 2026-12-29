@@ -229,11 +229,12 @@ impl Shell {
             Instant::now(),
             |frame| cx.drop_image(frame.image, None),
         );
-        if let Some(doc) = self.pressed
-            && (!self.viewing(doc) || self.surfaces.live(doc).is_none())
+        if self
+            .web_drag
+            .as_ref()
+            .is_some_and(|d| self.page_input() != Some(d.document))
         {
-            self.pressed = None;
-            self.panes.link = None;
+            self.cancel_web_drag();
         }
     }
 

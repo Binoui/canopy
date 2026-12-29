@@ -1,4 +1,44 @@
 #!/usr/bin/env bash
+if [[ ${1:-} == --state ]]; then
+    set -euo pipefail
+    cd "$(dirname "$0")"
+    sdk=(target/cef/cef_binary_*/include)
+    test_bin=$(mktemp)
+    trap 'rm -f "$test_bin"' EXIT
+    clang++ -std=c++20 -I"${sdk[0]%/include}" -x c++ - -o "$test_bin" <<'CPP'
+#include "cef/drag.h"
+#include <cassert>
+
+int main() {
+    DragTarget card(DRAG_OPERATION_MOVE);
+    assert(card.enter());
+    assert(!card.feedback(DRAG_OPERATION_NONE));
+    card.over(false);
+    card.over(true);
+    assert(!card.feedback(DRAG_OPERATION_MOVE));
+    assert(card.feedback(DRAG_OPERATION_NONE) == DRAG_OPERATION_NONE);
+    assert(!card.feedback(DRAG_OPERATION_MOVE));
+
+    DragTarget file(DRAG_OPERATION_COPY);
+    assert(file.enter());
+    file.over(true);
+    assert(!file.feedback(DRAG_OPERATION_COPY));
+    assert(file.feedback(DRAG_OPERATION_MOVE) == DRAG_OPERATION_NONE);
+
+    DragTarget again(DRAG_OPERATION_EVERY);
+    assert(again.enter());
+    again.over(false);
+    again.leave();
+    assert(!again.feedback(DRAG_OPERATION_MOVE));
+    assert(again.enter());
+    again.over(true);
+    assert(!again.feedback(DRAG_OPERATION_NONE));
+    assert(again.feedback(DRAG_OPERATION_COPY) == DRAG_OPERATION_COPY);
+}
+CPP
+    "$test_bin"
+    exit
+fi
 source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS=""
 private_bus
