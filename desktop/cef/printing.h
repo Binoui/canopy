@@ -11,7 +11,7 @@
 #include <unistd.h>
 
 class Printing final : public CefBaseRefCounted {
-    static constexpr int dpi = 300, max_edge = 200 * dpi, settle_ms = 10000;
+    static constexpr int settle_ms = 10000;
 
     static constexpr int socket = 7;
     static inline bool connected = false;
@@ -29,7 +29,7 @@ class Printing final : public CefBaseRefCounted {
         void OnPrintSettings(CefRefPtr<CefBrowser>, CefRefPtr<CefPrintSettings> settings, bool defaults) override {
             if (!defaults)
                 return;
-            settings->SetDPI(dpi);
+            settings->SetDPI(300);
             settings->SetPrinterPrintableArea({2480, 3508}, {0, 0, 2480, 3508}, true);
         }
 
@@ -42,6 +42,7 @@ class Printing final : public CefBaseRefCounted {
             id_ = ++next_id;
             document_ = document;
             state_ = State::Choosing;
+            has_selection_ = selection;
             callback_ = callback;
             owner_->choosing_ = this;
             auto event = CefDictionaryValue::Create();
@@ -137,15 +138,21 @@ class Printing final : public CefBaseRefCounted {
                 End(true);
         }
 
-        static CefRefPtr<CefPrintSettings> Settings(std::string_view input) {
+        CefRefPtr<CefPrintSettings> Settings(std::string_view input) const {
             const auto value = CefParseJSON(input.data(), input.size(), JSON_PARSER_RFC);
             const auto reply = value ? value->GetDictionary() : nullptr;
             const auto paper = reply ? reply->GetList("paper") : nullptr;
             const auto area = reply ? reply->GetList("area") : nullptr;
             const auto pages = reply ? reply->GetList("pages") : nullptr;
             int box[6];
-            if (!paper || !area || !pages || paper->GetSize() != 2 || area->GetSize() != 4)
+            if (!paper || !area || !pages || paper->GetSize() != 2 || area->GetSize() != 4 ||
+                pages->GetSize() > 1024 || reply->GetType("dpi") != VTYPE_INT ||
+                reply->GetType("selection") != VTYPE_BOOL || reply->GetType("landscape") != VTYPE_BOOL)
                 return nullptr;
+            const auto dpi = reply->GetInt("dpi");
+            if (dpi < 72 || dpi > 9600)
+                return nullptr;
+            const int max_edge = 200 * dpi;
             for (size_t i = 0; i < 6; ++i) {
                 const auto &list = i < 2 ? paper : area;
                 const size_t at = i < 2 ? i : i - 2;
@@ -161,12 +168,13 @@ class Printing final : public CefBaseRefCounted {
             for (size_t i = 0; i < pages->GetSize(); ++i) {
                 const auto range = pages->GetList(i);
                 if (!range || range->GetSize() != 2 || range->GetType(0) != VTYPE_INT ||
-                    range->GetType(1) != VTYPE_INT || range->GetInt(0) < 0 || range->GetInt(1) < range->GetInt(0))
+                    range->GetType(1) != VTYPE_INT || range->GetInt(0) < 0 || range->GetInt(1) < range->GetInt(0) ||
+                    range->GetInt(1) >= 100000)
                     return nullptr;
                 ranges.emplace_back(range->GetInt(0), range->GetInt(1));
             }
             const bool selection = reply->GetBool("selection");
-            if (selection && !ranges.empty())
+            if (selection && (!has_selection_ || !ranges.empty()))
                 return nullptr;
             auto settings = CefPrintSettings::Create();
             settings->SetDPI(dpi);
@@ -224,7 +232,7 @@ class Printing final : public CefBaseRefCounted {
         CefRefPtr<CefRegistration> registration_;
         State state_ = State::Preparing;
         int document_ = 0, id_ = 0, method_ = 0;
-        bool settling_ = false;
+        bool has_selection_ = false, settling_ = false;
         IMPLEMENT_REFCOUNTING(Job);
     };
 

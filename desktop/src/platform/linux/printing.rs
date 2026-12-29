@@ -1,4 +1,7 @@
+mod layout;
 pub(in crate::app) mod transport;
+
+use layout::Layout;
 
 use crate::app::Shell;
 use ashpd::WindowIdentifier;
@@ -17,7 +20,6 @@ use zbus::{
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const TITLE: &str = "Canopy page";
-const DPI: f64 = 300.;
 const PATIENCE: Duration = Duration::from_secs(300);
 const UNCONFIRMED: &str = "Print not confirmed. Check the printer first.";
 
@@ -72,81 +74,8 @@ impl Prints {
     }
 }
 
-#[derive(Debug, PartialEq, serde::Serialize)]
-struct Layout {
-    paper: [i32; 2],
-    area: [i32; 4],
-    landscape: bool,
-    pages: Vec<[i32; 2]>,
-    selection: bool,
-}
-
 fn fields(results: &mut Properties, name: &str) -> Option<Properties> {
     Properties::try_from(results.remove(name)?).ok()
-}
-
-fn text<'a>(fields: &'a Properties, name: &str) -> Option<&'a str> {
-    fields.get(name)?.downcast_ref::<&str>().ok()
-}
-
-fn page_ranges(input: &str) -> Option<Vec<[i32; 2]>> {
-    let mut ranges = input
-        .split(',')
-        .map(|part| {
-            let (from, to) = part.split_once('-').unwrap_or((part, part));
-            let range = [from.trim().parse().ok()?, to.trim().parse().ok()?];
-            (range[0] >= 0 && range[0] <= range[1]).then_some(range)
-        })
-        .collect::<Option<Vec<[i32; 2]>>>()?;
-    ranges.sort_unstable();
-    ranges.dedup_by(|next, last| {
-        let joined = next[0] <= last[1].saturating_add(1);
-        if joined {
-            last[1] = last[1].max(next[1]);
-        }
-        joined
-    });
-    Some(ranges)
-}
-
-impl Layout {
-    fn new(settings: &Properties, page: &Properties) -> Option<Self> {
-        let length = |name: &str| {
-            let mm = page.get(name)?.downcast_ref::<f64>().ok()?;
-            let dots = (mm / 25.4 * DPI).round();
-            (0. ..=200. * DPI).contains(&dots).then_some(dots as i32)
-        };
-        let landscape = text(page, "Orientation").is_some_and(|name| name.contains("landscape"));
-        let mut paper = [length("Width")?, length("Height")?];
-        if landscape {
-            paper.reverse();
-        }
-        let [left, top, right, bottom] =
-            ["MarginLeft", "MarginTop", "MarginRight", "MarginBottom"].map(length);
-        let (left, top) = (left?, top?);
-        let area = [
-            left,
-            top,
-            paper[0] - left - right?,
-            paper[1] - top - bottom?,
-        ];
-        if area[2] <= 0 || area[3] <= 0 {
-            return None;
-        }
-        let (pages, selection) = match text(settings, "print-pages").unwrap_or("all") {
-            "all" => (Vec::new(), false),
-            "selection" => (Vec::new(), true),
-            "ranges" => (page_ranges(text(settings, "page-ranges")?)?, false),
-            _ => return None,
-        };
-        Some(Self {
-            paper,
-            area,
-            landscape,
-            pages,
-            selection,
-        })
-    }
 }
 
 async fn ask<B: serde::Serialize + DynamicType>(
@@ -253,7 +182,8 @@ async fn run(
     let (Some(token), Some(settings), Some(page)) = (token, settings, page) else {
         return Err("The print dialog failed.".into());
     };
-    let layout = Layout::new(&settings, &page).ok_or("These print settings are not supported.")?;
+    let layout = Layout::new(&settings, &page, selection)
+        .ok_or("These print settings are not supported.")?;
     if !approve(layout) {
         return Ok(());
     }
@@ -397,79 +327,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn properties<const N: usize>(fields: [(&str, Value<'_>); N]) -> Properties {
-        fields
-            .into_iter()
-            .map(|(name, value)| (name.into(), value.try_into().unwrap()))
-            .collect()
-    }
-
-    fn page(orientation: &str) -> Properties {
-        properties([
-            ("Width", 210f64.into()),
-            ("Height", 297f64.into()),
-            ("MarginLeft", 5f64.into()),
-            ("MarginTop", 10f64.into()),
-            ("MarginRight", 15f64.into()),
-            ("MarginBottom", 20f64.into()),
-            ("Orientation", orientation.to_owned().into()),
-        ])
-    }
-
-    #[test]
-    fn paper_turns_with_the_page_and_keeps_the_dialog_margins() {
-        let settings = Properties::new();
-        let portrait = Layout::new(&settings, &page("portrait")).unwrap();
-        assert_eq!(portrait.paper, [2480, 3508]);
-        assert_eq!(portrait.area, [59, 118, 2244, 3154]);
-        assert!(!portrait.landscape);
-        for name in ["landscape", "reverse_landscape", "reverse-landscape"] {
-            let turned = Layout::new(&settings, &page(name)).unwrap();
-            assert_eq!(turned.paper, [3508, 2480]);
-            assert_eq!(turned.area, [59, 118, 3272, 2126]);
-            assert!(turned.landscape);
-        }
-    }
-
-    #[test]
-    fn page_choice_follows_the_dialog_and_never_prints_unrequested_pages() {
-        let choose = |pages: &str, ranges: &str| {
-            let settings = properties([
-                ("print-pages", pages.to_owned().into()),
-                ("page-ranges", ranges.to_owned().into()),
-            ]);
-            Layout::new(&settings, &page("portrait")).map(|l| (l.pages, l.selection))
-        };
-        assert_eq!(choose("all", "0-1"), Some((vec![], false)));
-        assert_eq!(choose("selection", "0-1"), Some((vec![], true)));
-        assert_eq!(
-            choose("ranges", "9-11,0-2,4,2-3"),
-            Some((vec![[0, 4], [9, 11]], false))
-        );
-        for bad in ["", "3-1", "-1", "1-", "a", "0,,2", "99999999999"] {
-            assert_eq!(choose("ranges", bad), None, "{bad}");
-        }
-        assert_eq!(choose("current", ""), None);
-    }
-
-    #[test]
-    fn unusable_paper_is_refused() {
-        for (name, value) in [
-            ("Width", f64::NAN),
-            ("Width", 0.),
-            ("Height", -1.),
-            ("Height", 1e9),
-            ("MarginLeft", 200.),
-        ] {
-            let mut page = page("portrait");
-            page.insert(name.into(), value.into());
-            assert_eq!(Layout::new(&Properties::new(), &page), None, "{name}");
-        }
-        let mut incomplete = page("portrait");
-        incomplete.remove("MarginTop");
-        assert_eq!(Layout::new(&Properties::new(), &incomplete), None);
-    }
 
     #[test]
     fn one_dialog_opens_at_a_time_and_an_approved_print_allows_the_next() {

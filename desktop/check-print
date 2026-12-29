@@ -37,7 +37,7 @@ PAGES = {
     "/choice": "<title>Choice</title><p>first</p><p id=chosen>second</p><p>third</p>"
                "<script>getSelection().selectAllChildren(chosen)</script>",
 }
-WHOLE = {"paper": [2480, 3508], "area": [118, 118, 2244, 3272], "landscape": False, "pages": [], "selection": False}
+WHOLE = {"dpi": 300, "paper": [2480, 3508], "area": [118, 118, 2244, 3272], "landscape": False, "pages": [], "selection": False}
 
 
 class Site(BaseHTTPRequestHandler):
@@ -247,7 +247,7 @@ def check_jobs(helper, origin):
     same(helper.file(dialog), (1, True, "Paper 2"))
     print("PASS Page ranges and landscape paper follow the dialog")
 
-    for bad in ("cancel", "[]", json.dumps({**WHOLE, "paper": [0, 0]}), json.dumps({**WHOLE, "pages": [[2, 1]]}),
+    for bad in ("cancel", "[]", json.dumps({**WHOLE, "dpi": 0}), json.dumps({**WHOLE, "selection": True}), json.dumps({**WHOLE, "paper": [0, 0]}), json.dumps({**WHOLE, "pages": [[2, 1]]}),
                 json.dumps({**WHOLE, "area": [118, 118, 2480, 3508]}),
                 json.dumps({**WHOLE, "pages": [[0, 0]], "selection": True})):
         dialog = helper.print(sheet)
