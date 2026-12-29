@@ -4,6 +4,8 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
+import shutil
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -26,23 +28,37 @@ SHEET = """<style>
 </style>"""
 SHEETS = "".join(f"<p class=paper>Paper {n}</p>" for n in (1, 2, 3))
 OTHERS = SHEETS.replace("Paper", "Other")
-COUNT = "<script>let n = 0; onafterprint = () => document.title = 'Printed ' + ++n</script>"
+COUNT = """<script>
+    let n = 0; onafterprint = () => document.title = 'Printed ' + ++n
+    onkeydown = onkeyup = e => { if (location.pathname === '/keys' && e.key === 'p') navigator.sendBeacon('/leaked-' + e.type) }
+</script>"""
+BEACONS = Queue()
 PAGES = {
     "/sheet": f"<title>Ready</title>{SHEET}<button class=screen onclick='window.print()'>Screen</button>{SHEETS}{COUNT}",
     "/other": f"<title>Other</title>{SHEET}<button class=screen onclick='window.print()'>Screen</button>{OTHERS}{COUNT}",
+    "/automatic": "<title>Automatic</title><script>onload = () => setTimeout(() => {"
+                  "print(); document.title = 'Returned' }, 100)</script>",
+    "/redirect": "<script>onload = () => location.replace('/receipt')</script>",
     "/receipt": f"<title>Receipt</title>{SHEET}<p class=screen>Screen</p>{SHEETS}"
-                "<script>onload = () => setTimeout(() => { print(); close() })</script>",
+                "<script>onload = () => setTimeout(() => { print(); navigator.sendBeacon('/returned'); close() })</script>",
     "/opener": f"<title>Opener</title>{SHEET}<button class=screen "
                "onclick=\"open('/receipt', '', 'popup,width=500,height=400')\">Open</button>",
     "/choice": "<title>Choice</title><p>first</p><p id=chosen>second</p><p>third</p>"
                "<script>getSelection().selectAllChildren(chosen)</script>",
 }
+PAGES["/keys"] = PAGES["/sheet"]
+PAGES["/redirect-opener"] = PAGES["/opener"].replace("/receipt", "/redirect")
 WHOLE = {"dpi": 300, "paper": [2480, 3508], "area": [118, 118, 2244, 3272], "landscape": False, "pages": [], "selection": False}
 
 
 class Site(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_POST(self):
+        BEACONS.put(self.path)
+        self.send_response(204)
+        self.end_headers()
 
     def do_GET(self):
         page = PAGES.get(self.path)
@@ -58,6 +74,7 @@ def serve():
         Thread(target=site.serve_forever, daemon=True).start()
         yield f"http://127.0.0.1:{site.server_port}"
         site.shutdown()
+        assert BEACONS.empty(), BEACONS.get_nowait()
 
 
 def until(ready, what, seconds=12):
@@ -73,6 +90,8 @@ def pdf(path, pass_fds=()):
     info = subprocess.check_output(["pdfinfo", path], text=True, pass_fds=pass_fds)
     fields = dict(line.split(":", 1) for line in info.splitlines() if ":" in line)
     width, _, height = fields["Page size"].split()[:3]
+    short, long = sorted([float(width), float(height)])
+    assert abs(short - 595) < 3 and abs(long - 842) < 3, fields["Page size"]
     text = subprocess.check_output(["pdftotext", path, "-"], text=True, pass_fds=pass_fds)
     words = " ".join(text.split())
     return int(fields["Pages"]), float(width) > float(height), words
@@ -80,6 +99,10 @@ def pdf(path, pass_fds=()):
 
 ALL = (3, False, "Paper 1 Paper 2 Paper 3")
 OTHER = (3, False, "Other 1 Other 2 Other 3")
+
+
+def receipt():
+    same(BEACONS.get(timeout=12), "/returned")
 
 
 def same(actual, expected):
@@ -122,10 +145,12 @@ class Helper(Events):
         self.socket, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.socket.settimeout(3)
         self.process = subprocess.Popen(
-            ["bash", "-c", 'exec 7>&"$1"; if [[ $1 != 7 ]]; then fd=$1; exec {fd}>&-; fi; shift; exec "$@"', "helper", str(peer.fileno()),
+            ["bash", "-c", 'exec 7>&"$1"; if [[ $1 != 7 ]]; then fd=$1; exec {fd}>&-; fi; shift; exec "$@"',
+             "helper", str(peer.fileno()),
              ROOT / "desktop/cef/helper", kind], pass_fds=(peer.fileno(),),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
-            env=dict(os.environ, CANOPY_WEB_DIR=folder / "web", CANOPY_INCOMING_DIR=self.incoming))
+            env=dict(PATH="/usr/local/bin:/usr/bin:/bin", HOME=folder, LANG="C.UTF-8",
+                     CANOPY_WEB_DIR=folder / "web", CANOPY_INCOMING_DIR=self.incoming))
         peer.close()
         self.request = 0
         Thread(target=self.read, daemon=True).start()
@@ -204,7 +229,8 @@ def kill(pid, argument):
 
 @contextmanager
 def helper(kind):
-    cache = Path.home() / ".cache"
+    cache = ROOT / ".cache"
+    cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache, prefix="canopy-print-") as folder:
         run = Helper(Path(folder), kind)
         try:
@@ -214,6 +240,7 @@ def helper(kind):
             run.process.kill()
             run.process.wait()
             run.socket.close()
+            run.log.close()
 
 
 def check_helper():
@@ -258,7 +285,10 @@ def check_jobs(helper, origin):
     dialog = helper.print(sheet)
     helper.reply(dialog, {**WHOLE, "pages": [[40, 50]]})
     helper.expect("printend", id=dialog["id"], failed=True)
-    print("PASS A page range outside the document reports a failed print")
+    dialog = helper.print(sheet)
+    helper.reply(dialog)
+    same(helper.file(dialog), ALL)
+    print("PASS A page range outside the document fails and the next print succeeds")
 
     dialog = helper.print(sheet)
     helper.send(f"load 90 {origin}/other")
@@ -402,7 +432,7 @@ def check_window(run):
         page(f"Printed {printed}")
 
     with serve() as origin, private_bus(run):
-        visit(origin + "/sheet", "Ready")
+        visit(origin + "/keys", "Ready")
         drive("key", "ctrl+p")
         ended()
         keyboard("shot", "missing-portal", "window")
@@ -415,9 +445,21 @@ def check_window(run):
             finish()
             portal.quiet(1.2)
             keyboard("keyup", "p", "ctrl")
-            print("PASS Holding Ctrl+P opens one dialog and submits one PDF")
+            drive("key", "ctrl+p")
+            opened()
+            finish()
+            portal.quiet()
+            assert BEACONS.empty(), BEACONS.get_nowait()
+            print("PASS Holding Ctrl+P opens once, consumes the release and permits an immediate retry")
 
-            portal.choose(orientation="landscape", settings={"print-pages": "ranges", "page-ranges": "2"})
+            for key in ("ctrl+f", "F6", "F2", "Menu", "ctrl+l", "ctrl+comma"):
+                keyboard("key", key)
+                drive("key", "ctrl+p")
+                portal.quiet()
+                keyboard("key", "Escape")
+            print("PASS Find, sidebar, rename, menu, address and settings keep keyboard focus")
+
+            portal.choose(orientation="landscape", settings={"print-pages": "ranges", "page-ranges": "2", "resolution": "600"})
             drive("click", "780", "390")
             opened()
             finish((1, True, "Paper 3"))
@@ -428,12 +470,14 @@ def check_window(run):
                 drive("key", "ctrl+p")
                 opened()
                 ended()
-            portal.choose(settings={"print-pages": "ranges", "page-ranges": "2-1"})
-            drive("key", "ctrl+p")
-            opened()
-            ended()
+            for settings in ({"print-pages": "ranges", "page-ranges": "2-1"},
+                             {"print-pages": "selection"}, {"resolution": "30"}):
+                portal.choose(settings=settings)
+                drive("key", "ctrl+p")
+                opened()
+                ended()
             portal.quiet()
-            print("PASS Cancel, a dialog error and unusable settings submit nothing")
+            print("PASS Both dismissals and unusable settings submit nothing")
 
             portal.choose(submit=2)
             drive("key", "ctrl+p")
@@ -442,6 +486,15 @@ def check_window(run):
             portal.quiet()
             keyboard("shot", "unconfirmed", "window")
             print("PASS An unconfirmed job is not submitted again")
+
+            portal.choose(prepare=None, delay=.8)
+            drive("key", "ctrl+p")
+            opened()
+            drive("key", "ctrl+l")
+            portal.expect("closed")
+            keyboard("key", "Escape")
+            ended()
+            print("PASS An overlay cancels even while the portal is exporting the request")
 
             portal.choose(prepare=None)
             drive("click", "780", "390")
@@ -465,11 +518,20 @@ def check_window(run):
             finish(OTHER)
             print("PASS A stopped print service ends the dialog and the next print works")
 
+            visit(origin + "/automatic", "Returned")
+            portal.quiet()
+            visit(origin + "/redirect-opener", "Opener")
+            drive("click", "780", "390")
+            receipt()
+            portal.quiet()
+            print("PASS A timer and a redirected popup cannot open the dialog")
+
             visit(origin + "/opener", "Opener")
             drive("click", "780", "390")
             opened()
             submitted = portal.expect("submit", links=0)
             same(pdf(submitted["file"]), ALL)
+            receipt()
             print("PASS A popup that prints and closes still submits its page")
 
             visit(origin + "/sheet", "Ready")
@@ -537,7 +599,11 @@ def check_panes(run):
             printed(popup, OTHER)
             portal.quiet()
             print("PASS Ctrl+Alt+P opens the page window and Ctrl+P there prints its page")
+            portal.choose(prepare=None)
+            subprocess.run([*keys, "ctrl+p"], check=True)
+            same(portal.expect("prepare")["parent"], f"x11:{int(popup):x}")
             subprocess.run([*keys, "ctrl+alt+p"], check=True)
+            portal.expect("closed")
             until(lambda: windows() == {main}, "the docked page")
             drive("key", "ctrl+shift+p")
             portal.quiet()
@@ -548,7 +614,8 @@ def check_panes(run):
             drive("key", "ctrl+p")
             portal.expect("prepare")
             keyboard("quit")
-            print("PASS Canopy quits while the dialog is open")
+            portal.expect("closed")
+            print("PASS Canopy closes the pending request on quit")
         except AssertionError:
             keyboard("shot", "failed")
             raise
@@ -560,7 +627,9 @@ def retry(portal):
     drive("key", "ctrl+p")
     try:
         return portal.expect("prepare", seconds=1)
-    except AssertionError:
+    except AssertionError as error:
+        if not str(error).startswith("Missing prepare"):
+            raise
         return None
 
 
@@ -571,9 +640,13 @@ def check_dialog(run):
         path.mkdir(parents=True)
     settings.joinpath("settings.ini").write_text("[Settings]\ngtk-print-backends=file\n")
     output = home / "Documents/output.pdf"
-    environment = dict(os.environ, HOME=home, XDG_CONFIG_HOME=run / "gtk", XDG_DATA_HOME=run / "data-home",
+    environment = dict(PATH="/usr/local/bin:/usr/bin:/bin", LANG="C.UTF-8", HOME=home,
+                       DISPLAY=os.environ["DISPLAY"], GDK_BACKEND="x11", GDK_SCALE="1", GTK_THEME="Adwaita",
+                       XDG_RUNTIME_DIR=run / "rt", XDG_CONFIG_HOME=run / "gtk", XDG_DATA_HOME=run / "data-home",
                        XDG_CACHE_HOME=run / "cache-home", XDG_CURRENT_DESKTOP="gnome", GSETTINGS_BACKEND="memory",
-                       GTK_USE_PORTAL="0", GIO_USE_VFS="local", NO_AT_BRIDGE="1")
+                       GTK_USE_PORTAL="0", GIO_USE_VFS="local", NO_AT_BRIDGE="1", GTK_PRINT_BACKENDS="file",
+                       DBUS_SESSION_BUS_ADDRESS=os.environ["DBUS_SESSION_BUS_ADDRESS"],
+                       DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={run}/rt/no-system-bus", CUPS_SERVER=run / "rt/no-cups")
     services = [Path("/usr/libexec"), Path("/usr/lib")]
     display = ["xdotool"]
 
@@ -592,33 +665,97 @@ def check_dialog(run):
                                 "--method", "org.freedesktop.DBus.NameHasOwner", name], capture_output=True, text=True)
         return "true" in reply.stdout
 
+    def shown():
+        window, = until(dialog, "the system dialog")
+        same(int(subprocess.check_output([*display, "getwindowpid", window])), running[0].pid)
+        subprocess.run([*display, "windowfocus", "--sync", window], check=True)
+        geometry = subprocess.check_output([*display, "getwindowgeometry", "--shell", window], text=True)
+        fields = dict(line.split("=", 1) for line in geometry.splitlines())
+        width, height = int(fields["WIDTH"]), int(fields["HEIGHT"])
+        assert width >= 600 and height >= 450
+        sleep(.5)
+        return window, width, height
+
+    def click(window, x, y):
+        subprocess.run([*display, "mousemove", "--window", window, str(x), str(y), "click", "1"], check=True)
+
+    def shot(name):
+        return Path(subprocess.check_output([os.environ["V"], "shot", name, "window"], text=True).strip())
+
+    def notice(image):
+        return subprocess.check_output(["convert", image, "-gravity", "NorthEast", "-crop", "430x55+10+50",
+                                        "+repage", "-depth", "8", "rgb:-"])
+
+    def methods():
+        assert monitor.poll() is None
+        return re.findall(r"member=(PreparePrint|Print)\b", calls.read_text())
+
     with serve() as origin, private_bus(run):
         running = []
+        calls = run / "methods.log"
         try:
             for name, owner in (("xdg-desktop-portal-gtk", "org.freedesktop.impl.portal.desktop.gtk"),
                                 ("xdg-desktop-portal", "org.freedesktop.portal.Desktop")):
                 running.append(service(name))
                 until(lambda: owned(owner), name)
+            with calls.open("w") as stream:
+                monitor = subprocess.Popen(["stdbuf", "-oL", "dbus-monitor", "--session",
+                                            "type='method_call',interface='org.freedesktop.portal.Print'",
+                                            "type='signal',interface='org.freedesktop.portal.Request',member='Response'"],
+                                           stdout=stream, env=environment)
+            running.append(monitor)
+            until(lambda: "NameAcquired" in calls.read_text(), "the private bus monitor")
             visit(origin + "/sheet", "Ready")
-            drive("key", "ctrl+p")
-            window = until(dialog, "the system dialog")[0]
-            sleep(1)
-            keyboard("shot", "system-dialog")
-            subprocess.run([*display, "windowfocus", "--sync", window, "key", "Escape"], check=True)
-            page("Printed 1")
-            same(output.exists(), False)
-            print("PASS Escape in the system dialog cancels without a file")
-            drive("click", "780", "390")
-            window = until(dialog, "the system dialog")[0]
-            sleep(1)
-            for x, y in (("85", "88"), ("590", "496")):
-                subprocess.run([*display, "mousemove", "--sync", "--window", window, x, y, "click", "1"], check=True)
+            baseline = notice(shot("before-dialog"))
+            expected = []
+            for count, dismissal in ((1, "cancel"), (2, "escape")):
+                drive("key", "ctrl+p")
+                window, width, height = shown()
+                keyboard("shot", f"system-dialog-{dismissal}")
+                if dismissal == "cancel":
+                    click(window, width - 150, height - 28)
+                else:
+                    subprocess.run([*display, "key", "Escape"], check=True)
+                page(f"Printed {count}")
+                until(lambda: not dialog(), "dialog dismissal")
+                sleep(.4)
+                image = shot(f"after-{dismissal}")
+                pixels = notice(image)
+                responses = re.findall(r"member=Response\s+uint32 (\d+)", calls.read_text())
+                same(len(responses), count)
+                assert responses[-1] in (["1"] if dismissal == "cancel" else ["1", "2"]), responses
+                same(pixels == baseline, responses[-1] == "1")
+                if responses[-1] == "2" and shutil.which("tesseract"):
+                    crop = subprocess.check_output(["convert", image, "-gravity", "NorthEast", "-crop",
+                                                    "430x55+10+50", "+repage", "-resize", "300%", "png:-"])
+                    text = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "7"], input=crop)
+                    assert b"nothing was sent to the printer" in text.lower(), text
+                expected.append("PreparePrint")
+                same(methods(), expected)
+                same(list(home.rglob("*.pdf")), [])
+                print(f"PASS {dismissal} returned {responses[-1]} without submission. Inspect {image}")
+
+            for count, action in ((3, "shortcut"), (4, "button")):
+                if action == "shortcut":
+                    drive("key", "ctrl+p")
+                else:
+                    drive("click", "780", "390")
+                window, width, height = shown()
+                click(window, 85, 88)
                 sleep(.5)
-            page("Printed 2")
-            until(lambda: output.exists() and output.stat().st_size, "the saved PDF")
-            until(lambda: output.read_bytes().rstrip().endswith(b"%%EOF"), "the whole PDF")
-            same(pdf(output), ALL)
-            print("PASS Print to file in the system dialog saves the print-only pages")
+                keyboard("shot", f"confirm-file-{action}")
+                modules = Path(f"/proc/{running[0].pid}/maps").read_text()
+                backends = set(re.findall(r"libprintbackend-([a-z0-9_]+)", modules))
+                same(backends, {"file"})
+                assert not environment["CUPS_SERVER"].exists()
+                click(window, width - 55, height - 28)
+                page(f"Printed {count}")
+                until(lambda: output.exists() and output.read_bytes().rstrip().endswith(b"%%EOF"), "the whole PDF")
+                same(pdf(output), ALL)
+                expected += ["PreparePrint", "Print"]
+                same(methods(), expected)
+                output.rename(home / f"{action}.pdf")
+                print(f"PASS The {action} saved the three print-only pages through GTK")
         finally:
             for process in reversed(running):
                 process.terminate()
@@ -633,9 +770,14 @@ def main():
     if mode not in modes:
         sys.exit("usage: check-print [--helper | --window | --panes | --dialog] [launch options]")
     if os.environ.get("CANOPY_PRINT_CHECK") == "inside":
-        return modes[mode](Path(os.environ["CANOPY_RUN"]))
+        run = Path(os.environ["CANOPY_RUN"])
+        assert os.environ["XDG_RUNTIME_DIR"] == str(run / "rt")
+        assert re.fullmatch(r":2[0-9][0-9]", os.environ["DISPLAY"])
+        assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={run}/rt/test-bus"
+        return modes[mode](run)
     verify = ROOT / ".agents/skills/verify-canopy/scripts/canopy-verify"
-    os.environ["CANOPY_PRINT_CHECK"] = "inside"
+    os.environ.update(CANOPY_PRINT_CHECK="inside", DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent/canopy-bus",
+                      CUPS_SERVER="/nonexistent/canopy-cups", GTK_PRINT_BACKENDS="file", NO_AT_BRIDGE="1")
     os.execv(verify, [verify, "run", "--seed", "empty", *launch, "--", "python3", "-I", __file__, mode])
 
 

@@ -2477,6 +2477,9 @@ impl Shell {
         if ctrl && shift && !alt && key == "n" {
             return self.open_private(cx);
         }
+        if key == "p" && k.modifiers == gpui::Modifiers::control() && self.menu.is_some() {
+            return;
+        }
         if key == "escape" && !ctrl && !alt && self.widget.is_some() {
             return self.page_key(event, window, cx);
         }
