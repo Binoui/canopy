@@ -12,6 +12,7 @@
 
 class Printing final : public CefBaseRefCounted {
     static constexpr int settle_ms = 10000;
+    static constexpr auto request_lifetime = std::chrono::seconds(5);
 
     static constexpr int socket = 7;
     static inline bool connected = false;
@@ -28,8 +29,10 @@ class Printing final : public CefBaseRefCounted {
         }
 
         void OnPrintStart(CefRefPtr<CefBrowser>) override {
-            if (Current())
+            if (Current()) {
+                owner_->waiting_document_ = 0;
                 owner_->requested_ = std::chrono::steady_clock::now();
+            }
         }
 
         void OnPrintSettings(CefRefPtr<CefBrowser>, CefRefPtr<CefPrintSettings> settings, bool defaults) override {
@@ -42,6 +45,7 @@ class Printing final : public CefBaseRefCounted {
         bool OnPrintDialog(CefRefPtr<CefBrowser>, bool selection, CefRefPtr<CefPrintDialogCallback> callback) override {
             if (state_ != State::Preparing || !connected || owner_->active() || !Current())
                 return false;
+            owner_->reset_before_print_ = false;
             owner_->requested_ = {};
             static int next_id = 0;
             id_ = ++next_id;
@@ -96,6 +100,8 @@ class Printing final : public CefBaseRefCounted {
             CefRefPtr<Job> keep(this);
             const bool stop = state_ == State::Rendering && original && Current() && original->IsValid() &&
                               !original->IsLoading();
+            if (state_ == State::Rendering)
+                owner_->reset_before_print_ = !stop || !settling_;
             End(failed);
             if (auto callback = std::exchange(callback_, nullptr))
                 callback->Cancel();
@@ -272,6 +278,8 @@ class Printing final : public CefBaseRefCounted {
     CefRefPtr<CefBrowser> closing_popup_;
     uint64_t revision_ = 0;
     std::optional<std::chrono::steady_clock::time_point> requested_;
+    bool reset_before_print_ = false;
+    int waiting_document_ = 0;
     IMPLEMENT_REFCOUNTING(Printing);
 
   public:
@@ -298,19 +306,39 @@ class Printing final : public CefBaseRefCounted {
         return true;
     }
 
-    void request(CefRefPtr<CefBrowserHost> host) {
-        using namespace std::chrono_literals;
+    void request(CefRefPtr<CefBrowser> browser, int target) {
         const auto now = std::chrono::steady_clock::now();
-        if (active() || (requested_ && now - *requested_ < 5s))
+        if (active() || (requested_ && now - *requested_ < request_lifetime))
             return;
         requested_ = now;
-        host->Print();
+        if (!reset_before_print_)
+            return browser->GetHost()->Print();
+        waiting_document_ = target;
+        if (!browser->IsLoading())
+            resume(browser);
+    }
+
+    void resume(CefRefPtr<CefBrowser> browser) {
+        const int target = std::exchange(waiting_document_, 0);
+        if (!target || !requested_ || std::chrono::steady_clock::now() - *requested_ >= request_lifetime)
+            return;
+        const auto revision = revision_;
+        auto ready = [&] {
+            return revision == revision_ && !active() && browser->IsValid() && !browser->IsLoading() &&
+                   document() == target;
+        };
+        if (!ready())
+            return;
+        browser->StopLoad();
+        if (ready())
+            browser->GetHost()->Print();
     }
 
     void cancel(CefRefPtr<CefBrowser> original = nullptr) {
         if (auto job = job_)
             job->Cancel(false, original);
         ++revision_;
+        waiting_document_ = 0;
         requested_ = {};
     }
 

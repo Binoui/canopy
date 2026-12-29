@@ -534,8 +534,10 @@ class Page final : public CefClient,
     }
 
     void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool loading, bool, bool) override {
-        if (!loading)
+        if (!loading) {
             SchedulePicture(400, true);
+            printing_->resume(browser);
+        }
         if (blocker_ && !loading)
             CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
     }
@@ -1919,7 +1921,7 @@ void Session::Dispatch(const std::string &line) {
         if (document > 0 && page && page->browser_ && page->PrintDocument() == document) {
             page->CancelPointer();
             page->LeaveFullscreen();
-            page->printing_->request(page->browser_->GetHost());
+            page->printing_->request(page->browser_, document);
         }
         return;
     }
