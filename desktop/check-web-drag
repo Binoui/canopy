@@ -173,6 +173,7 @@ for (const name of ['dragstart','dragenter','dragover','dragleave','drop','drage
     if (name === 'dragend') {
       ends++;
       document.title = [starts, ends, drops, data.dropEffect, payload, enters > 0 && overs > 0 && trusted].join(' ');
+      if (path === '/' && starts === 1 && enters > 1) document.title = 'Repeated zone entry';
     }
     if (name !== 'dragover') navigator.sendBeacon('/trace', JSON.stringify([path,name,e.target.id,data.dropEffect,drops,trusted]));
   });

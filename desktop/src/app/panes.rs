@@ -1208,6 +1208,7 @@ impl Shell {
         let press_target = page_target.clone();
         view.when(hand, |view| view.cursor_pointer())
             .child(image(frame))
+            .child(self.watch_web_drag(doc, page_target, cx))
             .on_drop(
                 cx.listener(move |s, paths: &gpui::ExternalPaths, window, cx| {
                     s.drop_on_page(
@@ -1317,7 +1318,6 @@ impl Shell {
             )
             .on_mouse_up(MouseButton::Middle, cx.listener(release(true)))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(release(true)))
-            .child(self.watch_web_drag(doc, page_target, cx))
             .on_mouse_exit(cx.listener(move |s, _, _, _| {
                 if s.web_drag.as_ref().is_some_and(|d| d.held(doc)) {
                     s.pointer = None;

@@ -424,7 +424,7 @@ impl Shell {
             },
         )
         .absolute()
-        .size_full()
+        .inset_0()
     }
 }
 
