@@ -1059,7 +1059,7 @@ class Page final : public CefClient,
             if (sscanf(line.c_str(), "load %d %n", &request, &offset) == 1 && request > 0) {
                 InvalidateAuth();
                 CancelPointer();
-                printing_->cancel();
+                printing_->cancel(browser_);
                 navigation_.load(browser_, request, line.substr(offset));
             }
         } else if (mode_ == Mode::Browser && line.starts_with("desktop ")) {
@@ -1090,7 +1090,7 @@ class Page final : public CefClient,
             CancelPointer();
             InvalidateAuth();
             dialogs_.cancel();
-            printing_->cancel();
+            printing_->cancel(browser_);
             EndWidget();
             files_.cancel();
             LeaveFullscreen();
@@ -1941,7 +1941,7 @@ void Session::Dispatch(const std::string &line) {
         // A dialog stops the page's scripts, so it could not answer.
         if (!page->browser_ || page->closing_ || page->navigation_.document() != document || page->dialogs_.pending())
             return Navigation::closable(request);
-        page->printing_->cancel();
+        page->printing_->cancel(page->browser_);
         page->Freeze(false);
         page->navigation_.ask_close(page->browser_, request);
         return;
@@ -2114,7 +2114,7 @@ void Session::Dispatch(const std::string &line) {
         page->Freeze(false);
         page->InvalidateAuth();
         page->CancelPointer();
-        page->printing_->cancel();
+        page->printing_->cancel(page->browser_);
         page->navigation_.traverse(page->browser_, request, entry, consent == 1);
         return;
     }
@@ -2155,7 +2155,7 @@ void Session::Dispatch(const std::string &line) {
         page->restore_y_ = scroll;
         page->CancelPointer();
         page->InvalidateAuth();
-        page->printing_->cancel();
+        page->printing_->cancel(page->browser_);
         page->navigation_.load(page->browser_, request, line.substr(offset),
                                hard ? Navigation::LoadMode::HardReload : Navigation::LoadMode::Reload);
         return;

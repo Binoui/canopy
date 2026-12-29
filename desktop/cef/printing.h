@@ -90,13 +90,17 @@ class Printing final : public CefBaseRefCounted {
 
         bool choosing() const { return state_ == State::Choosing; }
 
-        void Cancel(bool failed = false) {
+        void Cancel(bool failed = false, CefRefPtr<CefBrowser> original = nullptr) {
             if (!choosing() && state_ != State::Rendering)
                 return;
             CefRefPtr<Job> keep(this);
+            const bool stop = state_ == State::Rendering && original && Current() && original->IsValid() &&
+                              !original->IsLoading();
             End(failed);
             if (auto callback = std::exchange(callback_, nullptr))
                 callback->Cancel();
+            else if (stop)
+                original->StopLoad();
         }
 
         void Timeout(int id) {
@@ -117,19 +121,15 @@ class Printing final : public CefBaseRefCounted {
         }
 
         void Expire(CefRefPtr<CefBrowser> browser) {
-            if (state_ != State::Rendering)
-                return;
-            const bool stop = Current() && browser->IsValid() && !browser->IsLoading();
-            End(true);
-            if (stop)
-                browser->StopLoad();
+            if (state_ == State::Rendering)
+                Cancel(true, browser);
         }
 
         void Reply(CefRefPtr<CefBrowser> browser, int document, int id, std::string_view input) {
             if (document != document_ || id != id_)
                 return;
             if (input == "cancel" || !Current())
-                return Cancel();
+                return Cancel(false, browser);
             if (!choosing())
                 return;
             auto settings = Settings(input);
@@ -307,11 +307,11 @@ class Printing final : public CefBaseRefCounted {
         host->Print();
     }
 
-    void cancel() {
+    void cancel(CefRefPtr<CefBrowser> original = nullptr) {
+        if (auto job = job_)
+            job->Cancel(false, original);
         ++revision_;
         requested_ = {};
-        if (auto job = job_)
-            job->Cancel();
     }
 
     void reply(CefRefPtr<CefBrowser> browser, int document, int id, std::string_view input) {

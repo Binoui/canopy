@@ -293,6 +293,20 @@ def check_jobs(helper, origin):
     print("PASS A page range outside the document fails and the next print succeeds")
 
     dialog = helper.print(sheet)
+    helper.reply(dialog, {**WHOLE, "pages": [[40, 50]]})
+    helper.send(f"load 89 {origin}/other")
+    helper.expect("printend", document=sheet, id=dialog["id"], failed=False)
+    other = helper.expect("commit", request=89)["document"]
+    assert other != sheet
+    helper.expect("loaded", document=other)
+    helper.reply(dialog)
+    dialog = helper.print(other)
+    helper.reply(dialog)
+    same(helper.file(dialog), OTHER)
+    print("PASS Leaving an invalid range lets the new document print on its first request")
+
+    sheet = helper.load(origin + "/sheet")
+    dialog = helper.print(sheet)
     helper.send(f"load 90 {origin}/other")
     helper.expect("printend", id=dialog["id"], failed=False)
     other = helper.expect("commit", request=90)["document"]
