@@ -387,6 +387,7 @@ pub enum Event {
     },
     Popup {
         document: u32,
+        print_source: Option<u32>,
         url: String,
         width: u32,
         height: u32,

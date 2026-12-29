@@ -1499,6 +1499,7 @@ impl Shell {
             {
                 self.cancel_web_drag();
             }
+            self.print_document_closed(document);
             self.text_reads.cancel(Some(document));
         }
         if let Event::Crashed { document, request } = event {
@@ -1911,10 +1912,12 @@ impl Shell {
             }
             Event::Popup {
                 document,
+                print_source,
                 url,
                 width,
                 height,
             } => {
+                self.popup_print_input(print_source, document);
                 self.popup_changed(document, &url, width, height, window, cx);
                 return Ok(());
             }
@@ -2474,17 +2477,6 @@ impl Shell {
         if ctrl && shift && !alt && key == "n" {
             return self.open_private(cx);
         }
-        if ctrl
-            && !shift
-            && !alt
-            && key == "p"
-            && let Some(document) = self.print_target()
-        {
-            if self.dialog_keys.insert(key.to_owned()) && !event.is_held {
-                self.page.send(format!("print {document}"));
-            }
-            return;
-        }
         if key == "escape" && !ctrl && !alt && self.widget.is_some() {
             return self.page_key(event, window, cx);
         }
@@ -2979,6 +2971,7 @@ impl Render for Shell {
         }
         self.sync_colors(cx);
         self.check_auth();
+        self.check_print();
         self.check_web_drag();
         if let Some(view) = self.fullscreen_view(window, cx) {
             return view;

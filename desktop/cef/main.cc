@@ -248,14 +248,15 @@ class Page final : public CefClient,
 
     CefRefPtr<CefPrintHandler> GetPrintHandler() override { return printing_->handler(); }
 
-    int BeginPrint() {
-        const int doc = popup_document_ ? popup_document_ : navigation_.document();
-        if ((mode_ != Mode::Browser && mode_ != Mode::Popup) || !doc || unseen_ || !AcceptsInput() ||
-            dialogs_.pending())
+    int PrintDocument() const {
+        if (unseen_ || !AcceptsInput() || dialogs_.pending() || widget_id_)
             return 0;
-        CancelPointer();
-        LeaveFullscreen();
-        return doc;
+        if (mode_ == Mode::Popup)
+            return opener_->navigation_.document() == opener_document_ ? popup_document_ : 0;
+        if (mode_ != Mode::Browser || !Visible() || navigation_.closing() || navigation_.loading() ||
+            navigation_.traversing() || !navigation_.can_read(navigation_.document()))
+            return 0;
+        return navigation_.document();
     }
 
     CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return downloads_ ? this : nullptr; }
@@ -508,12 +509,14 @@ class Page final : public CefClient,
         if (frame->IsMain() && mode_ == Mode::Popup && !closing_) {
             InvalidateAuth();
             dialogs_.cancel();
-            printing_->leave(browser_);
+            printing_->cancel();
             EndWidget();
             keyboard_ = {};
-            popup_document_ = Navigation::next_document();
+            const auto url = frame->GetURL();
+            const auto initial = std::exchange(initial_url_, std::string{});
+            const int previous = std::exchange(popup_document_, Navigation::next_document());
             logins_->reset();
-            PopupEvent(frame->GetURL());
+            PopupEvent(url, !initial.empty() && initial == url.ToString() ? previous : 0);
         }
         if (mode_ == Mode::Browser && frame->IsMain() && !closing_) {
             if (popup_)
@@ -706,6 +709,8 @@ class Page final : public CefClient,
         CancelPointer();
         popup_ = new Page(session_, Mode::Popup, blocker_, nullptr);
         popup_->opener_ = this;
+        popup_->opener_document_ = navigation_.document();
+        popup_->initial_url_ = target;
         popup_->viewport_.fps = settings.windowless_frame_rate;
         popup_->viewport_.scale = viewport_.scale;
         popup_->viewport_.width = std::clamp(features.widthSet ? features.width : 520, 320, 1400);
@@ -718,9 +723,11 @@ class Page final : public CefClient,
         popup_ = nullptr;
     }
 
-    void PopupEvent(const CefString &url) {
+    void PopupEvent(const CefString &url, int print_source = 0) {
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "popup");
+        if (print_source)
+            event->SetInt("print_source", print_source);
         event->SetInt("document", popup_document_);
         event->SetString("url", url);
         event->SetInt("width", viewport_.width);
@@ -829,7 +836,7 @@ class Page final : public CefClient,
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         browser_ = browser;
         ++session_.live;
-        printing_->allow = [this] { return BeginPrint(); };
+        printing_->allow = [this] { return PrintDocument(); };
         if (mode_ == Mode::Browser || mode_ == Mode::Popup) {
             logins_ = new Logins;
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
@@ -855,7 +862,7 @@ class Page final : public CefClient,
                 opener_->logins_->enable(opener_->browser_, 0, false);
                 opener_->Blur();
                 popup_document_ = Navigation::next_document();
-                PopupEvent("about:blank");
+                PopupEvent("about:blank", opener_document_);
                 logins_->enable(browser, popup_document_, opener_->logins_enabled_);
             }
         }
@@ -869,7 +876,7 @@ class Page final : public CefClient,
         InvalidateAuth();
         dialogs_.cancel();
         files_.cancel();
-        printing_->leave(browser_);
+        printing_->cancel();
         printing_->allow = nullptr;
         if (blocker_)
             CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
@@ -910,7 +917,7 @@ class Page final : public CefClient,
         InvalidateAuth();
         LeaveFullscreen();
         dialogs_.cancel();
-        printing_->crashed();
+        printing_->cancel();
         fprintf(stderr, "CEF renderer terminated (%d) %s\n", code, reason.ToString().c_str());
         if (mode_ != Mode::Browser) {
             if (mode_ != Mode::Popup)
@@ -1295,8 +1302,8 @@ class Page final : public CefClient,
     void Freeze(bool freeze, int token = 0) {
         if (!browser_ || closing_)
             return;
-        if (freeze && (Visible() || dialogs_.pending() || printing_->active() || downloads_->pending() || navigation_.traversing() ||
-                       browser_->IsLoading() || (audio_ && audio_->playing()))) {
+        if (freeze && (Visible() || dialogs_.pending() || printing_->active() || downloads_->pending() ||
+                       navigation_.traversing() || browser_->IsLoading() || (audio_ && audio_->playing()))) {
             navigation_.notify("awake", token);
             return;
         }
@@ -1605,7 +1612,7 @@ class Page final : public CefClient,
         CancelPointer();
         InvalidateAuth();
         dialogs_.cancel();
-        printing_->leave(browser_);
+        printing_->cancel();
         EndWidget();
         files_.cancel();
         LeaveFullscreen();
@@ -1660,7 +1667,8 @@ class Page final : public CefClient,
     int picture_method_ = 0;
     int picture_document_ = 0;
     int provisional_document_ = 0;
-    int popup_document_ = 0;
+    int popup_document_ = 0, opener_document_ = 0;
+    std::string initial_url_;
     int widget_id_ = 0, widget_document_ = 0;
     CefRect widget_rect_;
     bool logins_enabled_ = false;
@@ -1904,15 +1912,22 @@ void Session::Dispatch(const std::string &line) {
         auto page = Focused();
         if (page == active.get() && page && page->popup_)
             page = page->popup_.get();
-        if (page && page->browser_ && page->BeginPrint() == document)
+        if (document > 0 && page && page->browser_ && page->PrintDocument() == document) {
+            page->CancelPointer();
+            page->LeaveFullscreen();
             page->printing_->request(page->browser_->GetHost());
+        }
         return;
     }
     if (sscanf(line.c_str(), "print-reply %d %d %n", &document, &request, &offset) == 2 && offset > 0) {
-        auto page = Focused();
-        if (page == active.get() && page && page->popup_)
-            page = page->popup_.get();
-        if (page && page->browser_)
+        auto page = active;
+        if (active->popup_ && active->popup_->popup_document_ == document)
+            page = active->popup_;
+        else if (reference && reference->navigation_.document() == document)
+            page = reference;
+        else if (auto it = parked.find(document); it != parked.end())
+            page = it->second;
+        if (page->browser_)
             page->printing_->reply(page->browser_, document, request, std::string_view(line).substr(offset));
         return;
     }

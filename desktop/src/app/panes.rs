@@ -730,6 +730,7 @@ impl Shell {
             }
             self.blur_keyboard();
             self.dialog_keys.remove("p");
+            self.prints.blur(window.window_handle().window_id());
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();
             let dismissed = self.panes.menu.take().is_some() | self.menu.take().is_some();
@@ -772,6 +773,7 @@ impl Shell {
     }
 
     pub(super) fn closed_window(&mut self, id: gpui::WindowId, cx: &mut Context<Self>) {
+        self.print_window_closed(id);
         self.fullscreen_closed(id);
         if id == self.main_window.window_id() {
             self.close_detached(cx);
@@ -1284,6 +1286,7 @@ impl Shell {
                     let flags = keyboard::flags(window, e.modifiers);
                     let clicks = e.click_count;
                     s.input_for(doc, format!("down {x} {y} {clicks} {flags} {doc} {id}"), cx);
+                    s.activate_print(doc, window);
                     cx.notify();
                 }),
             )
@@ -1970,6 +1973,7 @@ impl Shell {
         }
         self.flush_notes();
         self.shutting_down = true;
+        self.prints.clear();
         self.text_reads.cancel(None);
         self.cancel_resize();
         if let Some(dir) = &self.dir
