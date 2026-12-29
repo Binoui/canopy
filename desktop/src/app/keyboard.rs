@@ -196,7 +196,6 @@ impl Shell {
         if !mods.shift {
             self.history_delete_held = false;
         }
-        // GPUI on X11 can lose the first of two key releases that arrive together.
         if !mods.control && !mods.platform {
             self.dialog_keys.remove("p");
         }

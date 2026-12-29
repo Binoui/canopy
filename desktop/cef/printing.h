@@ -70,7 +70,6 @@ class Printing final : public CefBaseRefCounted {
             Fail(State::Staging);
         }
 
-
         void Crashed() { Fail(State::Rendering); }
 
         void Cancel() {
@@ -81,7 +80,6 @@ class Printing final : public CefBaseRefCounted {
             std::exchange(callback_, nullptr)->Cancel();
         }
 
-        // CEF does not report an invalid page range. Once the renderer answers again, a missing file is a failure.
         void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser, int method, bool, const void *, size_t) override {
             if (method == method_)
                 Settle(browser);
@@ -98,7 +96,6 @@ class Printing final : public CefBaseRefCounted {
             if (state_ != State::Rendering)
                 return;
             End(true);
-            // Chromium keeps the failed job and would stall the next print for a minute. Stopping releases it.
             if (browser->IsValid() && !browser->IsLoading())
                 browser->StopLoad();
         }

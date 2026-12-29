@@ -144,6 +144,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl++**, **Ctrl+−**, **Ctrl+0**, **Ctrl+wheel** | Zoom in, zoom out or reset. Canopy remembers the size for each scheme, host and port. |
 | **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire tree. |
 | **Ctrl+J** | Check progress or cancel an active download. For files saved during this visit, choose a filename to open it or its details to open the folder. |
+| **Ctrl+P** | Print the focused page. |
 | **Ctrl+,** or the sliders below the tabs | Open Settings and privacy. |
 | **Ctrl+Shift+S** or **…** then **Sync** | Create or enter a sync code, sign in with email, or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
@@ -216,6 +217,14 @@ Downloads go to the desktop’s Downloads directory. Chromium writes into a priv
 A page playing sound stays live when you open another session or branch. Click the violet **Playing** button to return to the most recently viewed background player. If several pages are playing, the button shows how many. A speaker marks each audible page and session. Closing a session stops its players. Silent background players can resume between tracks. Under memory pressure, Canopy can release silent pages and dismiss their notifications. Active calls and location watches stay live.
 
 Canopy plays sound through `pacat` on a PulseAudio or PipeWire Pulse server. If the command is missing, it uses `pw-cat` with native PipeWire. The comparison previews remain muted.
+
+### Print pages
+
+Press **Ctrl+P** to print the focused page, separate window or popup. A website's own print button opens the same dialog. Choose the printer, paper and pages in the system dialog. If you selected text first, you can print only the selection. Canopy sends nothing until you confirm.
+
+The dialog belongs to the page that opened it. Canopy closes it if that page reloads, navigates or closes. Canopy ignores other print requests while the dialog is open.
+
+Printing needs `xdg-desktop-portal` and a desktop backend with print support, such as `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`. The job is named "Canopy page", so the print queue does not show the page title or address. If you see **Print not confirmed**, check the printer before you try again. Canopy does not resend the job.
 
 ### Settings and privacy
 
@@ -432,6 +441,29 @@ Run `desktop/check-settings` with the same tools and Python's Tk bindings. It ch
 
 Run `desktop/check-passwords` to check CSV confirmation, file permissions and password expiry. It uses a private D-Bus session with Python’s dbus, GLib and Tk bindings. Run `desktop/check-helper` to test the Bitwarden helper with a stand-in for `bw` and a private test vault. Run `desktop/check-filter` to check timeout recovery and a burst of blocked requests in the sandboxed CEF helper.
 
+### Print checks
+
+Run `desktop/check-print` with Python's D-Bus and GLib bindings, `dbus-daemon` and Poppler. Each mode uses a local website and a private profile. No mode uses a print queue.
+
+| Mode | Real | Simulated |
+| --- | --- | --- |
+| `--helper` | Chromium layout, PDF files, renderer loss | The window and the dialog's answers |
+| `--window`, the default | The window, keyboard and mouse input, PDF files, helper loss | The print portal and its dialog |
+| `--panes` | Split panes, a separate window, nearby shortcuts, quitting | The print portal and its dialog |
+| `--dialog` | `xdg-desktop-portal`, the GTK dialog, print to file | Nothing |
+
+The modes run on X11. They do not cover Wayland dialogs, the KDE backend or physical printers. `--dialog` needs `xdg-desktop-portal` and `xdg-desktop-portal-gtk`.
+
+### Wayland drag check
+
+Run `desktop/check-wayland-drag` with KWin 6, libei, `dbus-daemon`, GTK 3 and PyGObject. It starts a virtual KWin compositor on a private bus and drags a file from a GTK window over two panes. It checks these cases:
+
+- With or without typing first, a file list that arrives before the last pointer movement delivers one file to the pane under the pointer.
+- With or without typing first, a list that arrives after the last movement delivers nothing. The current page and the tree stay the same.
+- Moving the pointer after a late list restores the drop.
+
+The check sends input only to its own compositor. It does not use your desktop session.
+
 ## CEF protocol
 
 Both desktops use the shared Rust palette, tab summaries and session page order. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
@@ -441,6 +473,10 @@ To reload a live document, the window sends `reload <request> <document> <scroll
 Before Chromium starts, Canopy reads site icons from the selected profile’s Chromium and WebKit databases. It groups icons by the page’s origin. Opening New page does not contact the bookmarked sites.
 
 For a missing site icon, the window sends `favicon <document>`. CEF checks the visible document and downloads its icon without cookies. The icon can come from another host. An HTTPS page requires an HTTPS icon. The window checks that the document is still live before it displays the image.
+
+To print, the window sends `print <document>`. When Chromium asks for settings, the helper sends a `print` event with the document, a job ID and whether text is selected. The window answers with `print-reply <document> <id> <settings>` or `print-reply <document> <id> cancel`. The helper writes the PDF to the private transfer directory and sends `printfile` with its size. The window unlinks the file before it passes the open descriptor to the portal. A job that stops earlier ends with `printend`.
+
+CEF does not report a page range that matches no pages. After the settings are applied, the helper asks the renderer to evaluate `0`. If no PDF arrives within 10 seconds of the reply, the helper ends the job and stops the page. Without that stop, Chromium keeps the failed job and stalls the next print for up to a minute.
 
 GPUI keeps the most recent paint for each visible document and up to three more for recent switches or paints that arrived before their navigation events. When a link replaces a document in the same pane and origin, its last image can remain visible for up to 150 ms. It accepts no input. The first paint for the destination replaces it.
 

@@ -335,7 +335,6 @@ def page(expected):
 
 
 def visit(url, expected):
-    # Printing needs a painted page. This form of open waits for the first frame.
     keyboard("open", url)
     page(expected)
 
