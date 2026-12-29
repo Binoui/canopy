@@ -156,6 +156,13 @@ impl Shell {
     pub(super) fn keyboard_root(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let root = div()
             .track_focus(&self.focus)
+            .on_drag_move::<gpui::ExternalPaths>(|drag, window, cx| {
+                if window.last_input_was_keyboard() {
+                    let mut movement = drag.event.clone();
+                    movement.modifiers = window.modifiers();
+                    window.dispatch_event(gpui::PlatformInput::MouseMove(movement), cx);
+                }
+            })
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed));
         if !window.is_window_active() {

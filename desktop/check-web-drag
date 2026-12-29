@@ -130,6 +130,9 @@ if (path === '/edge') zone.style.width = '60%';
 if (path === '/late-read') document.body.style.height = '200vh';
 if (path === '/fresh') document.title = 'Replaced';
 const delay = path === '/slow' ? 180 : path === '/stall' ? 2400 : 0;
+document.addEventListener('keydown', e => {
+  if (e.isTrusted && e.key === 'r' && !e.ctrlKey) document.title = 'Trusted r';
+});
 for (const name of ['dragstart','dragenter','dragover','dragleave','drop','dragend']) {
   document.addEventListener(name, e => {
     const data = e.dataTransfer;
@@ -311,6 +314,8 @@ staged() {
 }
 file_drag 220 870 180
 expect 'zone 2 1 a card.txt only this file true'
+"$V" key r
+expect 'Trusted r'
 file_drag 370 870 180
 expect 'zone 3 1 a.png 137.80.78.71 true'
 file_drag 220 870 460
