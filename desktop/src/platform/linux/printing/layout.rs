@@ -74,12 +74,12 @@ impl Layout {
             .unwrap_or("portrait");
         let (paper, area, landscape) = match orientation {
             "portrait" => ([width, height], [left, top, w, h], false),
-            "landscape" => ([height, width], [top, right, h, w], true),
+            "landscape" => ([height, width], [bottom, left, h, w], true),
             "reverse-portrait" | "reverse_portrait" => {
                 ([width, height], [right, bottom, w, h], false)
             }
             "reverse-landscape" | "reverse_landscape" => {
-                ([height, width], [bottom, left, h, w], true)
+                ([height, width], [top, right, h, w], true)
             }
             _ => return None,
         };
@@ -134,9 +134,9 @@ mod tests {
         let reverse = Layout::new(&settings, &page("reverse_portrait"), false).unwrap();
         assert_eq!(reverse.area, [177, 236, 2244, 3154]);
         for (name, x, y) in [
-            ("landscape", 118, 177),
-            ("reverse_landscape", 236, 59),
-            ("reverse-landscape", 236, 59),
+            ("landscape", 236, 59),
+            ("reverse_landscape", 118, 177),
+            ("reverse-landscape", 118, 177),
         ] {
             let turned = Layout::new(&settings, &page(name), false).unwrap();
             assert_eq!(turned.paper, [3508, 2480]);
