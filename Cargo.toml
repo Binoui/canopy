@@ -9,13 +9,14 @@ license = "MIT"
 [workspace]
 members = [".", "desktop", "android/core", "crates/sync-wire", "server"]
 default-members = [".", "desktop"]
-exclude = ["desktop/vendor/gpui_renderer_wgpu"]
+exclude = ["desktop/vendor/gpui_renderer_wgpu", "desktop/vendor/gpui_platform_linux"]
 
 # The ledger and convergence tests run thousands of operations on bundled SQLite.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 1
 
 [patch.crates-io]
+gpui_platform_linux = { path = "desktop/vendor/gpui_platform_linux" }
 gpui_renderer_wgpu = { path = "desktop/vendor/gpui_renderer_wgpu" }
 
 [features]

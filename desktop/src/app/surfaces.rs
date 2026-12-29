@@ -229,12 +229,7 @@ impl Shell {
             Instant::now(),
             |frame| cx.drop_image(frame.image, None),
         );
-        if let Some(doc) = self.pressed
-            && (!self.viewing(doc) || self.surfaces.live(doc).is_none())
-        {
-            self.pressed = None;
-            self.panes.link = None;
-        }
+        self.check_web_drag();
     }
 
     pub(super) fn paint(&mut self, frame: Update, cx: &mut Context<Self>) {

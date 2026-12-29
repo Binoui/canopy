@@ -197,6 +197,15 @@ pub enum AuthOwner {
 }
 
 #[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DragOutcome {
+    Dropped,
+    Unconfirmed,
+    Rejected,
+    Cancelled,
+}
+
+#[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
     Loaded {
@@ -368,9 +377,21 @@ pub enum Event {
         width: u32,
         height: u32,
     },
-    DragLink {
+    DragStart {
         document: u32,
-        url: String,
+        id: u32,
+        url: Option<String>,
+    },
+    DragReady {
+        document: u32,
+        id: u32,
+    },
+    DragEnd {
+        document: u32,
+        id: u32,
+        outcome: DragOutcome,
+        #[serde(default)]
+        files: bool,
     },
     Queue {
         document: u32,

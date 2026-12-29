@@ -145,8 +145,12 @@ impl Shell {
         {
             r.focus = next;
             self.page.send("refocus 0".into());
-            if self.pressed == r.page.doc {
-                self.pressed = None;
+            if self
+                .web_drag
+                .as_ref()
+                .is_some_and(|d| Some(d.document) == r.page.doc)
+            {
+                self.cancel_web_drag();
             }
         }
     }
@@ -203,8 +207,8 @@ impl Shell {
         self.page.send("reference 0".into());
         if let Some(doc) = r.page.doc {
             self.panes.viewports.remove(&doc);
-            if self.pressed == Some(doc) {
-                self.pressed = None;
+            if self.web_drag.as_ref().is_some_and(|d| d.document == doc) {
+                self.cancel_web_drag();
             }
         }
         self.rebuild();

@@ -1,0 +1,477 @@
+#!/usr/bin/env bash
+if [[ ${1:-} == --state ]]; then
+    set -euo pipefail
+    cd "$(dirname "$0")"
+    sdk=(target/cef/cef_binary_*/include)
+    test_bin=$(mktemp)
+    trap 'rm -f "$test_bin"' EXIT
+    clang++ -std=c++20 -I"${sdk[0]%/include}" -x c++ - -o "$test_bin" <<'CPP'
+#include "cef/drag.h"
+#include <cassert>
+
+int main() {
+    DragTarget card(DRAG_OPERATION_MOVE);
+    assert(card.enter());
+    assert(!card.feedback(DRAG_OPERATION_NONE));
+    card.over(false);
+    card.over(true);
+    assert(!card.feedback(DRAG_OPERATION_MOVE));
+    assert(card.feedback(DRAG_OPERATION_NONE) == DRAG_OPERATION_NONE);
+    assert(!card.feedback(DRAG_OPERATION_MOVE));
+
+    DragTarget file(DRAG_OPERATION_COPY);
+    assert(file.enter());
+    file.over(true);
+    assert(!file.feedback(DRAG_OPERATION_COPY));
+    assert(file.feedback(DRAG_OPERATION_MOVE) == DRAG_OPERATION_NONE);
+
+    FileDelivery delivery{"/tmp/probe/uploads/7/drop-3/0/a file.png"};
+    assert(delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/7/drop-3/0/a file.png"));
+    assert(!delivery.matches(CEF_WOD_CURRENT_TAB, "/tmp/probe/uploads/7/drop-3/0/a file.png"));
+    assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/6/drop-3/0/a file.png"));
+    assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/7/drop-2/0/a file.png"));
+    assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/probe/uploads/7/drop-3/0/other.png"));
+    assert(!delivery.matches(CEF_WOD_NEW_FOREGROUND_TAB, "/tmp/other.png"));
+
+    assert(std::string_view(DragOutcome({}, false)) == "cancelled");
+    assert(std::string_view(DragOutcome({}, true)) == "unconfirmed");
+    assert(std::string_view(DragOutcome(DRAG_OPERATION_NONE, true)) == "rejected");
+    assert(std::string_view(DragOutcome(DRAG_OPERATION_COPY, true)) == "dropped");
+
+    DragTarget late(DRAG_OPERATION_MOVE);
+    assert(late.enter());
+    late.over(false);
+    late.leave();
+    assert(late.enter());
+    late.over(true);
+    assert(!late.feedback(DRAG_OPERATION_NONE));
+    assert(!late.feedback(DRAG_OPERATION_MOVE));
+    assert(!late.feedback(DRAG_OPERATION_NONE));
+    assert(late.feedback(DRAG_OPERATION_NONE) == DRAG_OPERATION_NONE);
+
+    DragTarget aborted(DRAG_OPERATION_COPY);
+    assert(aborted.enter());
+    aborted.over(true);
+    aborted.leave();
+    assert(aborted.defer(true));
+    assert(!aborted.feedback(DRAG_OPERATION_COPY));
+    assert(aborted.pending());
+    assert(!aborted.feedback(DRAG_OPERATION_COPY));
+    assert(!aborted.pending() && aborted.deferred() && aborted.released());
+    assert(aborted.enter());
+    aborted.over(true);
+    assert(!aborted.feedback(DRAG_OPERATION_COPY));
+    assert(aborted.feedback(DRAG_OPERATION_NONE) == DRAG_OPERATION_NONE);
+    aborted.leave();
+    assert(!aborted.feedback(DRAG_OPERATION_COPY));
+
+    DragTarget again(DRAG_OPERATION_EVERY);
+    assert(again.enter());
+    again.over(false);
+    again.leave();
+    assert(!again.feedback(DRAG_OPERATION_MOVE));
+    assert(again.enter());
+    again.over(true);
+    assert(!again.feedback(DRAG_OPERATION_NONE));
+    assert(!again.feedback(DRAG_OPERATION_MOVE));
+    assert(again.feedback(DRAG_OPERATION_COPY) == DRAG_OPERATION_COPY);
+}
+CPP
+    "$test_bin"
+    exit
+fi
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+private_bus
+python3 -I - "$RUN" >"$EVIDENCE/web-drag.log" 2>&1 <<'PY' &
+import base64
+import http.server
+import json
+import struct
+import sys
+import threading
+import zlib
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk
+
+root = Path(sys.argv[1])
+(root / "a card.txt").write_text("only this file")
+(root / "a.png").write_bytes(base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+png = (root / "a.png").read_bytes()
+for name in ["a card.png", "sidebar.png"]:
+    chunk = b"tEXtTitle\x00" + name.encode()
+    tag = struct.pack(">I", len(chunk) - 4) + chunk + struct.pack(">I", zlib.crc32(chunk))
+    (root / name).write_bytes(png[:-12] + tag + png[-12:])
+page = b"""<!doctype html><title>Ready</title>
+<style>
+body { margin:0 }
+div,a,input,button { position:absolute; width:27%; height:120px; background:#ddd }
+#zone { left:40%; width:45%; height:250px; background:#ada }
+#move { left:40%; top:530px; width:45% }
+a { top:170px }
+button,input { top:370px }
+input { left:40%; width:45% }
+</style>
+<div id="card" draggable="true">Card</div>
+<a id="link" href="/other">Link</a>
+<div id="zone">Drop here</div>
+<div id="move">Move only</div>
+<input type="file" id="picker">
+<button onclick="document.title='Clicked'">Click</button>
+<script>
+let starts = 0, ends = 0, enters = 0, overs = 0, drops = 0, payload = '', trusted = true;
+const path = location.pathname;
+if (path === '/edge') {
+  zone.style.width = '60%';
+  const button = document.querySelector('button');
+  const sequence = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+  const events = [];
+  const report = url => navigator.sendBeacon(url, JSON.stringify([
+    document.visibilityState, events, starts, ends, drops
+  ]));
+  for (const name of sequence) {
+    button.addEventListener(name, e => {
+      events.push(e.isTrusted && e.button === 0 ? name : 'invalid');
+      if (name === 'mousedown') {
+        fetch('/edge-probe').then(response => {
+          if (response.ok) report('/edge-report');
+        });
+      }
+      if (name === 'click' || events.length > sequence.length) report('/edge-button');
+    });
+  }
+}
+if (path === '/late-read') document.body.style.height = '200vh';
+if (path === '/fresh') document.title = 'Replaced';
+const delay = path === '/slow' ? 180 : path === '/stall' ? 2400 : 0;
+document.addEventListener('keydown', e => {
+  if (e.isTrusted && e.key === 'r' && !e.ctrlKey) document.title = 'Trusted r';
+});
+for (const name of ['dragstart','dragenter','dragover','dragleave','drop','dragend']) {
+  document.addEventListener(name, e => {
+    const data = e.dataTransfer;
+    trusted &&= e.isTrusted;
+    if (name === 'dragstart') {
+      starts++;
+      if (e.target.id === 'card') {
+        data.setData('text/plain', 'board item 47');
+        data.effectAllowed = 'move';
+      }
+      document.title = 'Dragging ' + starts;
+      if (path === '/replace') setTimeout(() => location.replace('/fresh'), 300);
+    }
+    if (name === 'dragenter' && data.types.includes('Files')) {
+      document.title = 'Offering files';
+      if (path === '/replace-file') location.replace('/fresh');
+    }
+    if (e.target.id === 'move') {
+      if (name === 'dragover') {
+        e.preventDefault();
+        data.dropEffect = 'move';
+      }
+      if (name === 'dragleave') document.title = 'Move refused';
+    }
+    if (name === 'dragover' && e.target.id === 'card') {
+      e.preventDefault();
+      data.dropEffect = 'none';
+    }
+    if (e.target.id === 'zone') {
+      if (name === 'dragenter') enters++;
+      if (name === 'dragover') {
+        overs++;
+        if (overs === 1 && delay) {
+          const until = performance.now() + delay;
+          while (performance.now() < until) {}
+          payload = 'empty';
+        }
+        e.preventDefault();
+        data.dropEffect = data.types.includes('Files') || data.types.includes('text/uri-list') ? 'copy' : 'move';
+      }
+      if (name === 'drop') {
+        e.preventDefault();
+        drops++;
+        payload = data.getData('text/uri-list') ? 'link' : data.getData('text/plain');
+        if (data.files.length) report(data.files, 'zone');
+      }
+    }
+    if (name === 'dragend') {
+      ends++;
+      document.title = [starts, ends, drops, data.dropEffect, payload, enters > 0 && overs > 0 && trusted].join(' ');
+      if (path === '/' && starts === 1 && enters > 1) document.title = 'Repeated zone entry';
+    }
+    if (name !== 'dragover' || delay) navigator.sendBeacon('/trace', JSON.stringify([path,name,e.target.id,data.dropEffect,drops,trusted]));
+  });
+}
+async function report(files, target) {
+  const f = files[0];
+  const count = files.length;
+  if (path === '/late-read') {
+    window.scrollBy(0, 100);
+    const until = performance.now() + 2400;
+    while (performance.now() < until) {}
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (!window.scrollY) throw new Error('Expected the page to scroll');
+  }
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  if (f.type === 'image/png' && btoa(String.fromCharCode(...bytes)) !== 'PNG_DATA') {
+    document.title = 'Wrong PNG bytes';
+    return;
+  }
+  const content = f.type === 'image/png' ? bytes.slice(0,4).join('.') : new TextDecoder().decode(bytes);
+  document.title = [target, drops, count, f.name, content, trusted].join(' ');
+}
+picker.onchange = e => {
+  trusted &&= e.isTrusted;
+  report(e.target.files, 'input');
+};
+</script>""".replace(b"PNG_DATA", base64.b64encode(png))
+
+
+clicked = threading.Event()
+verified = threading.Event()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/edge-probe":
+            (root / "edge-down").touch()
+            clicked.wait(5)
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/other":
+            (root / "edge-request").touch()
+            print("Waiting for the source click", flush=True)
+            if not verified.wait(30):
+                return self.send_error(504, "Missing source click")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        if self.path == "/blank":
+            self.wfile.write(b"<!doctype html><title>Blank</title><body>Drop here</body>")
+        else:
+            self.wfile.write(b"<title>Other</title>" if self.path == "/other" else page)
+
+    def do_POST(self):
+        event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path in ("/edge-button", "/edge-report"):
+            print(self.path, event, flush=True)
+            expected = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]
+            if event != ["visible", expected, 1, 1, 0]:
+                (root / "unexpected-click").write_text(str(event))
+            if self.path == "/edge-button":
+                clicked.set()
+            else:
+                (root / "edge-report").touch()
+                if not (root / "unexpected-click").exists():
+                    verified.set()
+            self.send_response(204)
+            self.end_headers()
+            return
+        print(event, flush=True)
+        path, name, target, effect, drops, trusted = event
+        allowed = (path == "/" and target in ["zone", "picker"]) or (path == "/late-read" and target == "zone")
+        if not trusted or (name == "drop" and not allowed):
+            (root / "unexpected-drop").write_text(str(event))
+        if path == "/edge" and name == "dragend" and effect == "none" and not drops:
+            (root / "edge-ended").touch()
+        self.send_response(204)
+        self.end_headers()
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+source = Gtk.Window(title="Upload source")
+source.set_accept_focus(False)
+source.set_decorated(False)
+source.set_default_size(70, 600)
+source.move(1190, 150)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, homogeneous=True)
+source.add(box)
+for name in ["a card.txt", "a.png", "a card.png", "sidebar.png"]:
+    label = Gtk.Label(label=name.split(".")[-1])
+    tile = Gtk.EventBox()
+    tile.add(label)
+    box.add(tile)
+    tile.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+    tile.drag_source_add_uri_targets()
+    def send_file(w, ctx, data, info, time, path=root/name):
+        print("Sending", path.name, flush=True)
+        data.set_uris([path.as_uri()])
+    tile.connect("drag-data-get", send_file)
+source.show_all()
+(root / "drag-port").write_text(str(server.server_port) + "\n")
+Gtk.main()
+PY
+source_pid=$!
+trap 'kill "$source_pid" || true; wait "$source_pid" || true; cleanup' EXIT
+for _ in {1..100}; do [[ ! -s "$RUN/drag-port" ]] || break; sleep .05; done
+read -r port < "$RUN/drag-port"
+base="http://127.0.0.1:$port"
+source_window=$(xdotool search --onlyvisible --name '^Upload source$' | head -1)
+open_window "$base/"
+expect Ready
+origin=$(sql 'select current_id from session')
+"$V" drag 390 120 870 180
+expect '1 1 1 move board item 47 true'
+hold_card() {
+    xdotool mousemove 390 120 sleep .15 mousedown 1 sleep .15 mousemove 470 120 sleep .2 mousemove 870 180
+    expect "Dragging $1"
+}
+hold_card 2
+xdotool mousemove 1150 400 mouseup 1
+expect '2 2 1 none board item 47 true'
+hold_card 3
+xdotool key Escape mouseup 1
+expect '3 3 1 none board item 47 true'
+hold_card 4
+xdotool mousemove 120 420 sleep .2 mouseup 1
+expect '4 4 1 none board item 47 true'
+hold_card 5
+xdotool mousemove 120 420 sleep .2 mousemove 870 180 mouseup 1
+expect '5 5 2 move board item 47 true'
+"$V" drag 390 265 870 180
+expect '6 6 3 copy link true'
+"$V" click 390 460
+expect Clicked
+hold_card 7
+xdotool key ctrl+r
+expect Ready
+xdotool mouseup 1
+"$V" click 390 460
+expect Clicked
+"$V" drag 390 120 870 180
+expect '1 1 1 move board item 47 true'
+file_drag() {
+    xdotool windowraise "$source_window" sleep .2 mousemove 1225 "$1" sleep .2 mousedown 1 sleep .15 \
+        mousemove 1200 "$1" sleep .25 mousemove 1160 190 sleep .2 mousemove 1000 185 sleep .2 mousemove "$2" "$3" sleep .3
+    if [[ $(state) == 'Offering files' ]]; then
+        xdotool mouseup 1
+        echo 'A file reached the page before release' >&2
+        exit 1
+    fi
+    xdotool mouseup 1
+}
+staged() {
+    find "$XDG_CACHE_HOME" -type d -name 'drop-*' -path '*/canopy-uploads-*/shared/*/drop-*' -print | sort
+}
+file_drag 220 870 180
+expect 'zone 2 1 a card.txt only this file true'
+"$V" key r
+expect 'Trusted r'
+file_drag 370 870 180
+expect 'zone 3 1 a.png 137.80.78.71 true'
+file_drag 220 870 460
+expect 'input 3 1 a card.txt only this file true'
+[[ $(sql 'select current_id from session') == "$origin" ]]
+images() { sql "select count(*) from visits where url like 'canopy:image/%'"; }
+[[ $(images) == 0 ]]
+accepted=$(staged)
+[[ $(wc -l <<< "$accepted") == 3 ]]
+file_drag 220 870 630
+expect 'Move refused'
+[[ $(staged) == "$accepted" && $(images) == 0 ]]
+[[ $(sql 'select current_id from session') == "$origin" ]]
+image_child() {
+    local parent=$1 file=$2 count=$3 hash
+    hash=$(sha256sum "$RUN/$file" | cut -d' ' -f1)
+    for _ in {1..60}; do
+        [[ $(sql 'select parent_id,url from visits join session on current_id=id') == "$parent|canopy:image/$hash" ]] && break
+        sleep .1
+    done
+    [[ $(images) == "$count" ]]
+    [[ $(sql 'select parent_id,url from visits join session on current_id=id') == "$parent|canopy:image/$hash" ]]
+    [[ $(sql "select count(*) from visits where url like 'file:%'") == 0 ]]
+    [[ -z $(comm -13 <(printf '%s\n' "$accepted") <(staged)) ]]
+    [[ -z $(find "$XDG_CACHE_HOME" -type d -name 'canopy-import-*' -print -quit) ]]
+}
+file_drag 370 390 120
+for _ in {1..60}; do [[ $(images) == 0 ]] || break; sleep .1; done
+[[ $(images) == 1 ]]
+image_child "$origin" a.png 1
+sidebar_parent=$(sql 'select current_id from session')
+file_drag 670 110 480
+for _ in {1..60}; do [[ $(images) == 1 ]] || break; sleep .1; done
+[[ $(images) == 2 ]]
+image_child "$sidebar_parent" sidebar.png 2
+xdotool windowfocus "$id"
+load "$base/blank" Blank
+blank=$(sql 'select current_id from session')
+file_drag 520 870 180
+image_child "$blank" "a card.png" 3
+[[ $(sql "select url from visits where id='$blank'") == "$base/blank" ]]
+echo 'PASS explicit refusal, sidebar and plain page each imported the selected PNG once'
+
+load "$base/replace-file" Ready
+file_drag 370 870 180
+expect Replaced
+[[ $(sql 'select url from visits join session on current_id=id') == "$base/fresh" ]]
+[[ $(images) == 3 && -z $(comm -13 <(printf '%s\n' "$accepted") <(staged)) ]]
+xdotool windowraise "$id" windowfocus "$id"
+load "$base/replace" Ready
+xdotool mousemove 390 120 mousedown 1 sleep .15 mousemove 470 120 sleep .2 mousemove 870 180
+expect Replaced
+xdotool mouseup 1
+[[ $(sql 'select url from visits join session on current_id=id') == "$base/fresh" ]]
+"$V" click 390 460
+expect Clicked
+for kind in slow stall; do
+    load "$base/$kind" Ready
+    xdotool mousemove 390 120 mousedown 1 sleep .15 mousemove 470 120
+    expect 'Dragging 1'
+    return_to_card=()
+    if [[ $kind == slow ]]; then return_to_card=(mousemove 390 120); fi
+    xdotool mousemove 790 180 sleep .03 mousemove 830 180 sleep .03 mousemove 870 180 sleep .03 \
+        "${return_to_card[@]}" mouseup 1
+    expect '1 1 0 none empty true'
+    "$V" click 390 460
+    expect Clicked
+done
+load "$base/late-read" Ready
+before_read=$(staged)
+file_drag 370 870 180
+expect 'zone 1 1 a.png 137.80.78.71 true'
+[[ $(images) == 3 && $(sql 'select url from visits join session on current_id=id') == "$base/late-read" ]]
+[[ $(comm -13 <(printf '%s\n' "$before_read") <(staged) | grep -c .) == 1 ]]
+xdotool windowraise "$id" windowfocus "$id"
+load "$base/edge" Ready
+edge_parent=$(sql 'select current_id from session')
+wait_for_edge() {
+    for _ in {1..80}; do
+        [[ ! -e "$RUN/$1" ]] || return 0
+        sleep .1
+    done
+    echo "Missing $1" >&2
+    exit 1
+}
+[[ ! -e $RUN/edge-request ]]
+"$V" drag 390 265 1260 180
+wait_for_edge edge-request
+wait_for_edge edge-ended
+[[ $(sql 'select current_id from session') == "$edge_parent" ]]
+xdotool mousemove 390 460 mousedown 1
+wait_for_edge edge-down
+xdotool mouseup 1
+wait_for_edge edge-report
+if [[ -e $RUN/unexpected-click ]]; then
+    cat "$RUN/unexpected-click" >&2
+    exit 1
+fi
+expect Other
+[[ $(sql 'select parent_id,url from visits join session on current_id=id') == "$edge_parent|$base/other" ]]
+[[ -e $RUN/edge-ended && ! -e $RUN/unexpected-drop && $(images) == 3 ]]
+edge_child=$(sql 'select current_id from session')
+"$V" key ctrl+alt+Left
+[[ $(sql 'select current_id from session') == "$edge_parent" ]]
+"$V" key ctrl+alt+Right
+[[ $(sql 'select current_id from session') == "$edge_child" ]]
+[[ $(sql "select count(*) from visits where url='$base/other'") == 1 ]]
+[[ ! -e $RUN/unexpected-click ]]
+echo 'PASS one trusted source click before the right pane responded'
+close_window
+echo 'PASS page drags, cancellation, re-entry, link, uploads and sidebar image import'

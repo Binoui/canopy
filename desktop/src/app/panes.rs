@@ -18,6 +18,8 @@ mod saved;
 mod sidebar;
 pub(super) use sidebar::SidebarWidth;
 mod split;
+mod web_drag;
+pub(super) use web_drag::WebDrag;
 
 const LINK_EDGE: f32 = 44.;
 
@@ -156,7 +158,6 @@ pub(crate) struct Panes {
     rail_drag: Option<gpui::WeakEntity<drag::Preview>>,
     opening: bool,
     pub(super) menu: Option<PlacementMenu>,
-    pub link: Option<Url>,
     pub offset: (f32, f32),
     pub editor: Option<(u32, [i32; 4])>,
 }
@@ -269,7 +270,7 @@ impl Shell {
         self.panes.maximized = None;
         self.panes.pending_third = None;
         self.panes.menu = None;
-        self.panes.link = None;
+        self.cancel_web_drag();
         self.map = None;
         self.sync_peer();
         self.panes.save_splits(&dir)
@@ -712,6 +713,14 @@ impl Shell {
             cx.notify();
         }
         if !window.is_window_active() {
+            if self
+                .web_drag
+                .as_ref()
+                .is_some_and(|d| self.document_window(d.document) == window.window_handle())
+                && self.cancel_web_drag()
+            {
+                cx.notify();
+            }
             let had_preview = self.pin_preview.is_some();
             self.hide_pin_preview();
             if let Mode::Sync(form) = &mut self.mode
@@ -1002,6 +1011,10 @@ impl Shell {
     }
 
     pub(super) fn page_input(&self) -> Option<u32> {
+        self.input_document(false)
+    }
+
+    fn input_document(&self, allow_loading: bool) -> Option<u32> {
         if let Some(doc) = self.fullscreen_document() {
             return Some(doc).filter(|d| self.surfaces.live(*d).is_some());
         }
@@ -1016,7 +1029,7 @@ impl Shell {
                 self.document.filter(|doc| {
                     !self.map_covers(*doc)
                         && self.pages_visible()
-                        && self.loading.is_none()
+                        && (allow_loading || self.loading.is_none())
                         && Some(*doc) != self.reference_doc()
                 })
             })
@@ -1113,6 +1126,7 @@ impl Shell {
             (w as u32).min(MAX_FRAME_WIDTH),
             (h as u32).min(MAX_FRAME_HEIGHT),
         );
+        let page_target = self.web_drag_target(doc, bounds, window);
         let frame = self.surfaces.live(doc);
         if let Some(command) = self.panes.viewport(
             doc,
@@ -1149,60 +1163,72 @@ impl Shell {
                 f32::from(p.y - bounds.origin.y) * target.1 as f32 / h,
             )
         };
-        let release = move |s: &mut Shell,
-                            e: &MouseUpEvent,
-                            window: &mut Window,
-                            cx: &mut Context<Shell>| {
-            if matches!(e.button, MouseButton::Right | MouseButton::Middle) {
-                if s.page_input() == Some(doc) {
-                    let button = if e.button == MouseButton::Right {
-                        "right"
-                    } else {
-                        "middle"
-                    };
+        let release = move |inside: bool| {
+            move |s: &mut Shell, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Shell>| {
+                if matches!(e.button, MouseButton::Right | MouseButton::Middle) {
+                    if s.page_input() == Some(doc) {
+                        let button = if e.button == MouseButton::Right {
+                            "right"
+                        } else {
+                            "middle"
+                        };
+                        let (x, y) = local(e.position);
+                        let flags = keyboard::flags(window, e.modifiers);
+                        s.input_for(doc, format!("{button} {doc} {x:.0} {y:.0} up {flags}"), cx);
+                    }
+                    return;
+                }
+                let offset = f32::from(e.position.x - bounds.left());
+                let edge = if offset < LINK_EDGE {
+                    Some(Placement::Left)
+                } else if offset > w - LINK_EDGE {
+                    Some(Placement::Right)
+                } else {
+                    None
+                };
+                if let Some((id, reserved)) = s.release_web_page(doc, edge, e.position, window) {
                     let (x, y) = local(e.position);
                     let flags = keyboard::flags(window, e.modifiers);
-                    s.input_for(doc, format!("{button} {doc} {x:.0} {y:.0} up {flags}"), cx);
-                }
-                return;
-            }
-            if s.pressed == Some(doc) {
-                s.pressed = None;
-                let (x, y) = local(e.position);
-                let flags = keyboard::flags(window, e.modifiers);
-                let clicks = e.click_count;
-                s.allow_page_copy(doc);
-                s.input_for(doc, format!("up {x} {y} {clicks} {flags}"), cx);
-                if let Some(url) = s.panes.link.take() {
-                    cx.notify();
-                    if s.page_input() != Some(doc) || !s.page_bounds(window).contains(&e.position) {
-                        return;
-                    }
-                    let Some(parent) = s.focused_page().map(|v| v.id) else {
-                        return;
-                    };
-                    let edge = f32::from(e.position.x - bounds.origin.x);
-                    if bounds.contains(&e.position) && (edge < LINK_EDGE || edge > w - LINK_EDGE) {
-                        let side = if edge < LINK_EDGE {
-                            Placement::Left
-                        } else {
-                            Placement::Right
-                        };
-                        s.place_link(parent, url, side, cx);
+                    let clicks = e.click_count;
+                    let inside = if !inside || !bounds.contains(&e.position) {
+                        0
+                    } else if reserved {
+                        2
                     } else {
-                        let owner = window.window_handle().window_id();
-                        s.choose_placement(PlacementSource::Link { parent, url }, owner, cx);
-                    }
+                        1
+                    };
+                    s.allow_page_copy(doc);
+                    s.input_for(
+                        doc,
+                        format!("up {x} {y} {clicks} {flags} {doc} {id} {inside}"),
+                        cx,
+                    );
+                    cx.notify();
                 }
             }
         };
         let hand = self.live_pages.iter().any(|p| p.document == doc && p.hand);
+        let file_target = page_target.clone();
+        let press_target = page_target.clone();
         view.when(hand, |view| view.cursor_pointer())
             .child(image(frame))
+            .child(self.watch_web_drag(doc, page_target, cx))
+            .on_drop(
+                cx.listener(move |s, paths: &gpui::ExternalPaths, window, cx| {
+                    s.drop_on_page(
+                        doc,
+                        file_target.clone(),
+                        local(window.mouse_position()),
+                        paths,
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .children(self.widget_view(doc, target))
             .children(self.suggestion_menu(doc, w, h, cx))
             .when(
-                self.panes.link.is_some() && self.pressed == Some(doc),
+                self.web_drag.as_ref().is_some_and(|d| d.link(doc)),
                 |view| {
                     let c = chrome::colors(cx);
                     let edge = || {
@@ -1251,17 +1277,17 @@ impl Shell {
                     s.login_panel = None;
                     s.suggestions = None;
                     s.focus_page();
-                    s.panes.link = None;
-                    s.pressed = Some(doc);
+                    let id = s.press_web_page(doc, press_target.clone());
+                    s.pointer = Some(e.position);
                     let (x, y) = local(e.position);
                     let flags = keyboard::flags(window, e.modifiers);
                     let clicks = e.click_count;
-                    s.input_for(doc, format!("down {x} {y} {clicks} {flags}"), cx);
+                    s.input_for(doc, format!("down {x} {y} {clicks} {flags} {doc} {id}"), cx);
                     cx.notify();
                 }),
             )
-            .on_mouse_up(MouseButton::Left, cx.listener(release))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
+            .on_mouse_up(MouseButton::Left, cx.listener(release(true)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(release(false)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |s, e: &MouseDownEvent, window, cx| {
@@ -1276,8 +1302,8 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .on_mouse_up(MouseButton::Right, cx.listener(release))
-            .on_mouse_up_out(MouseButton::Right, cx.listener(release))
+            .on_mouse_up(MouseButton::Right, cx.listener(release(true)))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(release(true)))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(move |s, _, _, cx| s.history_for(doc, Act::Back, cx)),
@@ -1294,13 +1320,27 @@ impl Shell {
                     s.input_for(doc, format!("middle {doc} {x:.0} {y:.0} down {flags}"), cx);
                 }),
             )
-            .on_mouse_up(MouseButton::Middle, cx.listener(release))
-            .on_mouse_up_out(MouseButton::Middle, cx.listener(release))
-            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+            .on_mouse_up(MouseButton::Middle, cx.listener(release(true)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(release(true)))
+            .on_mouse_exit(cx.listener(move |s, _, _, _| {
+                if s.web_drag.as_ref().is_some_and(|d| d.held(doc)) {
+                    s.pointer = None;
+                    s.page.send(format!("pointer {doc} leave"));
+                }
+            }))
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, window, cx| {
                 if !cx.has_active_drag() && s.pointer != Some(e.position) {
                     s.pointer = Some(e.position);
+                    let offset = f32::from(e.position.x - bounds.left());
+                    if (offset < LINK_EDGE || offset > w - LINK_EDGE)
+                        && s.web_drag.as_ref().is_some_and(|d| d.link(doc))
+                    {
+                        s.page.send(format!("pointer {doc} leave"));
+                        return;
+                    }
                     let (x, y) = local(e.position);
-                    s.page.send(format!("pointer {doc} move {x} {y}"));
+                    let flags = keyboard::flags(window, e.modifiers);
+                    s.page.send(format!("pointer {doc} move {x} {y} 0 {flags}"));
                 }
             }))
             .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {

@@ -145,12 +145,21 @@ impl Shell {
     pub(in crate::app) fn drop_images(
         &mut self,
         paths: &gpui::ExternalPaths,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_private() {
+        if !self.take_file_drop(window, cx) || self.is_private() || self.drop_blocked() {
             return;
         }
+        self.import_dropped_images(paths, cx);
+    }
+
+    pub(in crate::app) fn import_dropped_images(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_web_drag();
         let scope = self
             .mode
             .launch_scope()
@@ -158,7 +167,12 @@ impl Shell {
         self.import_files(scope, paths.paths().to_vec(), cx);
     }
 
-    fn import_files(&mut self, scope: Scope, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(in crate::app) fn import_files(
+        &mut self,
+        scope: Scope,
+        paths: impl IntoIterator<Item = PathBuf, IntoIter: 'static>,
+        cx: &mut Context<Self>,
+    ) {
         let images = paths.into_iter().map(|path| {
             let title = path
                 .file_stem()

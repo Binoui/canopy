@@ -26,7 +26,7 @@ impl Shell {
         self.cancel_permission();
         self.reset_logins();
         self.menu = None;
-        self.pressed = None;
+        self.cancel_web_drag();
         if let Some(old) = &self.popup {
             self.panes.viewports.remove(&old.document);
         }

@@ -6,6 +6,7 @@ mod cli;
 mod closing;
 mod column;
 mod favorites;
+mod file_drag;
 mod forms;
 mod history;
 mod imports;
@@ -327,7 +328,7 @@ impl Shell {
                 history_delete_held: false,
                 dialog_keys: Default::default(),
                 pointer: None,
-                pressed: None,
+                web_drag: None,
                 map: None,
                 shutting_down: false,
                 _root_lock: root_lock,
@@ -619,7 +620,7 @@ struct Shell {
     history_delete_held: bool,
     dialog_keys: std::collections::HashSet<String>,
     pointer: Option<Point<Pixels>>,
-    pressed: Option<u32>,
+    web_drag: Option<panes::WebDrag>,
     panes: panes::Panes,
     map: Option<map::Map>,
     shutting_down: bool,
@@ -1210,7 +1211,7 @@ impl Shell {
             self.map = None;
         }
         self.panes.menu = None;
-        self.panes.link = None;
+        self.cancel_web_drag();
         if let Act::Select(visit) = &act
             && self.raise_reference(*visit, cx)
         {
@@ -1419,6 +1420,13 @@ impl Shell {
     }
 
     fn record_scroll(&mut self, document: u32, y: i64, cx: &mut Context<Self>) {
+        if self
+            .web_drag
+            .as_ref()
+            .is_some_and(|d| d.files_for(document))
+        {
+            self.cancel_web_drag();
+        }
         if (self.document == Some(document) && self.tree.record_scroll(y))
             || (self.panes.other.doc == Some(document) && self.panes.other.view.record_scroll(y))
             || (self.document != Some(document)
@@ -1455,8 +1463,17 @@ impl Shell {
             previous: document, ..
         }
         | Event::Browsing { document }
+        | Event::Released { document }
+        | Event::DesktopEnd { document }
         | Event::Crashed { document, .. } = event
         {
+            if self
+                .web_drag
+                .as_ref()
+                .is_some_and(|d| d.document == document)
+            {
+                self.cancel_web_drag();
+            }
             self.text_reads.cancel(Some(document));
         }
         if let Event::Crashed { document, request } = event {
@@ -1876,13 +1893,21 @@ impl Shell {
                 self.popup_changed(document, &url, width, height, window, cx);
                 return Ok(());
             }
-            Event::DragLink { document, url }
-                if self.fullscreen_document().is_none()
-                    && self.panes.enabled
-                    && self.pressed == Some(document)
-                    && self.page_input() == Some(document) =>
-            {
-                self.panes.link = canopy::address::web_url(&url).ok();
+            Event::DragStart { document, id, url } => {
+                self.start_web_drag(document, id, url);
+                return Ok(());
+            }
+            Event::DragReady { document, id } => {
+                self.confirm_web_drag(document, id, window, cx);
+                return Ok(());
+            }
+            Event::DragEnd {
+                document,
+                id,
+                outcome,
+                files,
+            } => {
+                self.end_web_drag(document, id, outcome, files, window, cx);
                 return Ok(());
             }
             Event::Queue {
@@ -2378,7 +2403,7 @@ impl Shell {
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
         cx.notify();
-        if key == "escape" && self.cancel_resize() {
+        if key == "escape" && (self.cancel_web_drag() || self.cancel_resize()) {
             return;
         }
         // GPUI on X11 sends repeated key downs without setting is_held.
@@ -2502,9 +2527,6 @@ impl Shell {
         }
         if self.panes.enabled && self.popup.is_none() && !self.mode.overlay() {
             let detached = self.is_detached(window);
-            if key == "escape" && self.panes.link.take().is_some() {
-                return;
-            }
             if key == "escape" && self.third_visible() && self.reference_visit().is_none() {
                 return self.close_float(cx);
             }
@@ -2921,6 +2943,7 @@ impl Render for Shell {
         }
         self.sync_colors(cx);
         self.check_auth();
+        self.check_web_drag();
         if let Some(view) = self.fullscreen_view(window, cx) {
             return view;
         }

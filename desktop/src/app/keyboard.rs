@@ -156,6 +156,10 @@ impl Shell {
     pub(super) fn keyboard_root(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let root = div()
             .track_focus(&self.focus)
+            .on_drag_move(cx.listener(Self::move_files))
+            .when(cx.compositor_name() == "Wayland", |root| {
+                root.child(file_drag::watch_release())
+            })
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed));
         if !window.is_window_active() {

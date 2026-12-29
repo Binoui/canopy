@@ -226,8 +226,7 @@ impl Shell {
         if let Some(frame) = self.popup_frame.take() {
             cx.drop_image(frame.image, None);
         }
-        self.pressed = None;
-        self.panes.link = None;
+        self.web_drag = None;
         self.panes.menu = None;
         self.end_reading();
         self.reset_logins();

@@ -808,6 +808,7 @@ impl Shell {
         let width = self.sidebar_width.effective(window.viewport_size().width);
         let visible = !self.collapsed;
         let divider = (visible && !cx.has_active_drag()).then(|| self.sidebar_divider(cx));
+        let drop_images = cx.listener(Self::drop_images);
         let shell = cx.entity();
         let slide = SpringAnimation::new(SpringConfig::new(1600., 80., 1.)).to(visible);
         div()
@@ -820,6 +821,7 @@ impl Shell {
                         .left(width * (phase.0 - 1.))
                         .w(width)
                         .occlude()
+                        .on_drop(drop_images)
                         .child(RailBody(shell, width))
                         .when(phase.0 >= 1., |panel| panel.children(divider))
                 })
