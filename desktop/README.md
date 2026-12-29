@@ -445,7 +445,7 @@ Run `desktop/check-passwords` to check CSV confirmation, file permissions and pa
 
 ### Print checks
 
-Run `desktop/check-print` with a built desktop and helper, Python’s D-Bus and GLib bindings, `dbus-daemon` and Poppler. Each mode uses a local site and a private profile. The window checks run under Xvfb with a private session bus and no access to the system bus or CUPS.
+Run `desktop/check-print` with a built desktop and helper, Python’s D-Bus and GLib bindings, `dbus-daemon` and Poppler. Each mode uses a local site and a private profile. The three window modes (`--window`, `--panes` and `--dialog`) use `canopy-verify` and also need Xvfb, `xdotool`, ImageMagick and `sqlite3`. They run with a private session bus and no access to the system bus or CUPS.
 
 | Mode | Real | Simulated |
 | --- | --- | --- |
@@ -454,13 +454,13 @@ Run `desktop/check-print` with a built desktop and helper, Python’s D-Bus and 
 | `--panes` | Split and detached panes, adjacent shortcuts, docking and quitting | Print portal and dialog |
 | `--dialog` | Desktop portal, GTK dialog, Cancel, Escape and two print-to-file jobs | None |
 
-`--dialog` needs `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `gdbus`, `dbus-monitor`, `xdotool` and ImageMagick. It enables only GTK’s file backend. It checks the portal calls, the notice area after each dismissal and the print-only text and page count in each PDF. Inspect the saved screenshots for the wording after Escape. If Tesseract is installed the check also reads the notice.
+`--dialog` also needs `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `gdbus` and `dbus-monitor`. It enables only GTK’s file backend. It checks the portal calls, the notice area after each dismissal and the print-only text and page count in each PDF. Inspect the saved screenshots for the wording after Escape. If Tesseract is installed the check also reads the notice.
 
-Only `--helper` tests selection printing, using a simulated dialog answer. The GTK dialog check prints whole pages. These modes do not exercise Wayland dialogs, KDE’s backend or physical printers.
+Only `--helper` tests selection printing, using a simulated dialog answer. The GTK dialog check prints the whole document. These modes do not exercise Wayland dialogs, KDE’s backend or physical printers.
 
 ### Wayland drag check
 
-Run `desktop/check-wayland-drag` with KWin 6, libei, `dbus-daemon`, GTK 3 and PyGObject. It starts a private virtual KWin compositor and sends input through libei. The pointer starts over the GTK file source before typing and stays there until the button press. The drag enters the orange area and ends in the blue area.
+Run `desktop/check-wayland-drag` with KWin 6, libei, `dbus-daemon`, GTK 3 and PyGObject. The initial `canopy-verify` run also needs Xvfb, `xdotool` and `sqlite3`. The drag check starts a private virtual KWin compositor and sends input through libei. The pointer starts over the GTK file source before typing and stays there until the button press. The drag enters the orange area and ends in the blue area.
 
 - On a single page and across split panes, a file list received before the last movement delivers one file at the blue target. A late list delivers nothing and leaves the current page and tree unchanged.
 - The split run repeats both cases without typing and checks that fresh motion after a late list restores the drop.
@@ -481,7 +481,9 @@ For **Ctrl+P** the window sends `print <document>`. Both that command and a site
 
 The helper opens Chromium’s PDF read-only and unlinks it inside the sandbox. It passes the descriptor over a private Unix datagram socket, fd 7 in the helper. The payload is the document and job ID as two native-endian 32-bit integers. The helper sends `printfile` and releases Chromium without waiting for the portal. The shell checks the IDs, current owner, descriptor access, file type, link count, PDF signature and 512 MiB limit before submitting the file to the same portal service that supplied the settings. A job that ends before transfer sends `printend`.
 
-CEF does not report when a page range matches no pages. After applying settings the helper asks the renderer to evaluate `0`. If no PDF arrives within ten seconds of the renderer’s reply, the helper ends the job. It calls `StopLoad` only if the original document is still current and idle. This lets the next print proceed.
+CEF does not report when a page range matches no pages. After applying settings the helper asks the renderer to evaluate `0`. It ends the job if no PDF arrives within ten seconds of the reply. A timeout or a Canopy command to navigate, close or cancel can call `StopLoad` while the original document is still current and idle. Page-initiated navigation and focus loss end the job without stopping the browser.
+
+Chromium may still hold an interrupted job if the helper called `StopLoad` before the ten-second wait began or could not call it at all. The next **Ctrl+P** on that browser can call `StopLoad` before printing. The helper waits up to five seconds for an idle browser and checks the requested document and focus before and after the call. A new navigation or loss of focus discards the waiting request. A site’s `window.print()` bypasses this recovery step.
 
 GPUI keeps the most recent paint for each visible document and up to three more for recent switches or paints that arrived before their navigation events. When a link replaces a document in the same pane and origin, its last image can remain visible for up to 150 ms. It accepts no input. The first paint for the destination replaces it.
 
