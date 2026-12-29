@@ -18,6 +18,10 @@ path = "../experiments/src/main.rs"
 name = "gpu_frame"
 path = "vendor/gpui_renderer_wgpu/tests/gpu_frame.rs"
 
+[[test]]
+name = "xdnd"
+path = "vendor/gpui_platform_linux/tests/xdnd.rs"
+
 [dependencies]
 anyhow = "1"
 async-channel = "2"

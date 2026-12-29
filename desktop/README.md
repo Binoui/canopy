@@ -22,6 +22,8 @@ In a regular window, drop local files on an upload zone or file input. Canopy of
 
 On Wayland, Canopy needs to see the pointer move after it receives the file list. If the list arrives too late, Canopy ignores the drop. Try again and move the pointer slightly over the target before releasing.
 
+On X11, Canopy ignores a drop if the source reports it before sending the file list. Try again and pause over the target before releasing.
+
 Drop an image on the sidebar to open it as a new page. Canopy also tries to import images when a page refuses a drop or Chromium tries to open the dropped file directly. A site can accept a drop without displaying a result.
 
 A page can show a message, ask a question or request text. The dialog names the site and covers only its page. Press **Tab** to move between controls, **Enter** to accept or **Esc** to cancel. A background page waits for your answer until you return to it.
