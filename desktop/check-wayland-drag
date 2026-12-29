@@ -99,6 +99,11 @@ class Site(BaseHTTPRequestHandler):
 
 
 def offer_file(run):
+    same(os.environ.get("WAYLAND_DISPLAY"), DISPLAY)
+    same(os.environ.get("XDG_RUNTIME_DIR"), str(run / "rt"))
+    same(os.environ.get("DBUS_SESSION_BUS_ADDRESS"), f"unix:path={run}/rt/test-bus")
+    same(os.environ.get("GDK_BACKEND"), "wayland")
+    assert "WAYLAND_SOCKET" not in os.environ and (run / "rt/file-list").is_socket()
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
