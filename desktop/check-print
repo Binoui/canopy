@@ -50,8 +50,8 @@ PAGES["/step"] = PAGES["/sheet"].replace("window.print()", "location.replace(&qu
 PAGES["/after-range"] = PAGES["/other"] + """<script>
     const id = crypto.randomUUID()
     onload = () => {
-        navigator.sendBeacon('/loaded/' + id)
-        setTimeout(() => navigator.sendBeacon('/active/' + id), 11000)
+        requestAnimationFrame(() => requestAnimationFrame(() => navigator.sendBeacon('/painted/' + id)))
+        setTimeout(() => { if (!n) navigator.sendBeacon('/active/' + id) }, 11000)
     }
     addEventListener('afterprint', () => navigator.sendBeacon('/printed/' + id))
 </script>"""
@@ -334,6 +334,19 @@ def check_jobs(helper, origin):
     helper.send(f"show {other} 0")
     print("PASS Navigation, closing and losing focus dismiss the dialog. A hidden page cannot print")
 
+    for blur in (False, True):
+        dialog = helper.print(other)
+        helper.reply(dialog, {**WHOLE, "pages": [[40, 50]]})
+        helper.send("native 0" if blur else f"print-reply {other} {dialog['id']} cancel")
+        helper.expect("printend", document=other, id=dialog["id"], failed=False)
+        helper.quiet()
+        if blur:
+            helper.send(f"show {other} 0")
+        dialog = helper.print(other)
+        helper.reply(dialog)
+        same(helper.file(dialog), OTHER)
+    print("PASS Cancel and focus loss immediately after range approval both allow a fresh print")
+
     choice = helper.load(origin + "/choice")
     dialog = helper.print(choice)
     same(dialog["selection"], True)
@@ -544,22 +557,27 @@ def check_window(run):
             finish(OTHER)
             print("PASS A stopped print service ends the dialog and the next print works")
 
-            for answer, choice in (("Cancel", {"prepare": 1}),
-                                   ("range 40-50", {"settings": {"print-pages": "ranges", "page-ranges": "40-50"}})):
+            for cancel, wait in ((True, True), (False, True), (False, False)):
                 visit(origin + "/step", "Ready")
-                portal.choose(**choice)
+                if cancel:
+                    portal.choose(prepare=1)
+                else:
+                    portal.choose(settings={"print-pages": "ranges", "page-ranges": "40-50"})
                 drive("key", "ctrl+p")
                 opened()
                 portal.quiet(.5)
                 drive("click", "780", "390")
                 page("Other")
-                loaded = BEACONS.get(timeout=12)
-                assert loaded.startswith("/loaded/"), loaded
-                document = loaded.removeprefix("/loaded/")
-                same(BEACONS.get(timeout=15), "/active/" + document)
-                portal.quiet()
+                painted = BEACONS.get(timeout=12)
+                assert painted.startswith("/painted/"), painted
+                document = painted.removeprefix("/painted/")
+                if wait:
+                    same(BEACONS.get(timeout=15), "/active/" + document)
+                    portal.quiet()
                 same(list(incoming(app).iterdir()), [])
-                print(f"PASS Page navigation after {answer} stays active past the previous print deadline")
+                answer = "Cancel" if cancel else "range 40-50"
+                when = "after 11 seconds" if wait else "at first paint"
+                print(f"PASS The replacement page is active {when} following {answer}")
 
                 printed = 0
                 portal.choose()
