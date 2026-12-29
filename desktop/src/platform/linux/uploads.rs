@@ -48,7 +48,7 @@ impl Uploads {
         selection: Selection,
     ) -> Result<(String, Vec<PathBuf>)> {
         let key = format!("drop-{id}");
-        let folder = self.shared.join(document.to_string()).join(&key);
+        let folder = self.drop_folder(document, id);
         let copies = selection
             .names
             .iter()
@@ -56,6 +56,42 @@ impl Uploads {
             .map(|(index, name)| folder.join(index.to_string()).join(name))
             .collect();
         Ok((self.publish(document, key, selection)?, copies))
+    }
+
+    fn drop_folder(&self, document: u32, id: u32) -> PathBuf {
+        self.shared
+            .join(document.to_string())
+            .join(format!("drop-{id}"))
+    }
+
+    pub(crate) fn discard_drop(&self, document: u32, id: u32) {
+        let _ = fs::remove_dir_all(self.drop_folder(document, id));
+    }
+
+    pub(crate) fn withdraw_drop(
+        &self,
+        document: u32,
+        id: u32,
+        copies: Vec<PathBuf>,
+    ) -> Result<impl Iterator<Item = PathBuf> + use<>> {
+        let folder = self.drop_folder(document, id);
+        let cache = self
+            .root
+            .path()
+            .parent()
+            .context("Missing upload directory")?;
+        let snapshot = tempfile::Builder::new()
+            .prefix("canopy-import-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(cache)?;
+        let relative = copies
+            .iter()
+            .map(|copy| copy.strip_prefix(&folder).map(Path::to_owned))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        fs::rename(&folder, snapshot.path().join("files"))?;
+        Ok(relative
+            .into_iter()
+            .map(move |file| snapshot.path().join("files").join(file)))
     }
 
     fn publish(
@@ -211,6 +247,48 @@ mod tests {
         assert!(uploads.shared.join("5/1/0").join(name).is_file());
         uploads.end_document(5);
         assert!(!copies[0].exists() && !copies[1].exists());
+        Ok(())
+    }
+
+    #[test]
+    fn refused_drop_is_private_until_import_finishes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = root.path().join("shared");
+        let uploads = Uploads { root, shared };
+        let source = uploads.root.path().join("picture.png");
+        fs::write(&source, "selected")?;
+        let selection = Selection::prepare(uploads.root.path(), vec![source.clone()])?;
+        let (_, copies) = uploads.publish_drop(7, 9, selection)?;
+        fs::write(&source, "replaced")?;
+        let mut import = uploads.withdraw_drop(7, 9, copies)?;
+        assert!(!uploads.shared.join("7/drop-9").exists());
+        uploads.end_document(7);
+        drop(uploads);
+        let path = import.next().unwrap();
+        assert_eq!(path.file_name().unwrap(), "picture.png");
+        assert_eq!(fs::read_to_string(&path)?, "selected");
+        drop(import);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_one_drop_leaves_other_choices_alone() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = root.path().join("shared");
+        let uploads = Uploads { root, shared };
+        let path = uploads.root.path().join("file");
+        fs::write(&path, "selected")?;
+        for id in [1, 2] {
+            let selection = Selection::prepare(uploads.root.path(), vec![path.clone()])?;
+            uploads.publish_drop(7, id, selection)?;
+        }
+        uploads.discard_drop(7, 2);
+        assert!(!uploads.shared.join("7/drop-2").exists());
+        assert_eq!(
+            fs::read_to_string(uploads.shared.join("7/drop-1/0/file"))?,
+            "selected"
+        );
         Ok(())
     }
 

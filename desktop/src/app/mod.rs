@@ -1904,8 +1904,9 @@ impl Shell {
                 document,
                 id,
                 outcome,
+                files,
             } => {
-                self.end_web_drag(document, id, outcome, window, cx);
+                self.end_web_drag(document, id, outcome, files, window, cx);
                 return Ok(());
             }
             Event::Queue {

@@ -389,6 +389,8 @@ pub enum Event {
         document: u32,
         id: u32,
         outcome: DragOutcome,
+        #[serde(default)]
+        files: bool,
     },
     Queue {
         document: u32,

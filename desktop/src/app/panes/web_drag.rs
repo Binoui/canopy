@@ -196,24 +196,36 @@ impl Shell {
         document: u32,
         id: u32,
         outcome: DragOutcome,
-        window: &mut Window,
+        files: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if outcome == DragOutcome::Rejected
-            && self.web_drag.as_ref().is_some_and(|drag| {
-                drag.matches(document, id) && !self.visible_drop(drag, window, cx)
-            })
-        {
-            self.web_drag = None;
+        let import = files && outcome != DragOutcome::Dropped;
+        let current = self.web_drag.as_ref().is_some_and(|drag| {
+            drag.matches(document, id)
+                && drag.files_for(document) == files
+                && outcome == DragOutcome::Rejected
+                && self.visible_drop(drag, window, cx)
+        });
+        let fallback =
+            WebDrag::finish(&mut self.web_drag, document, id, outcome).filter(|_| current);
+        if import {
+            let Some(uploads) = self.page.run().and_then(|run| run.uploads.as_ref()) else {
+                return;
+            };
+            let Some(Phase::Files { copies, .. }) = fallback else {
+                return uploads.discard_drop(document, id);
+            };
+            match uploads.withdraw_drop(document, id, copies) {
+                Ok(snapshot) => self.import_files(self.focused_scope(), snapshot, cx),
+                Err(error) => {
+                    uploads.discard_drop(document, id);
+                    self.notice(format!("Could not open files. {error}"));
+                }
+            }
             return;
         }
-        let Some(fallback) = WebDrag::finish(&mut self.web_drag, document, id, outcome) else {
-            return;
-        };
-        if let Phase::Files { copies, .. } = fallback {
-            self.import_files(self.focused_scope(), copies, cx);
-            return;
-        }
+        let Some(fallback) = fallback else { return };
         if let Phase::Released {
             link: Some(url),
             edge,

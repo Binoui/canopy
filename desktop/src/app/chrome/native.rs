@@ -170,7 +170,7 @@ impl Shell {
     pub(in crate::app) fn import_files(
         &mut self,
         scope: Scope,
-        paths: Vec<PathBuf>,
+        paths: impl IntoIterator<Item = PathBuf, IntoIter: 'static>,
         cx: &mut Context<Self>,
     ) {
         let images = paths.into_iter().map(|path| {
