@@ -64,6 +64,10 @@ pub(super) fn receive(socket: &UnixDatagram, document: u32, id: u32) -> Result<F
     };
     let file = File::from(rights.next().context("Missing PDF")?);
     ensure!(rights.next().is_none());
+    checked(file)
+}
+
+pub(super) fn checked(file: File) -> Result<File> {
     let meta = file.metadata()?;
     ensure!(meta.is_file() && meta.nlink() == 0 && (5..=512 << 20).contains(&meta.len()));
     ensure!(fcntl_getfl(&file)? & OFlags::ACCMODE == OFlags::RDONLY);
