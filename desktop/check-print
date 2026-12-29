@@ -46,6 +46,15 @@ PAGES = {
                "<script>getSelection().selectAllChildren(chosen)</script>",
 }
 PAGES["/keys"] = PAGES["/sheet"]
+PAGES["/step"] = PAGES["/sheet"].replace("window.print()", "location.replace(&quot;/after-range&quot;)")
+PAGES["/after-range"] = PAGES["/other"] + """<script>
+    const id = crypto.randomUUID()
+    onload = () => {
+        navigator.sendBeacon('/loaded/' + id)
+        setTimeout(() => navigator.sendBeacon('/active/' + id), 11000)
+    }
+    addEventListener('afterprint', () => navigator.sendBeacon('/printed/' + id))
+</script>"""
 PAGES["/next"] = PAGES["/other"] + """<script>
     onload = () => requestAnimationFrame(() => requestAnimationFrame(() => navigator.sendBeacon('/next-painted')))
 </script>"""
@@ -303,7 +312,7 @@ def check_jobs(helper, origin):
     dialog = helper.print(other)
     helper.reply(dialog)
     same(helper.file(dialog), OTHER)
-    print("PASS Leaving an invalid range lets the new document print on its first request")
+    print("PASS An immediate Canopy load after range approval lets the new document print on its first request")
 
     sheet = helper.load(origin + "/sheet")
     dialog = helper.print(sheet)
@@ -534,6 +543,32 @@ def check_window(run):
             opened()
             finish(OTHER)
             print("PASS A stopped print service ends the dialog and the next print works")
+
+            for answer, choice in (("Cancel", {"prepare": 1}),
+                                   ("range 40-50", {"settings": {"print-pages": "ranges", "page-ranges": "40-50"}})):
+                visit(origin + "/step", "Ready")
+                portal.choose(**choice)
+                drive("key", "ctrl+p")
+                opened()
+                portal.quiet(.5)
+                drive("click", "780", "390")
+                page("Other")
+                loaded = BEACONS.get(timeout=12)
+                assert loaded.startswith("/loaded/"), loaded
+                document = loaded.removeprefix("/loaded/")
+                same(BEACONS.get(timeout=15), "/active/" + document)
+                portal.quiet()
+                same(list(incoming(app).iterdir()), [])
+                print(f"PASS Page navigation after {answer} stays active past the previous print deadline")
+
+                printed = 0
+                portal.choose()
+                drive("key", "ctrl+p")
+                opened()
+                finish(OTHER)
+                same(BEACONS.get(timeout=12), "/printed/" + document)
+                portal.quiet()
+                print(f"PASS The first Ctrl+P after {answer} prints the replacement document exactly once")
 
             visit(origin + "/automatic", "Returned")
             portal.quiet()
