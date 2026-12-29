@@ -171,7 +171,7 @@ Choose **Fit** or press **0** to see how the branches connect. The button then s
 
 **Drag a link**
 
-Drop a link on a green edge to open it on that side immediately, even when the site accepts links. Elsewhere in the pane, the site handles a link it accepts. If it refuses the link, choose **Left**, **Right**, **Float** or **Window**. Click a choice or use the arrow keys and **Enter**. Press **Esc** to cancel. The new page belongs to the branch you dragged from.
+Drop a web link on a green edge to open it on that side immediately, even when the site accepts links. Elsewhere in the pane, the site handles a link it accepts. If it refuses the link, choose **Left**, **Right**, **Float** or **Window**. Click a choice or use the arrow keys and **Enter**. Press **Esc** to cancel. The new page belongs to the branch you dragged from.
 
 **Keep a reference in view**
 
