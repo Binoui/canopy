@@ -869,6 +869,10 @@ class Page final : public CefClient,
         browser->GetHost()->SetFocus(mode_ != Mode::Browser || session_.Focused() == this);
     }
 
+    bool DoClose(CefRefPtr<CefBrowser> browser) override {
+        return mode_ == Mode::Popup && !closing_ && printing_->defer_close(browser);
+    }
+
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
         CancelPointer();
         if (downloads_)

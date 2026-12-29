@@ -258,11 +258,18 @@ class Printing final : public CefBaseRefCounted {
     }
 
     void finished(Job *job) {
-        if (job_ == job)
-            job_ = nullptr;
+        if (job_ != job)
+            return;
+        job_ = nullptr;
+        if (auto browser = std::exchange(closing_popup_, nullptr))
+            CefPostTask(TID_UI, base::BindOnce([](CefRefPtr<CefBrowser> popup) {
+                if (popup->IsValid())
+                    popup->GetHost()->CloseBrowser(true);
+            }, browser));
     }
 
     CefRefPtr<Job> job_;
+    CefRefPtr<CefBrowser> closing_popup_;
     uint64_t revision_ = 0;
     std::optional<std::chrono::steady_clock::time_point> requested_;
     IMPLEMENT_REFCOUNTING(Printing);
@@ -282,6 +289,14 @@ class Printing final : public CefBaseRefCounted {
 
     bool choosing() const { return job_ && job_->choosing(); }
     bool active() const { return job_ != nullptr; }
+
+    bool defer_close(CefRefPtr<CefBrowser> browser) {
+        if (!active() || choosing())
+            return false;
+        closing_popup_ = browser;
+        job_->Settle(browser);
+        return true;
+    }
 
     void request(CefRefPtr<CefBrowserHost> host) {
         using namespace std::chrono_literals;
