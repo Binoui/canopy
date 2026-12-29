@@ -6,6 +6,7 @@ pub(super) struct WebTarget {
     owner: gpui::WindowId,
     bounds: Bounds<Pixels>,
     scale: f32,
+    window_size: gpui::Size<Pixels>,
     hitbox: std::rc::Rc<std::cell::RefCell<Option<gpui::Hitbox>>>,
 }
 
@@ -13,6 +14,7 @@ impl WebTarget {
     fn contains(&self, position: Point<Pixels>, window: &Window) -> bool {
         self.owner == window.window_handle().window_id()
             && self.scale == window.scale_factor()
+            && self.window_size == window.viewport_size()
             && self.bounds.contains(&position)
             && self
                 .hitbox
@@ -38,6 +40,7 @@ enum Phase {
         edge: Option<Placement>,
         position: Point<Pixels>,
     },
+    Preparing(Point<Pixels>),
     Files {
         position: Point<Pixels>,
         copies: Vec<PathBuf>,
@@ -73,7 +76,7 @@ impl WebDrag {
     }
 
     pub(in crate::app) fn files_for(&self, document: u32) -> bool {
-        self.document == document && matches!(self.phase, Phase::Files { .. })
+        self.document == document && matches!(self.phase, Phase::Preparing(_) | Phase::Files { .. })
     }
 
     fn matches(&self, document: u32, id: u32) -> bool {
@@ -85,9 +88,9 @@ impl WebDrag {
         document: u32,
         id: u32,
         outcome: DragOutcome,
-    ) -> Option<Phase> {
+    ) -> Option<Self> {
         let drag = active.take_if(|d| d.matches(document, id))?;
-        (outcome == DragOutcome::Rejected).then_some(drag.phase)
+        (outcome == DragOutcome::Rejected).then_some(drag)
     }
 }
 
@@ -96,8 +99,10 @@ impl Shell {
         let Some(drag) = self.web_drag.take() else {
             return false;
         };
-        self.page
-            .send(format!("pointer {} cancel {}", drag.document, drag.id));
+        if !matches!(drag.phase, Phase::Preparing(_)) && drag.generation == self.page.generation {
+            self.page
+                .send(format!("pointer {} cancel {}", drag.document, drag.id));
+        }
         true
     }
 
@@ -154,7 +159,9 @@ impl Shell {
 
     fn visible_drop(&self, drag: &WebDrag, window: &Window, cx: &mut Context<Self>) -> bool {
         let position = match drag.phase {
-            Phase::Released { position, .. } | Phase::Files { position, .. } => position,
+            Phase::Preparing(position)
+            | Phase::Released { position, .. }
+            | Phase::Files { position, .. } => position,
             _ => return false,
         };
         let owner = self.document_window(drag.document);
@@ -200,16 +207,11 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let import = files && outcome != DragOutcome::Dropped;
-        let current = self.web_drag.as_ref().is_some_and(|drag| {
-            drag.matches(document, id)
-                && drag.files_for(document) == files
-                && outcome == DragOutcome::Rejected
-                && self.visible_drop(drag, window, cx)
-        });
-        let fallback =
-            WebDrag::finish(&mut self.web_drag, document, id, outcome).filter(|_| current);
-        if import {
+        let unused_files = files && outcome != DragOutcome::Dropped;
+        let fallback = WebDrag::finish(&mut self.web_drag, document, id, outcome)
+            .filter(|drag| drag.files_for(document) == files && self.visible_drop(drag, window, cx))
+            .map(|drag| drag.phase);
+        if unused_files {
             let Some(uploads) = self.page.run().and_then(|run| run.uploads.as_ref()) else {
                 return;
             };
@@ -246,6 +248,7 @@ impl Shell {
 
     pub(in crate::app) fn drop_blocked(&self) -> bool {
         self.shutting_down
+            || (self.mode.overlay() && self.mode.launch_scope().is_none())
             || self.popup.is_some()
             || self.auth.is_some()
             || self.menu.is_some()
@@ -289,6 +292,10 @@ impl Shell {
         if self.is_private()
             || files.paths().is_empty()
             || self.drop_blocked()
+            || !self.viewing(document)
+            || self.map_covers(document)
+            || self.document_window(document) != owner
+            || self.frame_for(document).is_none()
             || !target.contains(position, window)
         {
             return;
@@ -313,31 +320,24 @@ impl Shell {
             id,
             target,
             generation,
-            phase: Phase::Files {
-                position,
-                copies: Vec::new(),
-            },
+            phase: Phase::Preparing(position),
         });
         cx.spawn_in(window, async move |this, cx| {
             let selection = selection.await;
             let _ = this.update_in(cx, |shell, window, cx| {
-                if shell.page.generation != generation
-                    || !shell
-                        .web_drag
-                        .as_ref()
-                        .is_some_and(|d| d.matches(document, id))
-                {
-                    return;
-                }
-                if !shell
+                let Some(drag) = shell
                     .web_drag
                     .as_ref()
-                    .is_some_and(|d| shell.visible_drop(d, window, cx))
-                {
+                    .filter(|d| d.matches(document, id) && matches!(d.phase, Phase::Preparing(_)))
+                else {
+                    return;
+                };
+                if !shell.visible_drop(drag, window, cx) {
                     shell.cancel_web_drag();
                     return;
                 }
                 let Some(uploads) = shell.page.run().and_then(|run| run.uploads.as_ref()) else {
+                    shell.web_drag = None;
                     return;
                 };
                 match selection.and_then(|files| uploads.publish_drop(document, id, files)) {
@@ -369,12 +369,14 @@ impl Shell {
     ) -> WebTarget {
         let owner = window.window_handle().window_id();
         let scale = window.scale_factor();
+        let window_size = window.viewport_size();
         if let Some(drag) = &self.web_drag
             && drag.document == document
         {
             if drag.target.owner == owner
                 && drag.target.bounds == bounds
                 && drag.target.scale == scale
+                && drag.target.window_size == window_size
             {
                 return drag.target.clone();
             }
@@ -384,6 +386,7 @@ impl Shell {
             owner,
             bounds,
             scale,
+            window_size,
             ..Default::default()
         }
     }
@@ -467,7 +470,7 @@ mod tests {
         assert!(WebDrag::finish(&mut active, 8, 21, DragOutcome::Rejected).is_none());
         assert!(WebDrag::finish(&mut active, 9, 20, DragOutcome::Rejected).is_none());
         assert!(matches!(
-            WebDrag::finish(&mut active, 9, 21, DragOutcome::Rejected),
+            WebDrag::finish(&mut active, 9, 21, DragOutcome::Rejected).map(|d| d.phase),
             Some(Phase::Released {
                 link: Some(_),
                 edge: Some(Placement::Right),

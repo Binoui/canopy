@@ -344,9 +344,9 @@ class Page final : public CefClient,
     CefRefPtr<CefDragHandler> GetDragHandler() override { return this; }
 
     bool OnDragEnter(CefRefPtr<CefBrowser>, CefRefPtr<CefDragData>, DragOperationsMask) override {
-        if (entering_)
+        if (entry_ == DragEntry::Requested)
             return false;
-        changed_widget_ = true;
+        entry_ = DragEntry::ChangedWidget;
         return true;
     }
 
@@ -1398,12 +1398,12 @@ class Page final : public CefClient,
         const int id = drag_->id;
         drag_->ready.reset();
         drag_->delivery.emplace(paths.front().ToString());
-        changed_widget_ = false;
+        entry_ = DragEntry::Idle;
         auto host = browser_->GetHost();
         host->DragTargetDrop(drag_->position);
         if (!drag_ || drag_->id != id)
             return;
-        if (changed_widget_)
+        if (entry_ == DragEntry::ChangedWidget)
             return EndDrag();
         const int response = host->ExecuteDevToolsMethod(0, "Page.getLayoutMetrics", nullptr);
         if (drag_ && drag_->id == id) {
@@ -1430,9 +1430,9 @@ class Page final : public CefClient,
         auto host = browser_->GetHost();
         drag.position.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;
         if (op != DRAG_OPERATION_NONE) {
-            changed_widget_ = false;
+            entry_ = DragEntry::Idle;
             host->DragTargetDrop(drag.position);
-            if (changed_widget_) {
+            if (entry_ == DragEntry::ChangedWidget) {
                 op = DRAG_OPERATION_NONE;
                 result.reset();
             }
@@ -1481,21 +1481,21 @@ class Page final : public CefClient,
             return release ? EndDrag() : DragLeave();
         auto host = browser_->GetHost();
         const int id = drag_->id;
-        if (release)
-            CefPostDelayedTask(TID_UI, base::BindOnce(&Page::DragTimeout, CefRefPtr<Page>(this), id), 1500);
+        if (release && !CefPostDelayedTask(TID_UI, base::BindOnce(&Page::DragTimeout, CefRefPtr<Page>(this), id), 1500))
+            return EndDrag();
         if (target_.defer(release))
             return;
         if (target_.enter()) {
-            entering_ = true;
+            entry_ = DragEntry::Requested;
             host->DragTargetDragEnter(drag_->data, mouse, target_.allowed);
-            entering_ = false;
+            entry_ = DragEntry::Idle;
             if (!drag_ || drag_->id != id)
                 return;
         }
-        changed_widget_ = false;
+        entry_ = DragEntry::Idle;
         target_.over(release);
         host->DragTargetDragOver(mouse, target_.allowed);
-        if (changed_widget_ && drag_ && drag_->id == id) {
+        if (entry_ == DragEntry::ChangedWidget && drag_ && drag_->id == id) {
             target_.leave();
             target_.feedback(DRAG_OPERATION_NONE);
             EndDrag();
@@ -1640,7 +1640,8 @@ class Page final : public CefClient,
     bool inside_ = false;
     std::optional<Drag> drag_;
     DragTarget target_;
-    bool entering_ = false, changed_widget_ = false;
+    enum class DragEntry { Idle, Requested, ChangedWidget };
+    DragEntry entry_ = DragEntry::Idle;
     Viewport viewport_;
     int restore_y_ = 0;
     bool closing_ = false;
