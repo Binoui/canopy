@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+private_bus
+python3 -I - "$RUN" >"$EVIDENCE/web-drag.log" 2>&1 <<'PY' &
+import base64
+import http.server
+import sys
+import threading
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk
+
+root = Path(sys.argv[1])
+(root / "a card.txt").write_text("only this file")
+(root / "a.png").write_bytes(base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+page = b"""<!doctype html><title>Ready</title>
+<style>
+body { margin:0 }
+div,a,input,button { position:absolute; width:27%; height:120px; background:#ddd }
+#zone { left:40%; width:45%; height:250px; background:#ada }
+a { top:170px }
+button,input { top:370px }
+input { left:40%; width:45% }
+</style>
+<div id="card" draggable="true">Card</div>
+<a id="link" href="/other">Link</a>
+<div id="zone">Drop here</div>
+<input type="file" id="picker">
+<button onclick="document.title='Clicked'">Click</button>
+<script>
+let starts = 0, ends = 0, enters = 0, overs = 0, drops = 0, payload = '', trusted = true;
+for (const name of ['dragstart','dragenter','dragover','dragleave','drop','dragend']) {
+  document.addEventListener(name, e => {
+    const data = e.dataTransfer;
+    trusted &&= e.isTrusted;
+    if (name === 'dragstart') {
+      starts++;
+      if (e.target.id === 'card') {
+        data.setData('text/plain', 'board item 47');
+        data.effectAllowed = 'move';
+      }
+      document.title = 'Dragging ' + starts;
+    }
+    if (e.target.id === 'zone') {
+      if (name === 'dragenter') enters++;
+      if (name === 'dragover') {
+        overs++;
+        e.preventDefault();
+        data.dropEffect = data.types.includes('Files') || data.types.includes('text/uri-list') ? 'copy' : 'move';
+      }
+      if (name === 'drop') {
+        e.preventDefault();
+        drops++;
+        payload = data.getData('text/uri-list') ? 'link' : data.getData('text/plain');
+        if (data.files.length) report(data.files, 'zone');
+      }
+    }
+    if (name === 'dragend') {
+      ends++;
+      document.title = [starts, ends, drops, data.dropEffect, payload, enters > 0 && overs > 0 && trusted].join(' ');
+    }
+    if (name !== 'dragover') navigator.sendBeacon('/trace', JSON.stringify([name,e.target.id,data.dropEffect,drops,trusted]));
+  });
+}
+async function report(files, target) {
+  const f = files[0];
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  const content = f.type === 'image/png' ? bytes.slice(0,4).join('.') : new TextDecoder().decode(bytes);
+  document.title = [target, drops, files.length, f.name, content, trusted].join(' ');
+}
+picker.onchange = e => report(e.target.files, 'input');
+</script>"""
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(page if self.path == "/" else b"<title>Other</title>")
+
+    def do_POST(self):
+        print(self.rfile.read(int(self.headers["Content-Length"])), flush=True)
+        self.send_response(204)
+        self.end_headers()
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+source = Gtk.Window()
+source.set_decorated(False)
+source.set_default_size(70, 300)
+source.move(1285, 150)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, homogeneous=True)
+source.add(box)
+for name in ["a card.txt", "a.png"]:
+    label = Gtk.Label(label=name.split(".")[-1])
+    tile = Gtk.EventBox()
+    tile.add(label)
+    box.add(tile)
+    tile.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+    tile.drag_source_add_uri_targets()
+    tile.connect("drag-data-get", lambda w, ctx, data, info, time, path=root/name: data.set_uris([path.as_uri()]))
+source.show_all()
+(root / "drag-port").write_text(str(server.server_port) + "\n")
+Gtk.main()
+PY
+source_pid=$!
+trap 'kill "$source_pid" || true; wait "$source_pid" || true; cleanup' EXIT
+for _ in {1..100}; do [[ ! -s "$RUN/drag-port" ]] || break; sleep .05; done
+read -r port < "$RUN/drag-port"
+open_window "http://127.0.0.1:$port/"
+expect Ready
+origin=$(sql 'select current_id from session')
+"$V" drag 390 120 870 180
+expect '1 1 1 move board item 47 true'
+"$V" drag 390 120 1150 400
+expect '2 2 1 none board item 47 true'
+hold_card() {
+    xdotool mousemove 390 120 sleep .15 mousedown 1 sleep .15 mousemove 470 120 sleep .2 mousemove 870 180
+    expect "Dragging $1"
+}
+hold_card 3
+xdotool key Escape mouseup 1
+expect '3 3 1 none board item 47 true'
+hold_card 4
+xdotool mousemove 120 420 sleep .2 mouseup 1
+expect '4 4 1 none board item 47 true'
+hold_card 5
+xdotool mousemove 120 420 sleep .2 mousemove 870 180 mouseup 1
+expect '5 5 2 move board item 47 true'
+"$V" drag 390 265 870 180
+expect '6 6 3 copy link true'
+"$V" click 390 460
+expect Clicked
+hold_card 7
+xdotool key ctrl+r
+expect Ready
+xdotool mouseup 1
+"$V" click 390 460
+expect Clicked
+"$V" drag 390 120 870 180
+expect '1 1 1 move board item 47 true'
+file_drag() {
+    xdotool mousemove 1320 "$1" sleep .2 mousedown 1 sleep .15 mousemove 1295 "$1" sleep .25 \
+        mousemove 1180 190 sleep .2 mousemove 1000 185 sleep .2 mousemove "$2" "$3" sleep .3 mouseup 1
+}
+file_drag 220 870 180
+expect 'zone 2 1 a card.txt only this file true'
+file_drag 370 870 180
+expect 'zone 3 1 a.png 137.80.78.71 true'
+file_drag 220 870 460
+expect 'input 3 1 a card.txt only this file true'
+[[ $(sql 'select current_id from session') == "$origin" ]]
+images() { sql "select count(*) from visits where url like 'canopy:image/%'"; }
+[[ $(images) == 0 ]]
+file_drag 370 110 480
+for _ in {1..60}; do [[ $(images) == 0 ]] || break; sleep .1; done
+[[ $(images) == 1 ]]
+xdotool windowfocus "$id"
+close_window
+echo 'PASS page drags, cancellation, re-entry, link, uploads and sidebar image import'
