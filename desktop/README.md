@@ -22,7 +22,7 @@ In a regular window, drop local files on an upload zone or file input. Canopy of
 
 On Wayland, Canopy needs to see the pointer move after it receives the file list. If the list arrives too late, Canopy ignores the drop. Try again and move the pointer slightly over the target before releasing.
 
-On X11, Canopy ignores a drop if the source reports it before sending the file list. Try again and pause over the target before releasing.
+On X11, if the file list arrives too late, try again and pause over the target before releasing. Canopy also ignores drops when the list of file URLs exceeds 4 KiB. Long paths take more space in the list. Try dropping fewer files at a time. This limit applies only to the list, so the files themselves can be larger.
 
 Drop an image on the sidebar to open it as a new page. Canopy also tries to import images when a page refuses a drop or Chromium tries to open the dropped file directly. A site can accept a drop without displaying a result.
 

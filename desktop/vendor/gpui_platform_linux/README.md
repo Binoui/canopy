@@ -11,8 +11,11 @@ Canopy gives each offer one temporary request window and accepts only a matching
 complete `text/uri-list` of local files. A matching `XdndDrop` sends the
 list and final position to GPUI together. Leaving or dropping before the
 reply discards the request. The backend keeps the upstream 4 KiB property
-read limit and refuses truncated lists.
+read limit and refuses truncated lists. It accepts file offers only as
+`text/uri-list` and sends no file events to GPUI before the drop.
 
 Run the X11 state tests from the Canopy workspace with
 `cargo test --locked --offline -p canopy-desktop --test xdnd`.
-They use the production offer code with simulated X11 requests and replies.
+They exercise the offer code in `xdnd.rs` with simulated X11 requests and
+replies. Test the integration in `client.rs` with a live X11 source to check
+request window cleanup, coordinates, cancellation and replies to the source.
