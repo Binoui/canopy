@@ -1,0 +1,436 @@
+#!/usr/bin/env -S python3 -I
+"""Check file drops after typing on a private KWin session. See "Wayland drag check" in README.md."""
+
+from contextlib import contextmanager
+import ctypes
+import ctypes.util
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+from threading import Thread
+from time import monotonic, sleep
+
+ROOT = Path(__file__).resolve().parent.parent
+DISPLAY = "canopy-check"
+SOURCE = "Canopy file source"
+CONTENT = "only this file"
+ENTRY, BETWEEN, TARGET = (1040, 185), (900, 185), (550, 180)
+KEY_CTRL, KEY_Q, KEY_R = 29, 16, 19
+PAGE = """<!doctype html><title>Drop</title>
+<style>
+    body { margin: 0; font: 24px sans-serif } .zone { height: 330px; display: grid; place-items: center }
+    a { position: absolute; top: 380px; left: 25px; width: 220px; height: 100px; background: #ddd }
+</style>
+<div class=zone>Drop here</div><a>Open beside</a>
+<script>
+    let order = 0
+    const emit = (name, data) => navigator.sendBeacon('/trace',
+        JSON.stringify({ order: ++order, page: location.pathname, name, ...data }))
+    document.title = location.pathname
+    document.querySelector('a').href = `http://localhost:${location.port}/right`
+    for (const name of ['click', 'keydown', 'dragenter', 'dragover', 'drop'])
+        addEventListener(name, async event => {
+            const files = [...event.dataTransfer?.files ?? []]
+            if (event.dataTransfer?.types.includes('Files')) {
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'copy'
+            }
+            emit(name, { trusted: event.isTrusted, x: event.clientX, y: event.clientY, key: event.key })
+            if (name === 'drop')
+                emit('files', { files: await Promise.all(files.map(async file => [file.name, await file.text()])) })
+        })
+</script>"""
+LAYOUT = """
+function setup(window) {
+    if (!window.normalWindow) return
+    window.noBorder = true
+    window.frameGeometry = window.caption.indexOf("%s") >= 0
+        ? { x: 1320, y: 170, width: 100, height: 300 } : { x: 0, y: 0, width: 1280, height: 800 }
+    const report = () => console.info("PLACED", window.pid, JSON.stringify(window.frameGeometry))
+    window.frameGeometryChanged.connect(report)
+    report()
+}
+workspace.windowAdded.connect(setup)
+workspace.windowList().forEach(setup)
+""" % SOURCE
+
+
+def until(ready, what, seconds=15):
+    deadline = monotonic() + seconds
+    while monotonic() < deadline:
+        if value := ready():
+            return value
+        sleep(.05)
+    raise AssertionError(f"Timed out waiting for {what}")
+
+
+def same(actual, expected):
+    assert actual == expected, f"Expected {expected!r}, saw {actual!r}"
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(PAGE.encode())
+
+    def do_POST(self):
+        self.server.trace.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(204)
+        self.end_headers()
+
+
+def offer_file(run):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, Gtk
+
+    def send(widget, context, data, info, time):
+        with socket.socket(socket.AF_UNIX) as gate:
+            gate.settimeout(10)
+            gate.connect(str(run / "rt/file-list"))
+            gate.sendall(b"?")
+            assert gate.recv(1) == b"!"
+        data.set_uris([(run / "a card.txt").as_uri()])
+
+    window = Gtk.Window(title=SOURCE)
+    window.set_decorated(False)
+    tile = Gtk.EventBox()
+    tile.add(Gtk.Label(label="File"))
+    tile.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+    tile.drag_source_add_uri_targets()
+    tile.connect("drag-data-get", send)
+    window.add(tile)
+    window.show_all()
+    Gtk.main()
+
+
+class Input:
+    ABSOLUTE, KEYBOARD, BUTTON = 2, 4, 32
+
+    def __init__(self, bus):
+        from gi.repository import GLib
+        self.bus = bus
+        self.portal = ("org.kde.KWin", "/org/kde/KWin/EIS/RemoteDesktop", "org.kde.KWin.EIS.RemoteDesktop")
+        reply, descriptors = bus.call_with_unix_fd_list_sync(
+            *self.portal, "connectToEIS", GLib.Variant("(i)", (3,)), None, 0, 5000, None, None)
+        index, self.cookie = reply.unpack()
+        self.library = ctypes.CDLL(ctypes.util.find_library("ei"))
+        pointer, number = ctypes.c_void_p, ctypes.c_int
+        self.context = self.call("new_sender", pointer, (pointer, None))
+        same(self.call("setup_backend_fd", number, (pointer, self.context), (number, descriptors.get(index))), 0)
+        self.descriptor = self.call("get_fd", number, (pointer, self.context))
+        self.devices = {}
+        while not {self.ABSOLUTE, self.KEYBOARD, self.BUTTON} <= self.devices.keys():
+            assert select.select([self.descriptor], [], [], 5)[0], "KWin offered no virtual input"
+            self.dispatch()
+
+    def call(self, name, result, *arguments):
+        function = getattr(self.library, f"ei_{name}")
+        function.restype = result
+        function.argtypes = [kind for kind, _ in arguments]
+        return function(*[value for _, value in arguments])
+
+    def dispatch(self):
+        pointer, number = ctypes.c_void_p, ctypes.c_int
+        disconnected, seat_added, device_resumed = 2, 3, 8
+        self.call("dispatch", None, (pointer, self.context))
+        while event := self.call("get_event", pointer, (pointer, self.context)):
+            kind = self.call("event_get_type", number, (pointer, event))
+            assert kind != disconnected, "KWin closed the virtual input"
+            if kind == seat_added:
+                seat = self.call("event_get_seat", pointer, (pointer, event))
+                wanted = [(number, value) for value in (1, self.ABSOLUTE, self.KEYBOARD, self.BUTTON)]
+                self.call("seat_bind_capabilities", None, (pointer, seat), *wanted, (pointer, None))
+            if kind == device_resumed:
+                device = self.call("event_get_device", pointer, (pointer, event))
+                for ability in (self.ABSOLUTE, self.KEYBOARD, self.BUTTON):
+                    if self.call("device_has_capability", ctypes.c_bool, (pointer, device), (number, ability)):
+                        self.devices[ability] = device
+                self.call("device_start_emulating", None, (pointer, device), (number, 1))
+            self.call("event_unref", pointer, (pointer, event))
+
+    def send(self, name, ability, *arguments, pause):
+        pointer = ctypes.c_void_p
+        device = self.devices[ability]
+        self.call(f"device_{name}", None, (pointer, device), *arguments)
+        now = self.call("now", ctypes.c_uint64, (pointer, self.context))
+        self.call("device_frame", None, (pointer, device), (ctypes.c_uint64, now))
+        self.dispatch()
+        sleep(pause)
+
+    def move(self, at, pause=.12):
+        x, y = at
+        self.send("pointer_motion_absolute", self.ABSOLUTE, (ctypes.c_double, x), (ctypes.c_double, y), pause=pause)
+
+    def button(self, down, pause=.12):
+        left = 272
+        self.send("button_button", self.BUTTON, (ctypes.c_int, left), (ctypes.c_bool, down), pause=pause)
+
+    def key(self, code, down):
+        self.send("keyboard_key", self.KEYBOARD, (ctypes.c_int, code), (ctypes.c_bool, down), pause=.08)
+
+    def close(self):
+        from gi.repository import GLib
+        self.bus.call_sync(*self.portal, "disconnect", GLib.Variant("(i)", (self.cookie,)), None, 0, 5000, None)
+
+
+@contextmanager
+def running(command, log, **options):
+    with log.open("a") as output, subprocess.Popen(command, stdout=output, stderr=output, **options) as process:
+        try:
+            yield process
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def connect(address, kwin):
+    from gi.repository import Gio, GLib
+    flags = Gio.DBusConnectionFlags
+    bus = Gio.DBusConnection.new_for_address_sync(
+        address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
+    daemon = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+    name = GLib.Variant("(s)", ("org.kde.KWin",))
+    until(lambda: bus.call_sync(*daemon, "NameHasOwner", name, None, 0, 5000, None).unpack()[0], "KWin on the bus")
+    owner = bus.call_sync(*daemon, "GetConnectionUnixProcessID", name, None, 0, 5000, None).unpack()[0]
+    same(owner, kwin.pid)
+    return bus
+
+
+def place_windows(bus, run):
+    from gi.repository import GLib
+    script = run / "layout.js"
+    script.write_text(LAYOUT)
+    reply = bus.call_sync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript",
+                          GLib.Variant("(ss)", (str(script), "canopy-check")), None, 0, 5000, None)
+    bus.call_sync("org.kde.KWin", f"/Scripting/Script{reply.unpack()[0]}", "org.kde.kwin.Script", "run",
+                  None, None, 0, 5000, None)
+
+
+class Check:
+    def __init__(self, run, evidence, trace, gate, hands):
+        self.run, self.evidence, self.trace, self.gate, self.hands = run, evidence, trace, gate, hands
+
+    def query(self, sql):
+        return subprocess.check_output([os.environ["V"], "db", sql], text=True).splitlines()[1:]
+
+    def state(self):
+        return (self.query("SELECT current_id FROM session"),
+                self.query("SELECT id, parent_id, url FROM visits ORDER BY id"))
+
+    def copies(self):
+        return {path for path in (self.run / "cache").glob("canopy-uploads-*/shared/*/drop-*/0/*") if path.is_file()}
+
+    def events(self, start, *names):
+        found = sorted(self.trace[start:], key=lambda event: (event["page"], event["order"]))
+        return [event for event in found if event["name"] in names]
+
+    def protocol(self):
+        log = (self.run / "canopy.log").read_text(errors="replace").splitlines()
+        return [line for line in log if "wl_data_device#" in line and any(
+            f".{name}(" in line for name in ("enter", "motion", "leave", "drop"))]
+
+    def click(self, at, page):
+        start = len(self.trace)
+        self.hands.move(at)
+        self.hands.button(True)
+        self.hands.button(False)
+        event, = until(lambda: self.events(start, "click"), f"a click on {page}")
+        same((event["page"], event["trusted"]), (page, True))
+        return event["x"], event["y"]
+
+    def split(self):
+        self.hands.move((390, 460))
+        self.hands.button(True, .2)
+        for at in ((470, 460), (840, 180), (1260, 180)):
+            self.hands.move(at, .3)
+        self.hands.button(False)
+        until(lambda: any(row.endswith("/right") for row in self.query("SELECT url FROM visits")), "the second pane")
+        sleep(1.5)
+
+    def drop(self, name, typed, list_first, fresh_motion=False):
+        self.click(ENTRY, "/right")
+        aim = self.click(TARGET, "/left")
+        if typed:
+            start = len(self.trace)
+            self.hands.key(KEY_R, True)
+            self.hands.key(KEY_R, False)
+            event, = until(lambda: self.events(start, "keydown"), "the typed key")
+            same((event["page"], event["key"], event["trusted"]), ("/left", "r", True))
+        before, copies, start = self.state(), self.copies(), len(self.trace)
+        seen = len(self.protocol())
+        self.hands.move((1360, 230), .2)
+        self.hands.button(True)
+        self.hands.move((1330, 230), .2)
+        self.hands.move((1290, 220), .2)
+        self.hands.move(ENTRY, .06)
+        with self.gate.accept()[0] as channel:
+            channel.settimeout(5)
+            same(channel.recv(1), b"?")
+            entered = until(lambda: self.protocol()[seen:], "the drag to enter Canopy")
+            assert ".enter(" in entered[0] and "1040.0" in entered[0], entered
+            if list_first:
+                channel.sendall(b"!")
+                sleep(.8)
+            self.hands.move(BETWEEN, .1)
+            self.hands.move(TARGET, .2)
+            until(lambda: ".motion(" in (last := self.protocol()[-1]) and "550.0" in last and "180.0" in last,
+                  "the last motion")
+            if not list_first:
+                channel.sendall(b"!")
+                sleep(.8)
+        if fresh_motion:
+            self.hands.move((560, 190), .1)
+            self.hands.move(TARGET, .2)
+        same((self.events(start, "dragenter", "dragover", "drop"), self.copies()), ([], copies))
+        self.hands.button(False, 1.3)
+        pages = self.events(start, "dragenter", "dragover", "drop", "files")
+        added = self.copies() - copies
+        record = {"events": pages, "protocol": self.protocol()[seen:], "copies": [path.name for path in added]}
+        (self.evidence / f"{name.replace(' ', '-')}.json").write_text(json.dumps(record, indent=2))
+        same(self.state(), before)
+        if list_first or fresh_motion:
+            same({event["page"] for event in pages}, {"/left"})
+            dropped, = [event for event in pages if event["name"] == "drop"]
+            same((dropped["trusted"], (dropped["x"], dropped["y"])), (True, aim))
+            files, = until(lambda: self.events(start, "files"), "the file bytes")
+            same(files["files"], [["a card.txt", CONTENT]])
+            copy, = added
+            same(copy.read_text(), CONTENT)
+        else:
+            same((pages, added), ([], set()))
+        after = len(self.trace)
+        same(self.click(TARGET, "/left"), aim)
+        same(self.events(after, "dragenter", "dragover", "drop", "files"), [])
+        print(f"PASS {name}")
+
+
+def check(run):
+    values = subprocess.check_output([os.environ["V"], "env"], text=True)
+    settings = dict(line.split("=", 1) for line in values.splitlines())
+    evidence, binary = Path(settings["EVIDENCE"]), settings["BIN"]
+    same((os.environ["XDG_RUNTIME_DIR"], os.environ["DISPLAY"][:2]), (str(run / "rt"), ":2"))
+    subprocess.run([os.environ["V"], "quit"], check=True)
+    for name in ("home", "cache", "config", "share"):
+        (run / name).mkdir(exist_ok=True)
+    (run / "config/kwinrc").write_text("[Compositing]\nAnimationSpeed=0\n[Plugins]\nblurEnabled=false\n")
+    (run / "a card.txt").write_text(CONTENT)
+    address = f"unix:path={run}/rt/test-bus"
+    (run / "dbus.conf").write_text(f"""<busconfig><type>session</type><listen>{address}</listen>
+        <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
+        </busconfig>""")
+    graphics = {name: os.environ[name] for name in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES") if name in os.environ}
+    private = dict(graphics, HOME=str(run / "home"), PATH="/usr/local/bin:/usr/bin:/bin", LANG="C.UTF-8",
+                   XDG_RUNTIME_DIR=str(run / "rt"), XDG_CACHE_HOME=str(run / "cache"), XDG_SESSION_TYPE="wayland",
+                   XDG_CONFIG_HOME=str(run / "config"), XDG_DATA_HOME=str(run / "share"), NO_AT_BRIDGE="1",
+                   DBUS_SESSION_BUS_ADDRESS=address)
+    client = dict(private, WAYLAND_DISPLAY=DISPLAY, GDK_BACKEND="wayland", CANOPY_SYNC_SECRET_STORE="file",
+                  CANOPY_BLOCKLISTS="")
+    canopy = [binary, "--data-dir", str(run / "data")]
+    kwin_log, canopy_log = evidence / "kwin.log", run / "canopy.log"
+    canopy_log.write_text("")
+
+    def answers():
+        return subprocess.run([binary, "session", "--json", "--data-dir", run / "data"], env=client,
+                              capture_output=True).returncode == 0
+
+    def placed(process):
+        text = kwin_log.read_text(errors="replace")
+        assert process.poll() is None, f"A window closed early. See {evidence}"
+        return f"PLACED {process.pid} " in text
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, socket.socket(socket.AF_UNIX) as gate:
+        site.trace = []
+        Thread(target=site.serve_forever, daemon=True).start()
+        gate.bind(str(run / "rt/file-list"))
+        gate.listen(1)
+        gate.settimeout(8)
+        bus_command = ["dbus-daemon", "--nofork", f"--config-file={run}/dbus.conf"]
+        with running(bus_command, evidence / "dbus.log", env=private):
+            until((run / "rt/test-bus").exists, "the private bus")
+            compositor = [shutil.which("kwin_wayland"), "--virtual", "--socket", DISPLAY, "--width", "1500",
+                          "--height", "920", "--no-global-shortcuts", "--no-kactivities"]
+            logging = dict(private, QT_FORCE_STDERR_LOGGING="1", QT_LOGGING_RULES="kwin*.debug=true")
+            with running(compositor, kwin_log, env=logging) as kwin:
+                bus = connect(address, kwin)
+                until((run / "rt" / DISPLAY).is_socket, "the private Wayland socket")
+                with socket.socket(socket.AF_UNIX) as peer:
+                    peer.connect(str(run / "rt" / DISPLAY))
+                    owner = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+                    same(struct.unpack("3i", owner)[0], kwin.pid)
+                place_windows(bus, run)
+                tracing = dict(client, WAYLAND_DEBUG="client")
+                offer = [sys.executable, "-I", __file__, "--source", run]
+                with (running(canopy, canopy_log, env=tracing, cwd=ROOT) as app,
+                      running(offer, evidence / "source.log", env=client) as source):
+                    until(lambda: placed(app) and placed(source), "both windows", 60)
+                    until(answers, "Canopy", 30)
+                    hands = Input(bus)
+                    subprocess.run([*canopy, f"http://127.0.0.1:{site.server_port}/left"], env=client, check=True)
+                    until(lambda: any(event["page"] == "/left" for event in site.trace) or press(hands, site.trace),
+                          "the page")
+                    work = Check(run, evidence, site.trace, gate, hands)
+                    work.split()
+                    work.drop("timely list", typed=False, list_first=True)
+                    work.drop("late list", typed=False, list_first=False)
+                    work.drop("timely list after typing", typed=True, list_first=True)
+                    work.drop("late list after typing", typed=True, list_first=False)
+                    work.drop("late list after typing and fresh motion", typed=True, list_first=False,
+                              fresh_motion=True)
+                    for code, down in ((KEY_CTRL, True), (KEY_Q, True), (KEY_Q, False), (KEY_CTRL, False)):
+                        hands.key(code, down)
+                    same(app.wait(timeout=20), 0)
+                    hands.close()
+        site.shutdown()
+
+
+def press(hands, trace):
+    hands.move(TARGET)
+    hands.button(True)
+    hands.button(False, .4)
+    return bool(trace)
+
+
+def require():
+    missing = [name for name in ("kwin_wayland", "dbus-daemon") if not shutil.which(name)]
+    if not ctypes.util.find_library("ei"):
+        missing.append("libei")
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+    except (ImportError, ValueError):
+        missing.append("PyGObject with GTK 3")
+    if missing:
+        sys.exit(f"check-wayland-drag needs {', '.join(missing)}")
+
+
+def main():
+    if sys.argv[1:2] == ["--source"]:
+        return offer_file(Path(sys.argv[2]))
+    if os.environ.get("CANOPY_WAYLAND_CHECK") == "inside":
+        return check(Path(os.environ["CANOPY_RUN"]))
+    require()
+    verify = ROOT / ".agents/skills/verify-canopy/scripts/canopy-verify"
+    os.environ["CANOPY_WAYLAND_CHECK"] = "inside"
+    os.execv(verify, [verify, "run", "--seed", "empty", "--size", "1600x1000", *sys.argv[1:], "--",
+                      "python3", "-I", __file__])
+
+
+sys.stdout.reconfigure(line_buffering=True)
+main()
