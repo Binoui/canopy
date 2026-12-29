@@ -1,4 +1,4 @@
-use super::Properties;
+use super::portal::Properties;
 
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub(super) struct Layout {

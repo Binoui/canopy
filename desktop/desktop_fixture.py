@@ -1,4 +1,6 @@
+import fcntl
 import json
+import time
 import os
 import sys
 from itertools import count
@@ -88,10 +90,12 @@ class Portal(dbus.service.Object):
 
     @dbus.service.method(printing, in_signature="ssa{sv}a{sv}a{sv}", out_signature="o", sender_keyword="sender")
     def PreparePrint(self, parent, title, settings, page, options, sender=None):
-        request, path = print_request(sender, options)
         choice = json.loads(mode.read_text())
         print(json.dumps({"event": "prepare", "parent": parent, "title": title, "modal": bool(options["modal"]),
                           "selection": bool(options["has_selected_pages"])}), flush=True)
+        if choice.get("delay"):
+            time.sleep(choice["delay"])
+        request, path = print_request(sender, options)
         if choice["prepare"] is not None:
             paper = dbus.Dictionary({"Width": 210.0, "Height": 297.0, "MarginTop": 10.0, "MarginBottom": 10.0,
                                      "MarginLeft": 10.0, "MarginRight": 10.0,
@@ -107,6 +111,8 @@ class Portal(dbus.service.Object):
         choice = json.loads(mode.read_text())
         with os.fdopen(fd.take(), "rb") as source:
             links = os.fstat(source.fileno()).st_nlink
+            assert not links and fcntl.fcntl(source, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+            assert os.pread(source.fileno(), 5, 0) == b"%PDF-"
             pdf = mode.with_name(f"print-{options['token']}.pdf")
             pdf.write_bytes(source.read())
         print(json.dumps({"event": "submit", "title": title, "file": str(pdf), "links": links}), flush=True)
