@@ -140,6 +140,7 @@ class Session final : public CefBaseRefCounted {
 
 class Page final : public CefClient,
                    public CefDialogHandler,
+                   public CefDragHandler,
                    public CefJSDialogHandler,
                    public CefDownloadHandler,
                    public CefFocusHandler,
@@ -208,6 +209,7 @@ class Page final : public CefClient,
             suppress = true;
             return false;
         }
+        CancelPointer();
         LeaveFullscreen();
         const char *kind = type == JSDIALOGTYPE_ALERT ? "alert" : type == JSDIALOGTYPE_CONFIRM ? "confirm" : "prompt";
         dialogs_.open(doc, callback, kind, origin, message, initial);
@@ -221,6 +223,7 @@ class Page final : public CefClient,
             callback->Continue(true, {});
             return true;
         }
+        CancelPointer();
         LeaveFullscreen();
         dialogs_.cancel();
         const char *action = navigation_.closing()                 ? "close"
@@ -237,6 +240,7 @@ class Page final : public CefClient,
     bool OnFileDialog(CefRefPtr<CefBrowser>, FileDialogMode mode, const CefString &, const CefString &,
                       const std::vector<CefString> &, const std::vector<CefString> &, const std::vector<CefString> &,
                       CefRefPtr<CefFileDialogCallback> callback) override {
+        CancelPointer();
         files_.open(mode_ == Mode::Browser && AcceptsInput() ? navigation_.document() : 0, mode, callback);
         return true;
     }
@@ -293,6 +297,8 @@ class Page final : public CefClient,
         EndWidget();
         const int document = popup_document_ ? popup_document_ : navigation_.document();
         if (show && document && !closing_) {
+            if (drag_)
+                EndDrag();
             static int next_id = 0;
             widget_document_ = document;
             widget_id_ = ++next_id;
@@ -335,6 +341,15 @@ class Page final : public CefClient,
 
     TextureCheck textures;
 
+    CefRefPtr<CefDragHandler> GetDragHandler() override { return this; }
+
+    bool OnDragEnter(CefRefPtr<CefBrowser>, CefRefPtr<CefDragData>, DragOperationsMask) override {
+        if (entering_)
+            return false;
+        changed_widget_ = true;
+        return true;
+    }
+
     bool StartDragging(CefRefPtr<CefBrowser>, CefRefPtr<CefDragData> data, DragOperationsMask allowed,
                        int, int) override {
         if (!press_ || drag_ || !CanDrag() || !(mouse_.modifiers & EVENTFLAG_LEFT_MOUSE_BUTTON))
@@ -342,7 +357,8 @@ class Page final : public CefClient,
         auto payload = data->Clone();
         payload->ResetFileContents();
         payload->ClearFilenames();
-        drag_.emplace(press_, navigation_.document(), DragOrigin::Page, payload, allowed);
+        drag_.emplace(press_, navigation_.document(), DragOrigin::Page, payload);
+        target_.allowed = allowed;
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "dragstart");
         event->SetInt("document", drag_->document);
@@ -356,10 +372,29 @@ class Page final : public CefClient,
     }
 
     void UpdateDragCursor(CefRefPtr<CefBrowser>, DragOperation op) override {
-        if (drag_) {
-            if (auto result = drag_->target.feedback(op))
-                EndDrag(result);
+        if (!target_.pending()) {
+            if (drag_)
+                EndDrag();
+            return;
         }
+        auto result = target_.feedback(op);
+        if (!drag_ || target_.pending())
+            return;
+        if (target_.deferred()) {
+            const bool release = target_.released();
+            target_.leave();
+            return DragMove(drag_->position, release);
+        }
+        if (!result)
+            return;
+        if (*result == DRAG_OPERATION_NONE)
+            return EndDrag(result);
+        drag_->ready = result;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "dragready");
+        event->SetInt("document", drag_->document);
+        event->SetInt("id", drag_->id);
+        SendEvent(event);
     }
 
     CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
@@ -404,8 +439,11 @@ class Page final : public CefClient,
 
     void OnAddressChange(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                          const CefString &url) override {
-        if (mode_ == Mode::Browser && !closing_ && frame->IsMain())
+        if (mode_ == Mode::Browser && !closing_ && frame->IsMain()) {
+            if (drag_)
+                EndDrag();
             browser->GetHost()->GetNavigationEntries(this, true);
+        }
         if (mode_ != Mode::Sites || !frame->IsMain())
             return;
         CefURLParts parts;
@@ -514,6 +552,8 @@ class Page final : public CefClient,
     }
 
     void OnScrollOffsetChanged(CefRefPtr<CefBrowser>, double, double y) override {
+        if (drag_ && drag_->origin == DragOrigin::Files)
+            EndDrag();
         if (!Visible() || !navigation_.document() || restore_y_ || closing_ || !std::isfinite(y))
             return;
         auto event = CefDictionaryValue::Create();
@@ -630,6 +670,7 @@ class Page final : public CefClient,
         window.SetAsWindowless(0);
         window.shared_texture_enabled = false;
         settings.windowless_frame_rate = std::min(viewport_.fps, 60);
+        CancelPointer();
         popup_ = new Page(session_, Mode::Popup, blocker_, nullptr);
         popup_->opener_ = this;
         popup_->viewport_.fps = settings.windowless_frame_rate;
@@ -967,6 +1008,7 @@ class Page final : public CefClient,
             int request, offset = 0;
             if (sscanf(line.c_str(), "load %d %n", &request, &offset) == 1 && request > 0) {
                 InvalidateAuth();
+                CancelPointer();
                 navigation_.load(browser_, request, line.substr(offset));
             }
         } else if (mode_ == Mode::Browser && line.starts_with("desktop ")) {
@@ -994,6 +1036,7 @@ class Page final : public CefClient,
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
                                 std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            CancelPointer();
             InvalidateAuth();
             dialogs_.cancel();
             EndWidget();
@@ -1065,17 +1108,21 @@ class Page final : public CefClient,
             mouse_.y = std::lround(y);
             auto mouse = mouse_;
             mouse.modifiers |= modifiers;
+            if (action == "scroll") {
+                if (drag_ && (drag_->origin == DragOrigin::Files || target_.released()))
+                    EndDrag();
+                host->SendMouseWheelEvent(mouse, 0, std::lround(value));
+                return;
+            }
             if (drag_) {
-                if (action == "up" && !inside) {
+                if (action == "up" && inside != 1) {
                     drag_->position = mouse;
+                    if (inside == 2 && drag_->origin == DragOrigin::Page)
+                        return EndDrag(DRAG_OPERATION_NONE);
                     return EndDrag();
                 }
                 if (action == "move" || action == "up")
                     DragMove(mouse, action == "up");
-                return;
-            }
-            if (action == "scroll") {
-                host->SendMouseWheelEvent(mouse, 0, std::lround(value));
                 return;
             }
             const int clicks = std::lround(value);
@@ -1090,6 +1137,8 @@ class Page final : public CefClient,
                 mouse_.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;
                 mouse.modifiers = mouse_.modifiers | modifiers;
                 host->SendMouseClickEvent(mouse, MBT_LEFT, true, clicks);
+                if (id)
+                    DragResult(document, id, {});
             }
         } else if (mode_ == Mode::Fixture && sscanf(line.c_str(), "section %d", &section) == 1 &&
                    section >= 0 && section <= 2) {
@@ -1197,6 +1246,7 @@ class Page final : public CefClient,
         if (!current())
             return callback->Cancel();
         LeaveFullscreen();
+        CancelPointer();
         session_.auth.open(request, document, proxy, host, port, callback, std::move(current));
     }
 
@@ -1270,15 +1320,16 @@ class Page final : public CefClient,
         int id, document;
         DragOrigin origin;
         CefRefPtr<CefDragData> data;
-        DragTarget target;
         CefMouseEvent position;
-        Drag(int id, int document, DragOrigin origin, CefRefPtr<CefDragData> data, DragOperationsMask allowed)
-            : id(id), document(document), origin(origin), data(data), target(allowed) {}
+        std::optional<DragOperation> ready;
+        Drag(int id, int document, DragOrigin origin, CefRefPtr<CefDragData> data)
+            : id(id), document(document), origin(origin), data(data) {}
     };
 
     bool CanDrag() const {
         return mode_ == Mode::Browser && AcceptsInput() && Visible() && !dialogs_.pending() &&
-               !navigation_.loading() && !navigation_.traversing() && navigation_.document();
+               !widget_id_ && !navigation_.closing() && !navigation_.loading() && !navigation_.traversing() &&
+               navigation_.can_read(navigation_.document());
     }
 
     static void DragResult(int document, int id, std::optional<DragOperation> result) {
@@ -1292,7 +1343,7 @@ class Page final : public CefClient,
 
     void DropFiles(int id, CefMouseEvent mouse, std::string_view json) {
         const int document = navigation_.document();
-        if (session_.private_session || !CanDrag() || drag_ || press_ || !navigation_.can_read(document))
+        if (session_.private_session || !CanDrag() || drag_ || press_)
             return DragResult(document, id, {});
         auto value = CefParseJSON(json.data(), json.size(), JSON_PARSER_RFC);
         auto files = value ? value->GetList() : nullptr;
@@ -1313,7 +1364,8 @@ class Page final : public CefClient,
                 return DragResult(document, id, {});
             data->AddFile(path, name);
         }
-        drag_.emplace(id, document, DragOrigin::Files, data, DRAG_OPERATION_COPY);
+        drag_.emplace(id, document, DragOrigin::Files, data);
+        target_.allowed = DRAG_OPERATION_COPY;
         DragMove(mouse, true);
     }
 
@@ -1326,13 +1378,21 @@ class Page final : public CefClient,
         mouse_.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;
         if (!CanDrag() || drag.document != navigation_.document())
             result.reset();
-        const auto op = result.value_or(DRAG_OPERATION_NONE);
+        const bool entered = target_.entered();
+        target_.leave();
+        auto op = result.value_or(DRAG_OPERATION_NONE);
         auto host = browser_->GetHost();
         drag.position.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;
-        if (op != DRAG_OPERATION_NONE)
+        if (op != DRAG_OPERATION_NONE) {
+            changed_widget_ = false;
             host->DragTargetDrop(drag.position);
-        else if (drag.target.entered())
+            if (changed_widget_) {
+                op = DRAG_OPERATION_NONE;
+                result.reset();
+            }
+        } else if (entered) {
             host->DragTargetDragLeave();
+        }
         if (drag.origin == DragOrigin::Page) {
             host->DragSourceEndedAt(drag.position.x, drag.position.y, op);
             host->DragSourceSystemDragEnded();
@@ -1343,27 +1403,30 @@ class Page final : public CefClient,
     void CancelPointer() {
         if (drag_)
             return EndDrag();
-        if (std::exchange(press_, 0)) {
+        if (int id = std::exchange(press_, 0)) {
             mouse_.modifiers &= ~EVENTFLAG_LEFT_MOUSE_BUTTON;
             browser_->GetHost()->SendCaptureLostEvent();
+            DragResult(navigation_.document(), id, {});
         }
     }
 
     void DragTimeout(int id) {
-        if (drag_ && drag_->id == id && drag_->target.released())
+        if (drag_ && drag_->id == id && target_.released())
             EndDrag();
     }
 
     void DragLeave() {
         inside_ = false;
-        if (drag_ && drag_->target.entered() && !drag_->target.released()) {
-            drag_->target.leave();
+        if (!drag_ || target_.released())
+            return;
+        const bool entered = target_.entered();
+        target_.leave();
+        if (entered)
             browser_->GetHost()->DragTargetDragLeave();
-        }
     }
 
     void DragMove(CefMouseEvent mouse, bool release) {
-        if (drag_->target.released())
+        if (target_.released())
             return;
         drag_->position = mouse;
         if (!CanDrag() || drag_->document != navigation_.document())
@@ -1372,15 +1435,25 @@ class Page final : public CefClient,
             return release ? EndDrag() : DragLeave();
         auto host = browser_->GetHost();
         const int id = drag_->id;
-        if (drag_->target.enter()) {
-            host->DragTargetDragEnter(drag_->data, mouse, drag_->target.allowed);
+        if (release)
+            CefPostDelayedTask(TID_UI, base::BindOnce(&Page::DragTimeout, CefRefPtr<Page>(this), id), 1500);
+        if (target_.defer(release))
+            return;
+        if (target_.enter()) {
+            entering_ = true;
+            host->DragTargetDragEnter(drag_->data, mouse, target_.allowed);
+            entering_ = false;
             if (!drag_ || drag_->id != id)
                 return;
         }
-        drag_->target.over(release);
-        if (release)
-            CefPostDelayedTask(TID_UI, base::BindOnce(&Page::DragTimeout, CefRefPtr<Page>(this), id), 1500);
-        host->DragTargetDragOver(mouse, drag_->target.allowed);
+        changed_widget_ = false;
+        target_.over(release);
+        host->DragTargetDragOver(mouse, target_.allowed);
+        if (changed_widget_ && drag_ && drag_->id == id) {
+            target_.leave();
+            target_.feedback(DRAG_OPERATION_NONE);
+            EndDrag();
+        }
     }
 
     void AuxiliaryButton(CefBrowserHost &host, cef_mouse_button_type_t button, bool up, int x, int y,
@@ -1520,6 +1593,8 @@ class Page final : public CefClient,
     int press_ = 0;
     bool inside_ = false;
     std::optional<Drag> drag_;
+    DragTarget target_;
+    bool entering_ = false, changed_widget_ = false;
     Viewport viewport_;
     int restore_y_ = 0;
     bool closing_ = false;
@@ -1683,11 +1758,21 @@ void Session::ViewInput(std::string_view command, std::string_view args) {
         page->Input("resize " + std::string(input));
     else if (command == "pointer" && input == "leave")
         page->DragLeave();
-    else if (command == "pointer" && input.starts_with("cancel ")) {
+    else if (command == "pointer" && (input.starts_with("cancel ") || input.starts_with("commit ") ||
+                                      input.starts_with("edge "))) {
         int id = 0;
-        if (std::from_chars(input.data() + 7, input.data() + input.size(), id).ptr == input.data() + input.size() &&
-            id > 0 && (id == page->press_ || (page->drag_ && id == page->drag_->id)))
-            page->CancelPointer();
+        auto parsed = std::from_chars(input.data() + input.find(' ') + 1, end, id);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || id <= 0)
+            return;
+        if (input.starts_with("cancel ")) {
+            if (id == page->press_ || (page->drag_ && id == page->drag_->id))
+                page->CancelPointer();
+        } else if (page->drag_ && page->drag_->id == id && page->drag_->ready) {
+            if (input.starts_with("edge ") && page->drag_->origin == Page::DragOrigin::Page)
+                page->EndDrag(DRAG_OPERATION_NONE);
+            else if (input.starts_with("commit "))
+                page->EndDrag(page->drag_->ready);
+        }
     } else if (command == "pointer" && (input.starts_with("move ") || input.starts_with("scroll ")))
         page->Input(std::string(input));
     else if (command == "refinput" && page == reference && reference_focused_ && !active->popup_ &&
@@ -1915,6 +2000,7 @@ void Session::Dispatch(const std::string &line) {
         }
         page->Freeze(false);
         page->InvalidateAuth();
+        page->CancelPointer();
         page->navigation_.traverse(page->browser_, request, entry, consent == 1);
         return;
     }
@@ -1953,6 +2039,7 @@ void Session::Dispatch(const std::string &line) {
         if (!page || !page->browser_ || page->closing_ || page->navigation_.document() != document)
             return Navigation::reject(request, ERR_FAILED);
         page->restore_y_ = scroll;
+        page->CancelPointer();
         page->InvalidateAuth();
         page->navigation_.load(page->browser_, request, line.substr(offset),
                                hard ? Navigation::LoadMode::HardReload : Navigation::LoadMode::Reload);

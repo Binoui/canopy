@@ -25,6 +25,33 @@ int main() {
     assert(!file.feedback(DRAG_OPERATION_COPY));
     assert(file.feedback(DRAG_OPERATION_MOVE) == DRAG_OPERATION_NONE);
 
+    DragTarget late(DRAG_OPERATION_MOVE);
+    assert(late.enter());
+    late.over(false);
+    late.leave();
+    assert(late.enter());
+    late.over(true);
+    assert(!late.feedback(DRAG_OPERATION_NONE));
+    assert(!late.feedback(DRAG_OPERATION_MOVE));
+    assert(!late.feedback(DRAG_OPERATION_NONE));
+    assert(late.feedback(DRAG_OPERATION_NONE) == DRAG_OPERATION_NONE);
+
+    DragTarget aborted(DRAG_OPERATION_COPY);
+    assert(aborted.enter());
+    aborted.over(true);
+    aborted.leave();
+    assert(aborted.defer(true));
+    assert(!aborted.feedback(DRAG_OPERATION_COPY));
+    assert(aborted.pending());
+    assert(!aborted.feedback(DRAG_OPERATION_COPY));
+    assert(!aborted.pending() && aborted.deferred() && aborted.released());
+    assert(aborted.enter());
+    aborted.over(true);
+    assert(!aborted.feedback(DRAG_OPERATION_COPY));
+    assert(aborted.feedback(DRAG_OPERATION_NONE) == DRAG_OPERATION_NONE);
+    aborted.leave();
+    assert(!aborted.feedback(DRAG_OPERATION_COPY));
+
     DragTarget again(DRAG_OPERATION_EVERY);
     assert(again.enter());
     again.over(false);
@@ -33,6 +60,7 @@ int main() {
     assert(again.enter());
     again.over(true);
     assert(!again.feedback(DRAG_OPERATION_NONE));
+    assert(!again.feedback(DRAG_OPERATION_MOVE));
     assert(again.feedback(DRAG_OPERATION_COPY) == DRAG_OPERATION_COPY);
 }
 CPP

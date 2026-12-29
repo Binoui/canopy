@@ -80,6 +80,10 @@ impl Pending {
 }
 
 impl Permissions {
+    pub(in crate::app) fn prompting(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.submitted.is_none())
+    }
+
     pub(crate) fn load(dir: &Path) -> Self {
         Self {
             store: PermissionStore::load(dir),

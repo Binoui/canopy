@@ -1122,13 +1122,7 @@ impl Shell {
             (w as u32).min(MAX_FRAME_WIDTH),
             (h as u32).min(MAX_FRAME_HEIGHT),
         );
-        if self
-            .web_drag
-            .as_ref()
-            .is_some_and(|d| d.moved_target(doc, bounds))
-        {
-            self.cancel_web_drag();
-        }
+        let page_target = self.web_drag_target(doc, bounds, window);
         let frame = self.surfaces.live(doc);
         if let Some(command) = self.panes.viewport(
             doc,
@@ -1188,11 +1182,17 @@ impl Shell {
                 } else {
                     None
                 };
-                if let Some(id) = s.release_web_page(doc, edge) {
+                if let Some((id, reserved)) = s.release_web_page(doc, edge, e.position, window) {
                     let (x, y) = local(e.position);
                     let flags = keyboard::flags(window, e.modifiers);
                     let clicks = e.click_count;
-                    let inside = u8::from(inside && bounds.contains(&e.position));
+                    let inside = if !inside || !bounds.contains(&e.position) {
+                        0
+                    } else if reserved {
+                        2
+                    } else {
+                        1
+                    };
                     s.allow_page_copy(doc);
                     s.input_for(
                         doc,
@@ -1204,13 +1204,15 @@ impl Shell {
             }
         };
         let hand = self.live_pages.iter().any(|p| p.document == doc && p.hand);
+        let file_target = page_target.clone();
+        let press_target = page_target.clone();
         view.when(hand, |view| view.cursor_pointer())
             .child(image(frame))
             .on_drop(
                 cx.listener(move |s, paths: &gpui::ExternalPaths, window, cx| {
                     s.drop_on_page(
                         doc,
-                        bounds,
+                        file_target.clone(),
                         local(window.mouse_position()),
                         paths,
                         window,
@@ -1270,7 +1272,7 @@ impl Shell {
                     s.login_panel = None;
                     s.suggestions = None;
                     s.focus_page();
-                    let id = s.press_web_page(doc);
+                    let id = s.press_web_page(doc, press_target.clone());
                     s.pointer = Some(e.position);
                     let (x, y) = local(e.position);
                     let flags = keyboard::flags(window, e.modifiers);
@@ -1315,10 +1317,7 @@ impl Shell {
             )
             .on_mouse_up(MouseButton::Middle, cx.listener(release(true)))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(release(true)))
-            .when(
-                self.web_drag.as_ref().is_some_and(|d| d.held(doc)),
-                |view| view.child(Self::watch_web_drag(doc, cx)),
-            )
+            .child(self.watch_web_drag(doc, page_target, cx))
             .on_mouse_exit(cx.listener(move |s, _, _, _| {
                 if s.web_drag.as_ref().is_some_and(|d| d.held(doc)) {
                     s.pointer = None;
@@ -1328,6 +1327,13 @@ impl Shell {
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, window, cx| {
                 if !cx.has_active_drag() && s.pointer != Some(e.position) {
                     s.pointer = Some(e.position);
+                    let offset = f32::from(e.position.x - bounds.left());
+                    if (offset < LINK_EDGE || offset > w - LINK_EDGE)
+                        && s.web_drag.as_ref().is_some_and(|d| d.link(doc))
+                    {
+                        s.page.send(format!("pointer {doc} leave"));
+                        return;
+                    }
                     let (x, y) = local(e.position);
                     let flags = keyboard::flags(window, e.modifiers);
                     s.page.send(format!("pointer {doc} move {x} {y} 0 {flags}"));

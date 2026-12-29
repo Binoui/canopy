@@ -1,9 +1,32 @@
 use super::*;
 use canopy_desktop::page::DragOutcome;
 
+#[derive(Clone, Default)]
+pub(super) struct WebTarget {
+    owner: gpui::WindowId,
+    bounds: Bounds<Pixels>,
+    scale: f32,
+    hitbox: std::rc::Rc<std::cell::RefCell<Option<gpui::Hitbox>>>,
+}
+
+impl WebTarget {
+    fn contains(&self, position: Point<Pixels>, window: &Window) -> bool {
+        self.owner == window.window_handle().window_id()
+            && self.scale == window.scale_factor()
+            && self.bounds.contains(&position)
+            && self
+                .hitbox
+                .borrow()
+                .as_ref()
+                .is_some_and(|h| h.is_hovered_at(position, window))
+    }
+}
+
 pub(in crate::app) struct WebDrag {
     pub(in crate::app) document: u32,
     id: u32,
+    target: WebTarget,
+    generation: u64,
     phase: Phase,
 }
 
@@ -13,9 +36,10 @@ enum Phase {
     Released {
         link: Option<Url>,
         edge: Option<Placement>,
+        position: Point<Pixels>,
     },
     Files {
-        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
         copies: Vec<PathBuf>,
     },
 }
@@ -29,9 +53,23 @@ impl WebDrag {
         self.document == document && matches!(self.phase, Phase::Dragging(Some(_)))
     }
 
-    pub(super) fn moved_target(&self, document: u32, current: Bounds<Pixels>) -> bool {
-        self.document == document
-            && matches!(self.phase, Phase::Files { bounds, .. } if bounds != current)
+    fn start(&mut self, url: Option<Url>) {
+        match &mut self.phase {
+            Phase::Pressed => self.phase = Phase::Dragging(url),
+            Phase::Released { link, .. } if link.is_none() => *link = url,
+            _ => {}
+        }
+    }
+
+    fn edge(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Released {
+                link: Some(_),
+                edge: Some(_),
+                ..
+            }
+        )
     }
 
     pub(in crate::app) fn files_for(&self, document: u32) -> bool {
@@ -63,12 +101,14 @@ impl Shell {
         true
     }
 
-    pub(super) fn press_web_page(&mut self, document: u32) -> u32 {
+    pub(super) fn press_web_page(&mut self, document: u32, target: WebTarget) -> u32 {
         self.cancel_web_drag();
         self.next_request += 1;
         self.web_drag = Some(WebDrag {
             document,
             id: self.next_request,
+            generation: self.page.generation,
+            target,
             phase: Phase::Pressed,
         });
         self.next_request
@@ -80,9 +120,8 @@ impl Shell {
             .and_then(|url| canopy::address::web_url(&url).ok());
         if let Some(drag) = &mut self.web_drag
             && drag.matches(document, id)
-            && matches!(drag.phase, Phase::Pressed)
         {
-            drag.phase = Phase::Dragging(link);
+            drag.start(link);
         }
     }
 
@@ -90,18 +129,66 @@ impl Shell {
         &mut self,
         document: u32,
         edge: Option<Placement>,
-    ) -> Option<u32> {
+        position: Point<Pixels>,
+        window: &mut Window,
+    ) -> Option<(u32, bool)> {
         let mut drag = self.web_drag.take_if(|d| d.held(document))?;
         let id = drag.id;
         if self.page_input() != Some(document) || self.popup.is_some() {
             self.page.send(format!("pointer {document} cancel {id}"));
             return None;
         }
-        if let Phase::Dragging(link) = drag.phase {
-            drag.phase = Phase::Released { link, edge };
-            self.web_drag = Some(drag);
+        let link = match drag.phase {
+            Phase::Dragging(link) => link,
+            _ => None,
+        };
+        drag.phase = Phase::Released {
+            link,
+            edge,
+            position,
+        };
+        let reserved = drag.edge() && drag.target.contains(position, window);
+        self.web_drag = Some(drag);
+        Some((id, reserved))
+    }
+
+    fn visible_drop(&self, drag: &WebDrag, window: &Window, cx: &mut Context<Self>) -> bool {
+        let position = match drag.phase {
+            Phase::Released { position, .. } | Phase::Files { position, .. } => position,
+            _ => return false,
+        };
+        let owner = self.document_window(drag.document);
+        if self.page.generation != drag.generation
+            || self.page_input() != Some(drag.document)
+            || !self.web_target(drag.document, owner)
+        {
+            return false;
         }
-        Some(id)
+        if owner == window.window_handle() {
+            drag.target.contains(position, window)
+        } else {
+            owner
+                .update(cx, |_, w, _| drag.target.contains(position, w))
+                .unwrap_or(false)
+        }
+    }
+
+    pub(in crate::app) fn confirm_web_drag(
+        &mut self,
+        document: u32,
+        id: u32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.web_drag.as_ref().filter(|d| d.matches(document, id)) else {
+            return;
+        };
+        if !self.visible_drop(drag, window, cx) {
+            self.cancel_web_drag();
+            return;
+        }
+        let action = if drag.edge() { "edge" } else { "commit" };
+        self.page.send(format!("pointer {document} {action} {id}"));
     }
 
     pub(in crate::app) fn end_web_drag(
@@ -109,23 +196,28 @@ impl Shell {
         document: u32,
         id: u32,
         outcome: DragOutcome,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if outcome == DragOutcome::Rejected
+            && self.web_drag.as_ref().is_some_and(|drag| {
+                drag.matches(document, id) && !self.visible_drop(drag, window, cx)
+            })
+        {
+            self.web_drag = None;
+            return;
+        }
         let Some(fallback) = WebDrag::finish(&mut self.web_drag, document, id, outcome) else {
             return;
         };
-        if self.page_input() != Some(document) {
-            return;
-        }
         if let Phase::Files { copies, .. } = fallback {
-            if self.file_target(document, self.document_window(document)) {
-                self.import_files(self.focused_scope(), copies, cx);
-            }
+            self.import_files(self.focused_scope(), copies, cx);
             return;
         }
         if let Phase::Released {
             link: Some(url),
             edge,
+            ..
         } = fallback
             && self.panes.enabled
             && self.fullscreen_document().is_none()
@@ -140,16 +232,33 @@ impl Shell {
         }
     }
 
-    fn file_target(&self, document: u32, owner: AnyWindowHandle) -> bool {
-        !self.is_private()
-            && matches!(self.mode, Mode::Read)
-            && self.popup.is_none()
-            && self.auth.is_none()
-            && self.menu.is_none()
-            && self.panes.menu.is_none()
-            && self.widget.is_none()
-            && self.form_question().is_none()
-            && !self.dialogs.contains_key(&document)
+    pub(in crate::app) fn drop_blocked(&self) -> bool {
+        self.shutting_down
+            || self.popup.is_some()
+            || self.auth.is_some()
+            || self.menu.is_some()
+            || self.panes.menu.is_some()
+            || self.widget.is_some()
+            || self.login_panel.is_some()
+            || self.permissions.prompting()
+            || self.form_question().is_some()
+            || !self.dialogs.is_empty()
+    }
+
+    pub(in crate::app) fn check_web_drag(&mut self) {
+        if let Some(drag) = &self.web_drag
+            && !matches!(drag.phase, Phase::Pressed)
+            && (self.drop_blocked()
+                || self.page_input() != Some(drag.document)
+                || self.page.generation != drag.generation)
+        {
+            self.cancel_web_drag();
+        }
+    }
+
+    fn web_target(&self, document: u32, owner: AnyWindowHandle) -> bool {
+        matches!(self.mode, Mode::Read)
+            && !self.drop_blocked()
             && self.frame_for(document).is_some()
             && self.auth_window(AuthOwner::Document(document)) == Some(owner)
     }
@@ -157,19 +266,26 @@ impl Shell {
     pub(super) fn drop_on_page(
         &mut self,
         document: u32,
-        bounds: Bounds<Pixels>,
-        position: (f32, f32),
+        target: WebTarget,
+        local: (f32, f32),
         files: &gpui::ExternalPaths,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let owner = window.window_handle();
-        if files.paths().is_empty()
-            || !bounds.contains(&window.mouse_position())
-            || !self.file_target(document, owner)
+        let position = window.mouse_position();
+        if self.is_private()
+            || files.paths().is_empty()
+            || self.drop_blocked()
+            || !target.contains(position, window)
+        {
+            return;
+        }
+        if !self.web_target(document, owner)
             || !self.focus_document(document, cx)
             || self.page_input() != Some(document)
         {
+            self.import_dropped_images(files, cx);
             return;
         }
         self.cancel_web_drag();
@@ -183,14 +299,16 @@ impl Shell {
         self.web_drag = Some(WebDrag {
             document,
             id,
+            target,
+            generation,
             phase: Phase::Files {
-                bounds,
+                position,
                 copies: Vec::new(),
             },
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let selection = selection.await;
-            let _ = this.update(cx, |shell, cx| {
+            let _ = this.update_in(cx, |shell, window, cx| {
                 if shell.page.generation != generation
                     || !shell
                         .web_drag
@@ -199,7 +317,11 @@ impl Shell {
                 {
                     return;
                 }
-                if !shell.file_target(document, owner) || shell.page_input() != Some(document) {
+                if !shell
+                    .web_drag
+                    .as_ref()
+                    .is_some_and(|d| shell.visible_drop(d, window, cx))
+                {
                     shell.cancel_web_drag();
                     return;
                 }
@@ -208,12 +330,10 @@ impl Shell {
                 };
                 match selection.and_then(|files| uploads.publish_drop(document, id, files)) {
                     Ok((json, copies)) => {
-                        let (x, y) = position;
-                        shell.web_drag = Some(WebDrag {
-                            document,
-                            id,
-                            phase: Phase::Files { bounds, copies },
-                        });
+                        let (x, y) = local;
+                        if let Some(drag) = &mut shell.web_drag {
+                            drag.phase = Phase::Files { position, copies };
+                        }
                         shell
                             .page
                             .send(format!("drop {document} {id} {x:.0} {y:.0} {json}"));
@@ -229,7 +349,40 @@ impl Shell {
         .detach();
     }
 
-    pub(super) fn watch_web_drag(doc: u32, cx: &Context<Self>) -> gpui::Canvas<gpui::Hitbox> {
+    pub(super) fn web_drag_target(
+        &mut self,
+        document: u32,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) -> WebTarget {
+        let owner = window.window_handle().window_id();
+        let scale = window.scale_factor();
+        if let Some(drag) = &self.web_drag
+            && drag.document == document
+        {
+            if drag.target.owner == owner
+                && drag.target.bounds == bounds
+                && drag.target.scale == scale
+            {
+                return drag.target.clone();
+            }
+            self.cancel_web_drag();
+        }
+        WebTarget {
+            owner,
+            bounds,
+            scale,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn watch_web_drag(
+        &self,
+        doc: u32,
+        target: WebTarget,
+        cx: &Context<Self>,
+    ) -> gpui::Canvas<gpui::Hitbox> {
+        let held = self.web_drag.as_ref().is_some_and(|d| d.held(doc));
         let leave = cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
             if s.web_drag.as_ref().is_some_and(|d| d.held(doc)) {
                 if e.pressed_button.is_none() {
@@ -243,6 +396,10 @@ impl Shell {
         gpui::canvas(
             |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
+                target.hitbox.replace(Some(hitbox.clone()));
+                if !held {
+                    return;
+                }
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if phase.capture() && (e.pressed_button.is_none() || !hitbox.is_hovered(window))
                     {
@@ -261,14 +418,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_before_start_still_reserves_only_link_edges() {
+        let mut drag = WebDrag {
+            document: 9,
+            id: 21,
+            generation: 1,
+            target: WebTarget::default(),
+            phase: Phase::Released {
+                link: None,
+                edge: Some(Placement::Left),
+                position: Point::default(),
+            },
+        };
+        assert!(!drag.edge());
+        drag.start(Some(Url::parse("https://example.org/").unwrap()));
+        assert!(drag.edge());
+        assert!(!drag.held(9));
+    }
+
+    #[test]
     fn only_a_matching_rejection_allows_one_shell_action() {
         let released = || {
             Some(WebDrag {
                 document: 9,
                 id: 21,
+                target: WebTarget::default(),
+                generation: 1,
                 phase: Phase::Released {
                     link: Some(Url::parse("https://example.org/").unwrap()),
                     edge: Some(Placement::Right),
+                    position: Point::default(),
                 },
             })
         };
@@ -279,7 +458,8 @@ mod tests {
             WebDrag::finish(&mut active, 9, 21, DragOutcome::Rejected),
             Some(Phase::Released {
                 link: Some(_),
-                edge: Some(Placement::Right)
+                edge: Some(Placement::Right),
+                ..
             })
         ));
         assert!(WebDrag::finish(&mut active, 9, 21, DragOutcome::Rejected).is_none());

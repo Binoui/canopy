@@ -381,6 +381,10 @@ pub enum Event {
         id: u32,
         url: Option<String>,
     },
+    DragReady {
+        document: u32,
+        id: u32,
+    },
     DragEnd {
         document: u32,
         id: u32,

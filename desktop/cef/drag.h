@@ -5,30 +5,35 @@
 
 class DragTarget {
     using Operation = cef_drag_operations_mask_t;
-    enum class Phase { Outside, Hover, Released };
+    enum class Phase { Outside, DeferredHover, DeferredRelease, Hover, Released };
     Phase phase_ = Phase::Outside;
     unsigned pending_ = 0;
 
   public:
-    const Operation allowed;
+    Operation allowed;
 
-    explicit DragTarget(Operation operations) : allowed(operations) {}
+    explicit DragTarget(Operation operations = DRAG_OPERATION_NONE) : allowed(operations) {}
 
-    bool entered() const { return phase_ != Phase::Outside; }
-    bool released() const { return phase_ == Phase::Released; }
+    bool entered() const { return phase_ == Phase::Hover || phase_ == Phase::Released; }
+    bool released() const { return phase_ == Phase::Released || phase_ == Phase::DeferredRelease; }
+    bool deferred() const { return phase_ == Phase::DeferredHover || phase_ == Phase::DeferredRelease; }
+
+    bool defer(bool release) {
+        if (entered() || !pending_)
+            return false;
+        phase_ = release ? Phase::DeferredRelease : Phase::DeferredHover;
+        return true;
+    }
 
     bool enter() {
         if (entered())
             return false;
         phase_ = Phase::Hover;
-        pending_ = 1;
+        ++pending_;
         return true;
     }
 
-    void leave() {
-        phase_ = Phase::Outside;
-        pending_ = 0;
-    }
+    void leave() { phase_ = Phase::Outside; }
 
     void over(bool release) {
         ++pending_;
@@ -36,8 +41,10 @@ class DragTarget {
             phase_ = Phase::Released;
     }
 
+    bool pending() const { return pending_ != 0; }
+
     std::optional<Operation> feedback(Operation op) {
-        if (!pending_ || --pending_ || !released())
+        if (!pending_ || --pending_ || phase_ != Phase::Released)
             return {};
         if ((op == DRAG_OPERATION_COPY || op == DRAG_OPERATION_LINK || op == DRAG_OPERATION_MOVE) && (op & allowed))
             return op;

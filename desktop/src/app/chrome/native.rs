@@ -148,9 +148,17 @@ impl Shell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_private() {
+        if self.is_private() || self.drop_blocked() {
             return;
         }
+        self.import_dropped_images(paths, cx);
+    }
+
+    pub(in crate::app) fn import_dropped_images(
+        &mut self,
+        paths: &gpui::ExternalPaths,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_web_drag();
         let scope = self
             .mode

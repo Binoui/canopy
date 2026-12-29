@@ -1462,6 +1462,8 @@ impl Shell {
             previous: document, ..
         }
         | Event::Browsing { document }
+        | Event::Released { document }
+        | Event::DesktopEnd { document }
         | Event::Crashed { document, .. } = event
         {
             if self
@@ -1894,12 +1896,16 @@ impl Shell {
                 self.start_web_drag(document, id, url);
                 return Ok(());
             }
+            Event::DragReady { document, id } => {
+                self.confirm_web_drag(document, id, window, cx);
+                return Ok(());
+            }
             Event::DragEnd {
                 document,
                 id,
                 outcome,
             } => {
-                self.end_web_drag(document, id, outcome, cx);
+                self.end_web_drag(document, id, outcome, window, cx);
                 return Ok(());
             }
             Event::Queue {
@@ -2935,6 +2941,7 @@ impl Render for Shell {
         }
         self.sync_colors(cx);
         self.check_auth();
+        self.check_web_drag();
         if let Some(view) = self.fullscreen_view(window, cx) {
             return view;
         }
