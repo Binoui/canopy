@@ -1122,6 +1122,13 @@ impl Shell {
             (w as u32).min(MAX_FRAME_WIDTH),
             (h as u32).min(MAX_FRAME_HEIGHT),
         );
+        if self
+            .web_drag
+            .as_ref()
+            .is_some_and(|d| d.moved_target(doc, bounds))
+        {
+            self.cancel_web_drag();
+        }
         let frame = self.surfaces.live(doc);
         if let Some(command) = self.panes.viewport(
             doc,
@@ -1185,9 +1192,7 @@ impl Shell {
                     let (x, y) = local(e.position);
                     let flags = keyboard::flags(window, e.modifiers);
                     let clicks = e.click_count;
-                    let inside = u8::from(
-                        inside && bounds.contains(&e.position) && s.page_input() == Some(doc),
-                    );
+                    let inside = u8::from(inside && bounds.contains(&e.position));
                     s.allow_page_copy(doc);
                     s.input_for(
                         doc,
@@ -1201,6 +1206,18 @@ impl Shell {
         let hand = self.live_pages.iter().any(|p| p.document == doc && p.hand);
         view.when(hand, |view| view.cursor_pointer())
             .child(image(frame))
+            .on_drop(
+                cx.listener(move |s, paths: &gpui::ExternalPaths, window, cx| {
+                    s.drop_on_page(
+                        doc,
+                        bounds,
+                        local(window.mouse_position()),
+                        paths,
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .children(self.widget_view(doc, target))
             .children(self.suggestion_menu(doc, w, h, cx))
             .when(

@@ -33,7 +33,37 @@ impl Uploads {
         let _ = fs::remove_dir_all(self.shared.join(document.to_string()));
     }
 
-    fn publish(&self, document: u32, id: u32, selection: Selection) -> Result<String> {
+    pub(crate) fn prepare_drop(
+        &self,
+        paths: Vec<PathBuf>,
+    ) -> impl Future<Output = Result<Selection>> + use<> {
+        let root = self.root.path().to_owned();
+        async move { Selection::prepare(&root, paths) }
+    }
+
+    pub(crate) fn publish_drop(
+        &self,
+        document: u32,
+        id: u32,
+        selection: Selection,
+    ) -> Result<(String, Vec<PathBuf>)> {
+        let key = format!("drop-{id}");
+        let folder = self.shared.join(document.to_string()).join(&key);
+        let copies = selection
+            .names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| folder.join(index.to_string()).join(name))
+            .collect();
+        Ok((self.publish(document, key, selection)?, copies))
+    }
+
+    fn publish(
+        &self,
+        document: u32,
+        id: impl std::fmt::Display,
+        selection: Selection,
+    ) -> Result<String> {
         let folder = self.shared.join(document.to_string());
         fs::create_dir_all(&folder)?;
         let paths = selection
@@ -48,7 +78,7 @@ impl Uploads {
     }
 }
 
-struct Selection {
+pub(crate) struct Selection {
     staging: TempDir,
     names: Vec<String>,
 }
@@ -146,5 +176,53 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_drop_keeps_duplicate_names_and_cannot_overwrite_a_picker_choice() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = root.path().join("shared");
+        let uploads = Uploads { root, shared };
+        let name = "a\nquit.png";
+        let a = uploads.root.path().join(name);
+        let b = uploads.root.path().join("other").join(name);
+        fs::create_dir(b.parent().unwrap())?;
+        fs::write(&a, "one")?;
+        fs::write(&b, "two")?;
+        let picker = Selection::prepare(uploads.root.path(), vec![a.clone()])?;
+        uploads.publish(5, 1, picker)?;
+        let drop = Selection::prepare(uploads.root.path(), vec![a, b])?;
+        let (json, copies) = uploads.publish_drop(5, 1, drop)?;
+        assert_eq!(json.lines().count(), 1);
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(&json)?,
+            [
+                format!("/tmp/probe/uploads/5/drop-1/0/{name}"),
+                format!("/tmp/probe/uploads/5/drop-1/1/{name}"),
+            ]
+        );
+        assert_eq!(fs::read_to_string(&copies[0])?, "one");
+        assert_eq!(fs::read_to_string(&copies[1])?, "two");
+        assert!(uploads.shared.join("5/1/0").join(name).is_file());
+        uploads.end_document(5);
+        assert!(!copies[0].exists() && !copies[1].exists());
+        Ok(())
+    }
+
+    #[test]
+    fn file_drop_rejects_directories_and_symlinks() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("link");
+        let file = root.path().join("target");
+        fs::write(&file, "private")?;
+        std::os::unix::fs::symlink(&file, &path)?;
+        assert!(Selection::prepare(root.path(), vec![file, path]).is_err());
+        assert!(Selection::prepare(root.path(), vec![root.path().to_owned()]).is_err());
+        Ok(())
     }
 }

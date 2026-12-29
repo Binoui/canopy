@@ -151,6 +151,7 @@ impl Shell {
         if self.is_private() {
             return;
         }
+        self.cancel_web_drag();
         let scope = self
             .mode
             .launch_scope()
@@ -158,7 +159,12 @@ impl Shell {
         self.import_files(scope, paths.paths().to_vec(), cx);
     }
 
-    fn import_files(&mut self, scope: Scope, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(in crate::app) fn import_files(
+        &mut self,
+        scope: Scope,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let images = paths.into_iter().map(|path| {
             let title = path
                 .file_stem()

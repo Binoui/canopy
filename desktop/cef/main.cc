@@ -341,6 +341,7 @@ class Page final : public CefClient,
             return false;
         auto payload = data->Clone();
         payload->ResetFileContents();
+        payload->ClearFilenames();
         drag_.emplace(press_, navigation_.document(), DragOrigin::Page, payload, allowed);
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "dragstart");
@@ -566,7 +567,7 @@ class Page final : public CefClient,
     }
 
     void Queue(const CefString &url, WindowOpenDisposition disposition = CEF_WOD_NEW_BACKGROUND_TAB) {
-        if (closing_)
+        if (closing_ || url.ToString().starts_with("file:"))
             return;
         if (opener_)
             return opener_->Queue(url);
@@ -1280,6 +1281,42 @@ class Page final : public CefClient,
                !navigation_.loading() && !navigation_.traversing() && navigation_.document();
     }
 
+    static void DragResult(int document, int id, std::optional<DragOperation> result) {
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "dragend");
+        event->SetInt("document", document);
+        event->SetInt("id", id);
+        event->SetString("outcome", !result ? "cancelled" : *result == DRAG_OPERATION_NONE ? "rejected" : "dropped");
+        SendEvent(event);
+    }
+
+    void DropFiles(int id, CefMouseEvent mouse, std::string_view json) {
+        const int document = navigation_.document();
+        if (session_.private_session || !CanDrag() || drag_ || press_ || !navigation_.can_read(document))
+            return DragResult(document, id, {});
+        auto value = CefParseJSON(json.data(), json.size(), JSON_PARSER_RFC);
+        auto files = value ? value->GetList() : nullptr;
+        if (!files || !files->GetSize())
+            return DragResult(document, id, {});
+        auto data = CefDragData::Create();
+        const auto folder = "/tmp/probe/uploads/" + std::to_string(document) + "/drop-" + std::to_string(id) + "/";
+        for (size_t i = 0; i < files->GetSize(); ++i) {
+            if (files->GetType(i) != VTYPE_STRING)
+                return DragResult(document, id, {});
+            const auto path = files->GetString(i).ToString();
+            const auto prefix = folder + std::to_string(i) + "/";
+            if (!path.starts_with(prefix))
+                return DragResult(document, id, {});
+            const auto name = path.substr(prefix.size());
+            if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos ||
+                name.find('\0') != std::string::npos)
+                return DragResult(document, id, {});
+            data->AddFile(path, name);
+        }
+        drag_.emplace(id, document, DragOrigin::Files, data, DRAG_OPERATION_COPY);
+        DragMove(mouse, true);
+    }
+
     void EndDrag(std::optional<DragOperation> result = {}) {
         if (!drag_)
             return;
@@ -1300,12 +1337,7 @@ class Page final : public CefClient,
             host->DragSourceEndedAt(drag.position.x, drag.position.y, op);
             host->DragSourceSystemDragEnded();
         }
-        auto event = CefDictionaryValue::Create();
-        event->SetString("event", "dragend");
-        event->SetInt("document", drag.document);
-        event->SetInt("id", drag.id);
-        event->SetString("outcome", !result ? "cancelled" : op == DRAG_OPERATION_NONE ? "rejected" : "dropped");
-        SendEvent(event);
+        DragResult(drag.document, drag.id, result);
     }
 
     void CancelPointer() {
@@ -1715,6 +1747,14 @@ void Session::Dispatch(const std::string &line) {
         page->Freeze(false);
         page->navigation_.ask_close(page->browser_, request);
         return;
+    }
+    CefMouseEvent position;
+    if (sscanf(line.c_str(), "drop %d %d %d %d %n", &document, &request, &position.x, &position.y, &offset) == 4 &&
+        offset && document > 0 && request > 0) {
+        auto page = Focused();
+        if (!page || page->navigation_.document() != document)
+            return Page::DragResult(document, request, {});
+        return page->DropFiles(request, position, std::string_view(line).substr(offset));
     }
     if (sscanf(line.c_str(), "files %d %d %n", &document, &request, &offset) == 2) {
         auto page = Focused();

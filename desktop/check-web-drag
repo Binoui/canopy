@@ -51,6 +51,7 @@ from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gtk
 
 root = Path(sys.argv[1])
@@ -84,6 +85,11 @@ for (const name of ['dragstart','dragenter','dragover','dragleave','drop','drage
         data.effectAllowed = 'move';
       }
       document.title = 'Dragging ' + starts;
+    }
+    if (name === 'dragenter' && data.types.includes('Files')) document.title = 'Offering files';
+    if (name === 'dragover' && e.target.id === 'card') {
+      e.preventDefault();
+      data.dropEffect = 'none';
     }
     if (e.target.id === 'zone') {
       if (name === 'dragenter') enters++;
@@ -144,7 +150,10 @@ for name in ["a card.txt", "a.png"]:
     box.add(tile)
     tile.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
     tile.drag_source_add_uri_targets()
-    tile.connect("drag-data-get", lambda w, ctx, data, info, time, path=root/name: data.set_uris([path.as_uri()]))
+    def send_file(w, ctx, data, info, time, path=root/name):
+        print("Sending", path.name, flush=True)
+        data.set_uris([path.as_uri()])
+    tile.connect("drag-data-get", send_file)
 source.show_all()
 (root / "drag-port").write_text(str(server.server_port) + "\n")
 Gtk.main()
@@ -158,12 +167,13 @@ expect Ready
 origin=$(sql 'select current_id from session')
 "$V" drag 390 120 870 180
 expect '1 1 1 move board item 47 true'
-"$V" drag 390 120 1150 400
-expect '2 2 1 none board item 47 true'
 hold_card() {
     xdotool mousemove 390 120 sleep .15 mousedown 1 sleep .15 mousemove 470 120 sleep .2 mousemove 870 180
     expect "Dragging $1"
 }
+hold_card 2
+xdotool mousemove 1150 400 mouseup 1
+expect '2 2 1 none board item 47 true'
 hold_card 3
 xdotool key Escape mouseup 1
 expect '3 3 1 none board item 47 true'
@@ -187,7 +197,13 @@ expect Clicked
 expect '1 1 1 move board item 47 true'
 file_drag() {
     xdotool mousemove 1320 "$1" sleep .2 mousedown 1 sleep .15 mousemove 1295 "$1" sleep .25 \
-        mousemove 1180 190 sleep .2 mousemove 1000 185 sleep .2 mousemove "$2" "$3" sleep .3 mouseup 1
+        mousemove 1180 190 sleep .2 mousemove 1000 185 sleep .2 mousemove "$2" "$3" sleep .3
+    if [[ $(state) == 'Offering files' ]]; then
+        xdotool mouseup 1
+        echo 'A file reached the page before release' >&2
+        exit 1
+    fi
+    xdotool mouseup 1
 }
 file_drag 220 870 180
 expect 'zone 2 1 a card.txt only this file true'
@@ -198,9 +214,12 @@ expect 'input 3 1 a card.txt only this file true'
 [[ $(sql 'select current_id from session') == "$origin" ]]
 images() { sql "select count(*) from visits where url like 'canopy:image/%'"; }
 [[ $(images) == 0 ]]
-file_drag 370 110 480
+file_drag 370 390 120
 for _ in {1..60}; do [[ $(images) == 0 ]] || break; sleep .1; done
 [[ $(images) == 1 ]]
+file_drag 370 110 480
+for _ in {1..60}; do [[ $(images) == 1 ]] || break; sleep .1; done
+[[ $(images) == 2 ]]
 xdotool windowfocus "$id"
 close_window
 echo 'PASS page drags, cancellation, re-entry, link, uploads and sidebar image import'

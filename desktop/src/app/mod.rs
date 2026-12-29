@@ -1419,6 +1419,13 @@ impl Shell {
     }
 
     fn record_scroll(&mut self, document: u32, y: i64, cx: &mut Context<Self>) {
+        if self
+            .web_drag
+            .as_ref()
+            .is_some_and(|d| d.files_for(document))
+        {
+            self.cancel_web_drag();
+        }
         if (self.document == Some(document) && self.tree.record_scroll(y))
             || (self.panes.other.doc == Some(document) && self.panes.other.view.record_scroll(y))
             || (self.document != Some(document)
