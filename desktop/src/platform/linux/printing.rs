@@ -1,30 +1,15 @@
 mod jobs;
 mod layout;
+mod parent;
 mod portal;
 pub(in crate::app) mod transport;
 
 use crate::app::Shell;
-use ashpd::WindowIdentifier;
 use canopy_desktop::page::AuthOwner;
-use gpui::{AnyWindowHandle, AsyncApp, Context, Window, WindowId};
+use gpui::{AnyWindowHandle, Context, Window, WindowId};
 pub(crate) use jobs::Prints;
 use jobs::{Job, Owner};
 use layout::Layout;
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-
-fn handles(window: &Window) -> Option<(RawWindowHandle, RawDisplayHandle)> {
-    let surface = HasWindowHandle::window_handle(window).ok()?.as_raw();
-    let display = HasDisplayHandle::display_handle(window).ok()?.as_raw();
-    Some((surface, display))
-}
-
-async fn identify(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<WindowIdentifier> {
-    let (surface, display) = window
-        .update(cx, |_, window, _| handles(window))
-        .ok()
-        .flatten()?;
-    WindowIdentifier::from_raw_handle(&surface, Some(&display)).await
-}
 
 impl Shell {
     fn print_owner(&self, document: u32) -> Option<(Owner, AnyWindowHandle)> {
@@ -112,13 +97,16 @@ impl Shell {
             self.exit_fullscreen(true, cx);
         }
         cx.spawn(async move |this, cx| {
-            let identifier = identify(window, cx).await;
+            let identifier = parent::identify(window, cx).await;
+            let live = window
+                .update(cx, |_, window, _| window.is_window_active())
+                .unwrap_or(false);
             let approve = |layout: Layout| {
                 this.update(cx, |shell, _| shell.print_approved(job, &layout))
                     .unwrap_or(false)
             };
-            let result = if let Some(parent) = identifier.as_ref() {
-                portal::run(&parent.to_string(), selection, files, approve).await
+            let result = if let Some(parent) = identifier.as_ref().filter(|_| live) {
+                portal::run(&parent.name, selection, files, approve).await
             } else {
                 Err("Could not attach the print dialog to this window.".into())
             };
