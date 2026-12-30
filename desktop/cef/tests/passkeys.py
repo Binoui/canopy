@@ -48,6 +48,49 @@ class RelyingParty:
         self.pending = operation, state
         return dict(options)["publicKey"]
 
+    def page(self, case):
+        operation = case if case in ("create", "discover") else "get"
+        data = self.begin(operation)
+        if case == "invalid":
+            data["rpId"] = "other.invalid"
+        return "const options = " + json.dumps(data) + ";\n" + """
+const form = document.forms[0];
+const create = location.pathname === '/passkey/create';
+const publicKey = create ? PublicKeyCredential.parseCreationOptionsFromJSON(options)
+                         : PublicKeyCredential.parseRequestOptionsFromJSON(options);
+function action(label, top, click) {
+    const button = document.createElement('button');
+    button.style.cssText = 'left:425px;width:180px;height:60px;top:' + top + 'px;margin:0';
+    button.textContent = label;
+    button.onclick = click;
+    document.body.append(button);
+}
+let abort;
+action('Start', 110, async () => {
+    abort = new AbortController();
+    document.title = 'Pending';
+    try {
+        const credential = await navigator.credentials[create ? 'create' : 'get']({publicKey, signal:abort.signal});
+        const data = credential.response;
+        if (!(credential instanceof PublicKeyCredential && credential.rawId instanceof ArrayBuffer &&
+              data instanceof AuthenticatorResponse && data.clientDataJSON instanceof ArrayBuffer &&
+              (create ? data instanceof AuthenticatorAttestationResponse && data.getPublicKeyAlgorithm() === -7 &&
+                         data.getPublicKey() instanceof ArrayBuffer && data.getAuthenticatorData() instanceof ArrayBuffer &&
+                         data.getTransports().includes('usb') && credential.getClientExtensionResults().credProps.rk
+                      : data instanceof AuthenticatorAssertionResponse && data.signature instanceof ArrayBuffer)))
+            throw Error('Bad credential');
+        const result = await fetch(location.pathname, {method:'POST', body:JSON.stringify(credential)});
+        document.title = result.ok ? 'Verified' : 'Invalid signature or challenge';
+    } catch (e) { document.title = e.name; }
+    form.pass.focus();
+});
+action('Abort', 190, () => abort.abort());
+action('Navigate', 270, () => location.assign('/state'));
+form.pass.oninput = () => {
+    document.title = form.pass.value === 'sample-test-login' ? 'Filled' : 'Typed';
+};
+"""
+
     def complete(self, operation, result):
         pending, self.pending = self.pending, None
         assert pending and pending[0] == operation
@@ -78,20 +121,29 @@ class Device(CtapDevice):
     @classmethod
     def list_devices(cls):
         device = cls(Path(os.environ["CANOPY_CTAP_FIXTURE"]))
+        (device.folder / "opened").touch()
         if device.mode != "missing":
             yield device
+        if device.mode == "multiple":
+            yield cls(device.folder)
 
     def call(self, cmd, data=b"", event=None, on_keepalive=None):
         assert cmd == CTAPHID.CBOR
         command = Ctap2.CMD(data[0])
         if command == Ctap2.CMD.GET_INFO:
-            body = {1: ["FIDO_2_0"], 3: b"x" * 16, 4: {"uv": True, "rk": True}, 6: [1]}
+            (self.folder / "info").touch()
+            features = {"uv": self.mode != "pin-only", "rk": self.mode != "no-rk"}
+            if self.mode == "pin-only":
+                features["clientPin"] = True
+            body = {1: ["FIDO_2_0"], 3: b"x" * 16, 4: features, 6: [1]}
         else:
+            (self.folder / "requested").touch()
             args = cbor.decode(data[1:])
             if self.mode == "failure":
                 raise OSError()
             if self.mode == "wait":
                 (self.folder / "waiting").touch()
+                print("waiting", file=sys.stderr, flush=True)
                 if event.wait(12):
                     (self.folder / "cancelled").touch()
                 raise CtapError(CtapError.ERR.KEEPALIVE_CANCEL)
@@ -131,20 +183,27 @@ def self_test(folder):
         request = dict(operation="get" if operation == "discover" else operation,
                        origin=rp.origin, rp="localhost", options=rp.begin(operation))
         request["options"].update(changes)
-        with subprocess.Popen([sys.executable, __file__, "--device", str(script)],
+        python = [sys.executable, "-I"] if sys.flags.isolated else [sys.executable]
+        with subprocess.Popen([*python, __file__, "--device", str(script)],
                               env={**os.environ, "CANOPY_CTAP_FIXTURE": str(folder)},
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             child.stdin.write(json.dumps(request).encode() + b"\n")
             child.stdin.flush()
-            if not child.stdout.readline():
+            line = child.stdout.readline()
+            if not line:
                 assert child.wait(timeout=5) != 0
                 return None
+            assert line == b"ready\n"
             if not approve:
                 child.stdin.close()
                 assert not child.stdout.read() and child.wait(timeout=5) == 0
                 return None
             child.stdin.write(b"ok\n")
             child.stdin.flush()
+            if mode == "wait":
+                assert child.stderr.readline() == b"waiting\n"
+                child.stdin.close()
+                assert child.wait(timeout=4) != 0 and (folder / "cancelled").exists()
             result = child.stdout.readline()
             assert (child.wait(timeout=5) == 0) == bool(result)
             return json.loads(result) if result else None
@@ -153,13 +212,14 @@ def self_test(folder):
         result = run(operation)
         rp.complete(operation, result)
         print("PASS", operation, "through Yubico Fido2Client with simulated CTAP2")
-    for mode in ("missing", "failure", "no-up", "no-uv", "wrong-rp"):
+    for mode in ("missing", "multiple", "pin-only", "no-rk", "failure", "no-up", "no-uv", "wrong-rp"):
         assert run("get", mode) is None
         print("PASS refused", mode)
+    assert run("get", "wait") is None
     assert run("get", approve=False) is None
     assert run("get", rpId="invalid.test") is None
     assert run("get", allowCredentials=[{"type": "public-key", "id": websafe_encode(os.urandom(32))}]) is None
-    print("PASS cancellation before approval, RP mismatch and unknown credential")
+    print("PASS cancellation before and after approval, RP mismatch and unknown credential")
     result = run("get")
     rp.complete("get", result)
     for reason in ("replay", "signature"):

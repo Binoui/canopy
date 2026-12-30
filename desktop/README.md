@@ -295,7 +295,18 @@ Canopy stores form history and contacts in `forms.json` in your local profile. T
 
 ### Website sign-ins
 
-Canopy’s desktop browser can’t display Chromium’s passkey dialog. It declines WebAuthn requests so you can keep using the page. Choose a password or another sign-in method if the site offers one.
+#### Passkeys
+
+Connect one USB FIDO2 security key with an enrolled fingerprint before you choose a site's passkey button. Check the site address and the domain that will own the passkey. Select **Create passkey** or **Sign in**, then verify your fingerprint on the key. Press **Esc** or choose **Cancel** to return to the page. If the key is unavailable, you can still use the site's password form.
+
+This requires [Yubico python-fido2](https://github.com/Yubico/python-fido2) and its cryptography dependency in the system Python 3 environment. The reference version is 2.3.0. Canopy runs the client outside CEF. The key must support resident credentials and built-in user verification over USB HID. Canopy does not ask for a PIN, store the private key or sync passkeys. The same physical key can be used across regular profiles.
+
+* The request needs a recent click or key press in the active top-level HTTPS page or on localhost. Private windows, popups, embedded frames and conditional autofill cannot use this provider.
+* Registration supports ES256, discoverable credentials, the `credProps` extension and no identifying attestation. Sign-in requires a single matching assertion. Multiple connected keys and multiple returned accounts are unsupported.
+* The page receives a JavaScript credential with binary response fields, WebAuthn prototypes and JSON serialization. Browser operations that require a native credential's internal state can reject it. Chromium's native passkey dialog stays blocked because it cannot appear in a windowless browser.
+* Switching away, closing the page or aborting ends the request. A key can retain a credential if it finished creating it before cancellation reached the device. Provider failure and user cancellation both return `NotAllowedError` to the site.
+
+#### Passwords and site data
 
 Quit GTK before opening the same profile in GPUI. **Manage passwords** opens the existing vault with its original keyring identity. Unlock the system keyring if prompted. Canopy imports two kinds of WebKit data from the selected directory, including when you use `--data-dir`.
 
@@ -453,6 +464,12 @@ Run `desktop/check-gtk-keyring` to import a fixture through the GTK command line
 Run `desktop/check-forms` to check form suggestions, contact fills, and clearing history in a private profile.
 
 Run `desktop/check-logins` with the same tools and Python 3 to check sign-in persistence, explicit fill, saving, updating and account selection. It uses a loopback website, synthetic accounts and a private file-backed test vault.
+
+Run `desktop/check-passkeys --provider` with system Python, python-fido2 2.3.0 and cryptography. The test substitutes a disposable CTAP2 device beneath Yubico's real client. Its local relying party checks registration, sign-in with and without a credential list, the exact origin, challenge, RP hash, credential ID, user presence, verification and assertion signature.
+
+Run `desktop/check-passkeys` for the GPUI and CEF path. It also needs the login check prerequisites, Bubblewrap and a private session bus. The check hides host devices and substitutes HID discovery inside a mount namespace. It exercises consent, cancellation, abort, navigation, retry, unavailable keys and password fallback. Neither check exercises physical HID transport or a fingerprint reader.
+
+After `desktop/cef/build`, run `cargo test --locked -p canopy-desktop --bin canopy passkey_replies_only_reach_the_live_request -- --ignored` for stale replies in a private helper. This check simulates host replies.
 
 Run `desktop/check-themes` with ImageMagick 7 and Python’s Tk bindings to check live previews, RGB sliders, clipboard exchange, and restart behavior.
 

@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+fixture=$PWD/desktop/cef/tests/passkeys.py
+case "${1:---window}" in
+    --provider) exec /usr/bin/python3 -I "$fixture" --self-test ;;
+    --window) ;;
+    *) echo "Usage: desktop/check-passkeys [--provider|--window]" >&2; exit 2 ;;
+esac
+export CANOPY_BLOCKLISTS="" CANOPY_GPU=0
+source desktop/check-profile.sh
+private_bus
+export HOME="$RUN/home" TMPDIR="$RUN/tmp" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUN/no-system-bus"
+mkdir -p "$HOME" "$RUN/ctap" "$TMPDIR"
+url="http://localhost:$port"
+
+# Change only HID discovery inside a mount namespace without host devices.
+hid=$(/usr/bin/python3 -I -c 'import fido2.hid, pathlib; print(pathlib.Path(fido2.hid.__file__).parent)')
+mkdir "$RUN/hid"
+cp "$hid"/*.py "$RUN/hid/"
+cat >>"$RUN/hid/__init__.py" <<PY
+
+def fixture_devices():
+    import os, runpy
+    os.environ["CANOPY_CTAP_FIXTURE"] = "$RUN/ctap"
+    return runpy.run_path("$fixture")["Device"].list_devices()
+
+CtapHidDevice.list_devices = staticmethod(fixture_devices)
+PY
+gpui=(bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs /dev/shm --bind "$RUN" "$RUN"
+    --bind "$d/target/cef/build.lock" "$d/target/cef/build.lock"
+    --ro-bind "$RUN/hid" "$hid" -- "${gpui[@]}")
+
+wait_marker() {
+    for _ in {1..100}; do
+        if [[ -f $RUN/ctap/$1 ]]; then return; fi
+        sleep .05
+    done
+    echo "Missing CTAP test marker $1, page $(state)" >&2
+    "$V" shot failed window
+    exit 1
+}
+visit=0
+start_request() {
+    rm -f "$RUN/ctap/"{opened,info,requested,waiting,cancelled}
+    echo "${2:-normal}" >"$RUN/ctap/mode"
+    visit=$((visit + 1))
+    load "$url/passkey/$1?visit=$visit" Password
+    "$V" click 760 195
+    case "$1-${2:-normal}" in
+        invalid-*|policy-*|*-missing) return ;;
+    esac
+    wait_marker info
+    expect Pending
+    [[ ! -e $RUN/ctap/requested ]]
+}
+approve() {
+    "$V" key Tab Tab Return
+    wait_marker requested
+}
+fallback() {
+    expect NotAllowedError
+    "$V" click 415 197
+    "$V" key Escape
+    "$V" type sample-test-login
+    expect Filled
+    "$V" key ctrl+a BackSpace
+    expect Typed
+    "$V" click 415 197
+    "$V" shot "picker-$1" window
+    "$V" key Down Return
+    expect Filled
+    "$V" click 330 373
+    expect Checked
+    "$V" key space
+    expect Unchecked
+    "$V" key space
+    expect Checked
+    if [[ $1 == missing ]]; then
+        "$V" key ctrl+shift+l
+        "$V" key Return
+    else
+        "$V" click 389 315
+    fi
+    expect "Stay signed in"
+    echo "PASS password entry, saved login selection without submission and checkbox after $1"
+}
+
+open_window "$url/login"
+expect Login
+"$V" type tester
+"$V" key Tab
+"$V" type sample-test-login
+expect Filled
+"$V" key Return
+expect Welcome
+"$V" click 978 165
+for _ in {1..50}; do
+    count=$(sqlite3 -readonly -cmd '.timeout 1500' "$profile/logins.sqlite3" "select count(*) from items where kind='login' and gone_ms is null")
+    [[ $count == 1 ]] && break
+    sleep .1
+done
+[[ $count == 1 ]]
+
+for operation in create get discover; do
+    start_request "$operation"
+    "$V" shot "consent-$operation" window
+    approve
+    expect Verified
+    echo "PASS localhost verified $operation with Yubico Fido2Client and simulated CTAP2"
+done
+start_request invalid
+expect SecurityError
+[[ ! -e $RUN/ctap/opened ]]
+start_request policy
+expect NotAllowedError
+[[ ! -e $RUN/ctap/opened ]]
+start_request get
+"$V" key Escape
+fallback cancel
+[[ ! -e $RUN/ctap/requested ]]
+start_request get missing
+wait_marker opened
+fallback missing
+start_request get failure
+approve
+fallback failure
+start_request get wait
+approve
+wait_marker waiting
+"$V" click 760 265
+expect AbortError
+wait_marker cancelled
+start_request get wait
+approve
+wait_marker waiting
+"$V" click 760 355
+wait_marker cancelled
+expect "Remembered session local"
+start_request get wait
+approve
+wait_marker waiting
+load "$url/login" Login
+wait_marker cancelled
+start_request get
+approve
+expect Verified
+if grep -qE 'sample-test-login|clientDataJSON|attestationObject|BEGIN PRIVATE KEY' "$EVIDENCE/gpui.log"; then
+    echo "Unexpected credential data in application output" >&2
+    exit 1
+fi
+close_window
+echo 'PASS AbortSignal, navigation, background cancellation, retry and shutdown'

@@ -320,3 +320,66 @@ fn composition_and_cut_are_bound_to_the_current_selection() -> anyhow::Result<()
     wait(&page, "仮名🙂! 5 5");
     Ok(())
 }
+
+#[test]
+#[ignore = "requires cef/build and bubblewrap"]
+fn passkey_replies_only_reach_the_live_request() -> anyhow::Result<()> {
+    use canopy_desktop::page::PasskeyOperation;
+
+    let site = serve(
+        br#"<body style="height:100vh"><script>
+        let cancel, turn = 0;
+        document.onclick = async event => {
+            if (event.clientX > 200) return cancel.abort();
+            cancel = new AbortController();
+            const attempt = ++turn;
+            try {
+                await navigator.credentials.get({signal:cancel.signal, publicKey:{
+                    challenge:crypto.getRandomValues(new Uint8Array(32)), rpId:'localhost'}});
+                document.title = 'Unexpected success';
+            } catch (error) { document.title = error.name + ' ' + attempt; }
+        };
+        requestAnimationFrame(() => document.title = 'Ready');
+        </script>"#,
+    )?
+    .replace("127.0.0.1", "localhost");
+    let profile = tempfile::tempdir()?;
+    let (mut page, frames) = helper(profile.path())?;
+    page.send(format!("load 1 {site}"));
+    let doc = wait(&page, "Ready");
+    expect_viewports(&mut page, &frames, vec![(doc, (700, 500))]);
+    let begin = |page: &mut Page| {
+        page.send("click 100 130".into());
+        let start = Instant::now();
+        loop {
+            if let Ok(Event::Passkey {
+                document,
+                id,
+                operation,
+                origin,
+                ..
+            }) = page.events.try_recv()
+            {
+                assert_eq!(operation, PasskeyOperation::Get);
+                assert_eq!(origin, site);
+                assert_eq!(document, doc);
+                return id;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "missing passkey request"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let first = begin(&mut page);
+    page.send("click 350 130".into());
+    assert_eq!(wait(&page, "AbortError 1"), doc);
+    let second = begin(&mut page);
+    assert_ne!(first, second);
+    page.send(format!("passkey-reply {doc} {first} security"));
+    page.send(format!("passkey-reply {} {second} security", doc + 1));
+    page.send(format!("passkey-reply {doc} {second} cancel"));
+    assert_eq!(wait(&page, "NotAllowedError 2"), doc);
+    Ok(())
+}
