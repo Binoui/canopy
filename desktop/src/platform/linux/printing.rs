@@ -1,10 +1,10 @@
 mod jobs;
 mod layout;
 mod pages;
-mod parent;
 mod portal;
 pub(in crate::app) mod transport;
 
+use super::parent;
 use crate::app::Shell;
 use canopy_desktop::page::AuthOwner;
 use gpui::{AnyWindowHandle, Context, Window, WindowId};

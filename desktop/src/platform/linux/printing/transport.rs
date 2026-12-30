@@ -7,13 +7,9 @@ use std::{
     fs::File,
     io::{self, IoSliceMut},
     mem::MaybeUninit,
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::{FileExt, MetadataExt},
-            net::UnixDatagram,
-            process::CommandExt,
-        },
+    os::unix::{
+        fs::{FileExt, MetadataExt},
+        net::UnixDatagram,
     },
     process::Command,
 };
@@ -21,22 +17,7 @@ use std::{
 const HELPER_FD: libc::c_int = 7;
 
 pub(in crate::app) fn attach(command: &mut Command) -> io::Result<UnixDatagram> {
-    let (socket, helper) = UnixDatagram::pair()?;
-    unsafe {
-        command.pre_exec(move || {
-            let fd = helper.as_raw_fd();
-            let result = if fd == HELPER_FD {
-                libc::fcntl(fd, libc::F_SETFD, 0)
-            } else {
-                libc::dup2(fd, HELPER_FD)
-            };
-            if result < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    Ok(socket)
+    crate::app::platform::inherit_socket(command, HELPER_FD)
 }
 
 pub(super) fn receive(socket: &UnixDatagram, document: u32, id: u32) -> Result<File> {

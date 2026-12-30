@@ -6,6 +6,7 @@ pub(super) mod icons;
 pub(super) mod location;
 mod migration;
 pub(super) mod notifications;
+mod parent;
 pub(super) mod pointer;
 pub(super) mod printing;
 pub(super) mod uploads;
@@ -18,11 +19,38 @@ use canopy::{
 };
 use std::{
     fs::{File, OpenOptions},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    io,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{DirBuilderExt, PermissionsExt},
+            net::UnixDatagram,
+            process::CommandExt,
+        },
+    },
     path::{Path, PathBuf},
     process::Command,
 };
 use url::Url;
+
+const RESERVED_FDS: libc::c_int = 16;
+
+pub(super) fn inherit_socket(
+    command: &mut Command,
+    target: libc::c_int,
+) -> io::Result<UnixDatagram> {
+    let (socket, helper) = UnixDatagram::pair()?;
+    let helper = rustix::io::fcntl_dupfd_cloexec(helper, RESERVED_FDS)?;
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(helper.as_raw_fd(), target) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(socket)
+}
 
 pub(super) fn installation(dir: &Path) -> Option<canopy::sync::Installation> {
     canopy::sync::Installation::of(dir)
