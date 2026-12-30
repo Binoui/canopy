@@ -17,6 +17,7 @@ pub(crate) type Shares = state::Shares<Stream>;
 const HELPER_FD: libc::c_int = 8;
 const DENIED: &str = "NotAllowedError";
 const FAILED: &str = "NotReadableError";
+const STREAM_ENDED: &str = "Screen sharing stopped because the video stream ended.";
 
 pub(in crate::app) fn attach(command: &mut Command) -> io::Result<UnixDatagram> {
     super::inherit_socket(command, HELPER_FD)
@@ -185,16 +186,18 @@ impl Shell {
     }
 
     fn share_finished(&mut self, job: &Job, end: End, cx: &mut Context<Self>) {
+        let pending = self.shares.pending() == Some(job);
         if self.shares.end(|current| current == job).is_none() {
             return;
         }
         let (error, notice) = match end {
             End::Stopped | End::Cancelled => (DENIED, None),
             End::Refused => (DENIED, Some("Nothing was shared.".into())),
-            End::SourceClosed => (
+            End::Interrupted if pending => (
                 FAILED,
-                Some("Screen sharing ended because its source is no longer available.".into()),
+                Some("The desktop closed the screen sharing request.".into()),
             ),
+            End::Interrupted => (FAILED, Some(STREAM_ENDED.into())),
             End::Unavailable(reason) => (FAILED, Some(format!("Could not share. {reason}."))),
         };
         self.reply_share(job.owner.document, job.id, error);
@@ -233,7 +236,7 @@ impl Shell {
             job.id == id && job.owner.document == document && job.owner.generation == generation
         });
         if ended.is_some() && failed {
-            self.notice("Screen sharing stopped because the video stream failed.".into());
+            self.notice(STREAM_ENDED.into());
         }
     }
 

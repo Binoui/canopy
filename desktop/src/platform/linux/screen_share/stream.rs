@@ -1,5 +1,5 @@
 use crate::app::platform::capture::owned_process;
-use async_channel::{Receiver, Sender};
+use async_channel::Receiver;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create},
@@ -178,9 +178,11 @@ impl Stream {
         thread::Builder::new()
             .name("screen-share".into())
             .spawn(move || {
-                let _ended: Sender<()> = ended;
-                if let Err(error) = pump(output, &channel, &buffer, format.bytes(), timeout) {
-                    eprintln!("Screen sharing stopped ({error})");
+                match pump(output, &channel, &buffer, format.bytes(), timeout) {
+                    Ok(()) => {
+                        let _ = ended.try_send(());
+                    }
+                    Err(error) => eprintln!("Screen sharing stopped ({error})"),
                 }
                 let _ = shutdown(&channel, Shutdown::Both);
             })?;
@@ -470,7 +472,7 @@ pub(super) mod tests {
         drop(stream);
         assert!(!std::path::Path::new(&process).exists());
         assert_eq!(peer.signal(Duration::from_secs(5)), Some(0));
-        assert!(ended.recv_blocking().is_err());
+        assert_eq!(ended.recv_blocking(), Ok(()));
     }
 
     #[test]
@@ -483,6 +485,6 @@ pub(super) mod tests {
         let (_stream, ended, peer) = shell("f a; sleep 20");
         peer.frame();
         drop(peer);
-        assert!(ended.recv_blocking().is_err());
+        assert_eq!(ended.recv_blocking(), Ok(()));
     }
 }

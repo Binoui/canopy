@@ -422,12 +422,12 @@ def check_helper():
         stream = Stream(page, page.expect("share", document=document))
         stream.play(page, live.format(3))
         stream.close()
-        page.expect("shareend", document=document, failed=False)
+        page.expect("shareend", document=document, failed=True)
         page.title("Ended 3")
-        print("PASS Closing the stream ends the page's track")
-
         page.click()
         share = page.expect("share", document=document)
+        print("PASS A closed channel reports a stream failure and the same page can immediately retry")
+
         page.click(700, 450)
         page.expect("shareend", id=share["id"], failed=False)
         other = page.expect("commit")["document"]
@@ -813,16 +813,16 @@ def exercise_reader(binary):
         print("PASS Cancellation closes the session during creation, selection, start and remote opening")
 
         desk.answer(None, revoke=.3)
-        _, end = run("SourceClosed")
+        _, end = run("Interrupted")
         end()
         desk.expect("dismissed")
         desk.answer(0, desk.fresh_source(), revoke=12)
-        _, end = run("SourceClosed", shared=True)
+        _, end = run("Interrupted", shared=True)
         end()
         print("PASS The desktop can withdraw a pending or live share")
 
         desk.answer(0, desk.fresh_source(), serial=desk.nodes(serial=True)["chosen"])
-        value, end = run("SourceClosed", shared=True)
+        value, end = run("Interrupted", shared=True)
         producer, = [pid for pid in children(desk.processes["chosen"].pid)
                      if Path(f"/proc/{pid}/exe").resolve().name == "gst-launch-1.0"]
         os.kill(producer, signal.SIGSTOP)

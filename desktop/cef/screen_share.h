@@ -133,7 +133,7 @@ class ScreenShare final : public CefBaseRefCounted {
         char signal;
         const auto size = recv(stream.channel, &signal, sizeof signal, MSG_DONTWAIT | MSG_TRUNC);
         if (size == 0 || (size < 0 && errno != EAGAIN && errno != EINTR))
-            return end("NotReadableError");
+            return end("NotReadableError", true);
         if (size > 0) {
             if (size != 1 || signal != 1 || stream.held)
                 return end("NotReadableError", true);
@@ -218,7 +218,7 @@ class ScreenShare final : public CefBaseRefCounted {
         stream->deadline = Clock::now() + patience;
         const char ready = 1;
         if (::send(stream->channel, &ready, sizeof ready, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof ready)
-            end("NotReadableError");
+            end("NotReadableError", true);
     }
 
     bool pending() const { return share_ && !share_->stream; }

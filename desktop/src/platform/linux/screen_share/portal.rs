@@ -45,7 +45,7 @@ pub(super) enum End {
     Stopped,
     Cancelled,
     Refused,
-    SourceClosed,
+    Interrupted,
     Unavailable(String),
 }
 
@@ -316,7 +316,7 @@ pub(super) async fn share(
         };
         let revoked = async {
             closed.next().await;
-            Err(End::SourceClosed)
+            Err(End::Interrupted)
         };
         let sharing = async {
             within(
@@ -332,10 +332,10 @@ pub(super) async fn share(
             match begin(choice) {
                 Begin::Stale => Err(End::Stopped),
                 Begin::Failed(reason) => Err(End::Unavailable(reason)),
-                Begin::Sharing(ended) => {
-                    let _ = ended.recv().await;
-                    Err(End::SourceClosed)
-                }
+                Begin::Sharing(ended) => match ended.recv().await {
+                    Ok(()) => Err(End::Stopped),
+                    Err(_) => Err(End::Interrupted),
+                },
             }
         };
         lost.or(revoked).or(sharing).await
