@@ -26,7 +26,7 @@ SOURCES = {
 }
 BUS = """<busconfig><type>session</type><listen>{address}</listen><policy context="default">
     <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>"""
-SHARE = """<!doctype html><title>Ready</title><style>
+SHARE = """<!doctype html><title>Loading</title><style>
     body { margin: 0 } button { width: 50%; height: 50% } #share { position: fixed; inset: 0 0 50% 0; width: 100%; font-size: 40px }
     #more { position: fixed; inset: 50% 50% 0 0 } #next { position: fixed; inset: 50% 0 0 50% }
     video { position: fixed; width: 80px; bottom: 0; right: 0; pointer-events: none }
@@ -36,11 +36,31 @@ SHARE = """<!doctype html><title>Ready</title><style>
 <video id=camera muted autoplay></video><script>
     let stream, turn = 0
     const canvas = new OffscreenCanvas(1, 1).getContext('2d', {willReadFrequently: true})
-    function colour(video) {
+    function colour(video, other = '') {
         canvas.drawImage(video, video.videoWidth / 2, video.videoHeight / 2, 1, 1, 0, 0, 1, 1)
         const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data
-        return r > 180 && g < 90 && b < 90 ? 'red' : g > 180 && r < 90 && b < 90 ? 'green'
-            : b > 180 && r < 90 && g < 90 ? 'blue' : ''
+        if (r > 180 && g < 90 && b < 90) return 'red'
+        if (g > 180 && r < 90 && b < 90) return 'green'
+        if (b > 180 && r < 90 && g < 90) return 'blue'
+        return Math.max(r, g, b) < 30 ? '' : other
+    }
+    function cameraColour() {
+        return new Promise(done => {
+            const timeout = setTimeout(() => {
+                camera.cancelVideoFrameCallback(frame)
+                done('no frames')
+            }, 5000)
+            function sample() {
+                const seen = camera.videoWidth && colour(camera, 'unexpected')
+                if (!seen) {
+                    frame = camera.requestVideoFrameCallback(sample)
+                    return
+                }
+                clearTimeout(timeout)
+                done(seen)
+            }
+            let frame = camera.requestVideoFrameCallback(sample)
+        })
     }
     async function colours(video) {
         const seen = new Set(), end = performance.now() + 9000
@@ -87,8 +107,7 @@ SHARE = """<!doctype html><title>Ready</title><style>
             } else {
                 track.onended = async () => {
                     if (camera.srcObject?.active) {
-                        await new Promise(done => camera.requestVideoFrameCallback(done))
-                        document.title = 'Camera remains ' + colour(camera) + ' ' + mine
+                        document.title = 'Camera remains ' + await cameraColour() + ' ' + mine
                     } else document.title = 'Ended ' + mine
                 }
             }
@@ -124,9 +143,9 @@ SHARE = """<!doctype html><title>Ready</title><style>
                 await new Promise(done => local.requestVideoFrameCallback(done))
                 document.title = 'Camera stopped ' + (await colours(local))
             } else {
+                document.title = 'Requesting camera'
                 camera.srcObject = await navigator.mediaDevices.getUserMedia({video: true})
-                await new Promise(done => camera.requestVideoFrameCallback(done))
-                document.title = 'Camera ' + colour(camera)
+                document.title = 'Camera ' + await cameraColour()
             }
             return
         }
@@ -142,11 +161,16 @@ SHARE = """<!doctype html><title>Ready</title><style>
         }
     }
     if (location.pathname === '/private') {
-        requestAnimationFrame(() => requestAnimationFrame(() => fetch('/private-ready')))
         share.onclick = async () => {
             try { await navigator.mediaDevices.getDisplayMedia(); fetch('/private-allowed') }
             catch (e) { fetch('/private-' + e.name) }
         }
+    }
+    if (!location.search && location.pathname !== '/automatic') {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (location.pathname === '/private') fetch('/private-ready')
+            else document.title = 'Ready ' + location.pathname
+        }))
     }
     if (location.pathname === '/stall') {
         const original = WritableStreamDefaultWriter.prototype.write
@@ -1019,7 +1043,7 @@ def check_detached(run, desk, origin):
     drive("key", "ctrl+l")
     drive("type", origin + "/detached")
     drive("key", "Return")
-    page("Ready")
+    page("Ready /detached")
     main, = windows()
     window = open_window(main, "ctrl+alt+p", "Canopy · Page window")
     subprocess.run(["xdotool", "windowfocus", "--sync", window, "sleep", ".5"], check=True)
@@ -1071,11 +1095,11 @@ def check_window(run):
     config.write_text(BUS.format(address=address))
     turn = 0
 
-    def visit(path, expected="Ready"):
+    def visit(path):
         nonlocal turn
         turn = 0
         drive("open", origin + path)
-        page(expected)
+        page("Ready " + path)
 
     def ask():
         nonlocal turn
@@ -1182,7 +1206,8 @@ def check_window(run):
 
                 visit("/camera")
                 click(main, 400, 560)
-                sleep(1)
+                page("Requesting camera")
+                desk.quiet()
                 drive("key", "Tab", "space", "shift+Tab", "Return")
                 page("Camera blue")
                 click(main, *share())
@@ -1197,7 +1222,7 @@ def check_window(run):
                 share("/share")
                 drive("key", "F5")
                 ended(None)
-                page("Ready")
+                page("Ready /share")
                 turn = 0
                 choose(status=None)
                 drive("open", origin + "/plain")
@@ -1218,7 +1243,7 @@ def check_window(run):
                     except ProcessLookupError:
                         pass
                 ended(None)
-                page("Ready")
+                page("Ready /share")
                 click(main, *share("/clones"))
                 ended("Clones ended")
                 print("PASS Losing the source or the browser helper ends the share and allows retry")
