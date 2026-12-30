@@ -14,7 +14,9 @@ impl Shell {
     }
 
     pub(in crate::app) fn site_prompt(&self, cx: &mut Context<Self>) -> Option<Div> {
-        self.permission_popup(cx).or_else(|| self.share_prompt(cx))
+        self.passkey_prompt(cx)
+            .or_else(|| self.permission_popup(cx))
+            .or_else(|| self.share_prompt(cx))
     }
 
     pub(in crate::app) fn share_key(

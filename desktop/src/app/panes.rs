@@ -730,9 +730,18 @@ impl Shell {
             }
             self.blur_keyboard();
             self.dialog_keys.remove("p");
+            self.prompt_keys.clear();
             self.prints.blur(window.window_handle().window_id());
             let id = window.window_handle().window_id();
             self.shares.blur(id);
+            if self
+                .passkey
+                .as_ref()
+                .is_some_and(|r| r.job.owner.window == id)
+            {
+                self.cancel_passkey();
+                cx.notify();
+            }
             if self
                 .shares
                 .asking()
@@ -783,6 +792,13 @@ impl Shell {
     }
 
     pub(super) fn closed_window(&mut self, id: gpui::WindowId, cx: &mut Context<Self>) {
+        if self
+            .passkey
+            .as_ref()
+            .is_some_and(|r| r.job.owner.window == id)
+        {
+            self.cancel_passkey();
+        }
         self.print_window_closed(id);
         self.fullscreen_closed(id);
         if id == self.main_window.window_id() {
@@ -962,8 +978,8 @@ impl Shell {
                 self.pair()
                     .is_some_and(|p| p.slots[1] == self.forest.current()),
                 |root| {
-                    root.children(self.site_prompt(cx).or_else(|| self.login_popup(cx)))
-                        .children(self.reading_panel(cx))
+                    root.children(self.reading_panel(cx))
+                        .children(self.site_prompt(cx).or_else(|| self.login_popup(cx)))
                         .children(self.form_dialog(cx))
                 },
             )
@@ -1291,6 +1307,11 @@ impl Shell {
                     s.login_panel = None;
                     s.suggestions = None;
                     s.focus_page();
+                    if let Some(request) = &mut s.passkey
+                        && let platform::passkeys::Phase::Asking { focus, .. } = &mut request.phase
+                    {
+                        *focus = None;
+                    }
                     let id = s.press_web_page(doc, press_target.clone());
                     s.pointer = Some(e.position);
                     let (x, y) = local(e.position);
@@ -1298,7 +1319,7 @@ impl Shell {
                     let clicks = e.click_count;
                     s.input_for(doc, format!("down {x} {y} {clicks} {flags} {doc} {id}"), cx);
                     s.activate_print(doc, window);
-                    s.activate_share(doc, window);
+                    s.activate_site_prompt(doc, window);
                     cx.notify();
                 }),
             )
@@ -1998,6 +2019,7 @@ impl Shell {
         self.tree.flush_scroll();
         self.capture.stop();
         self.shares.clear();
+        self.passkey = None;
         self.permissions.shutdown();
         self.replication.begin_stop();
         self.page.begin_close();

@@ -185,6 +185,7 @@ impl Shell {
     fn enter_fullscreen(&mut self, document: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.auth.is_some()
             || self.shares.pending().is_some()
+            || self.passkey.is_some()
             || !self.viewing(document)
             || self.mode.overlay()
             || self.is_private()

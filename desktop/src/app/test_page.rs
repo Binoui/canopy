@@ -320,3 +320,111 @@ fn composition_and_cut_are_bound_to_the_current_selection() -> anyhow::Result<()
     wait(&page, "仮名🙂! 5 5");
     Ok(())
 }
+
+#[test]
+#[ignore = "requires cef/build and bubblewrap"]
+fn passkey_replies_only_reach_the_live_request() -> anyhow::Result<()> {
+    use canopy_desktop::page::PasskeyOperation;
+
+    const SITE: &[u8] = br#"<style>button { width:200px; height:180px }</style>
+        <button id="start">Sign in</button><button id="stop">Abort</button>
+        <script>
+        let cancel, turn = 0;
+        window.setTimeout = window.clearTimeout = () => { throw Error('page timer'); };
+        document.getElementById('stop').onclick = () => cancel.abort();
+        document.getElementById('start').onclick = async () => {
+            cancel = new AbortController();
+            const attempt = ++turn;
+            try {
+                await navigator.credentials.get({signal:cancel.signal, publicKey:{
+                    challenge:crypto.getRandomValues(new Uint8Array(32)), rpId:'localhost',
+                    timeout:attempt === 3 ? 1000 : 60000}});
+                document.title = 'Unexpected success';
+            } catch (error) { document.title = error.name + ' ' + attempt; }
+        };
+        requestAnimationFrame(() => document.title = 'Ready');
+        </script>"#;
+    let site = serve(SITE)?.replace("127.0.0.1", "localhost");
+    let profile = tempfile::tempdir()?;
+    let (mut page, frames) = helper(profile.path())?;
+    page.send(format!("load 1 {site}"));
+    let doc = wait(&page, "Ready");
+    expect_viewports(&mut page, &frames, vec![(doc, (700, 500))]);
+    let begin = |page: &mut Page| {
+        page.send("click 100 130".into());
+        let start = Instant::now();
+        loop {
+            if let Ok(Event::Passkey {
+                document,
+                id,
+                operation,
+                origin,
+                ..
+            }) = page.events.try_recv()
+            {
+                assert_eq!(operation, PasskeyOperation::Get);
+                assert_eq!(origin, site);
+                assert_eq!(document, doc);
+                return id;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "missing passkey request"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let first = begin(&mut page);
+    page.send("click 350 130".into());
+    assert_eq!(wait(&page, "AbortError 1"), doc);
+    let second = begin(&mut page);
+    assert_ne!(first, second);
+    page.send(format!("passkey-reply {doc} {first} security"));
+    page.send(format!("passkey-reply {} {second} security", doc + 1));
+    page.send(format!("passkey-reply {doc} {first} approve"));
+    page.send(format!("passkey-reply {doc} {second} approve"));
+    let start = Instant::now();
+    loop {
+        if let Ok(Event::PasskeyApproved { document, id }) = page.events.try_recv() {
+            assert_eq!((document, id), (doc, second));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(8), "missing approval");
+        thread::sleep(Duration::from_millis(10));
+    }
+    page.send(format!("passkey-reply {doc} {second} cancel"));
+    assert_eq!(wait(&page, "NotAllowedError 2"), doc);
+    let expired = begin(&mut page);
+    assert_eq!(wait(&page, "NotAllowedError 3"), doc);
+    let last = begin(&mut page);
+    page.send(format!("passkey-reply {doc} {expired} approve"));
+    page.send(format!("passkey-reply {doc} {last} security"));
+    assert_eq!(wait(&page, "SecurityError 4"), doc);
+
+    let private_site = serve(SITE)?.replace("127.0.0.1", "localhost");
+    let mut command = Command::new("cef/helper");
+    command.arg("--private");
+    let (mut private, frames) = Page::spawn(command)?;
+    private.send(format!("load 1 {private_site}"));
+    let doc = wait(&private, "Ready");
+    expect_viewports(&mut private, &frames, vec![(doc, (700, 500))]);
+    private.send("click 100 130".into());
+    let start = Instant::now();
+    loop {
+        match private.events.try_recv() {
+            Ok(Event::Passkey { .. }) => panic!("private page reached the host"),
+            Ok(Event::Title { document, title })
+                if document == doc && title == "NotAllowedError 1" =>
+            {
+                break;
+            }
+            _ => {}
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "private page did not settle"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}

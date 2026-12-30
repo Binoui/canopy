@@ -4,6 +4,8 @@ from time import sleep
 from urllib.parse import parse_qs
 from pathlib import Path
 import sys
+import json
+import runpy
 
 
 class Login(BaseHTTPRequestHandler):
@@ -14,6 +16,8 @@ class Login(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        if self.path.partition("?")[0] == "/passkey/policy":
+            self.send_header("Permissions-Policy", "publickey-credentials-get=()")
         if signed_in:
             self.send_header("Set-Cookie", "remember=yes; Max-Age=3600; HttpOnly; SameSite=Lax; Path=/")
             self.send_header("Set-Cookie", "visit=yes; HttpOnly; SameSite=Lax; Path=/")
@@ -806,7 +810,17 @@ function probe() {
             except ConnectionError:
                 pass
             return
-        if self.path == "/password":
+        if self.path == "/password" or self.path.startswith("/passkey/"):
+            prompt = """
+navigator.credentials.get({publicKey: {challenge: crypto.getRandomValues(new Uint8Array(32))}})
+    .catch(error => document.title = error.name);
+"""
+            if self.path != "/password":
+                if not hasattr(self.server, "passkeys"):
+                    fixture = runpy.run_path(str(Path(__file__).parent / "cef/tests/passkeys.py"))
+                    self.server.passkeys = fixture["RelyingParty"](f"http://localhost:{self.server.server_port}")
+                path, _, visit = self.path.partition("?")
+                prompt = self.server.passkeys.page(path.split("/")[-1], visit)
             return self.page("Password", """
 <style>
 button { position:fixed; left:60px; top:240px }
@@ -820,8 +834,7 @@ input[type=checkbox] { display:inline; margin:0 6px 0 0; vertical-align:middle }
   <label><input type=checkbox name=rememberMe value=true>Stay signed in</label>
 </form>
 <script>
-navigator.credentials.get({publicKey: {challenge: crypto.getRandomValues(new Uint8Array(32))}})
-    .catch(error => document.title = error.name);
+""" + prompt + """
 document.forms[0].rememberMe.onchange = event => {
     document.title = event.target.checked ? "Checked" : "Unchecked";
 };
@@ -904,6 +917,17 @@ form.oninput = () => {
 </script>""")
 
     def do_POST(self):
+        if self.path.startswith("/passkey/"):
+            try:
+                result = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                path, _, visit = self.path.partition("?")
+                self.server.passkeys.complete(path.split("/")[-1], result, visit)
+            except Exception:
+                self.send_error(400)
+                return
+            self.send_response(204)
+            self.end_headers()
+            return
         fields = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
         if self.path == "/recovery":
             return self.recovery()

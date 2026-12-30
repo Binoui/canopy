@@ -17,6 +17,7 @@ struct SidebarUndo {
 
 enum Notice {
     Message(String),
+    Passkey(&'static str),
     Organized(std::time::Instant, &'static str, Box<SidebarUndo>),
     Reference,
     PanesFull,
@@ -31,6 +32,11 @@ struct Find {
 impl Shell {
     pub(crate) fn notice(&mut self, message: String) {
         self.tools.notice = Some(Notice::Message(message));
+    }
+
+    pub(in crate::app) fn passkey_notice(&mut self, message: &'static str) {
+        self.close_find();
+        self.tools.notice = Some(Notice::Passkey(message));
     }
 
     pub(in crate::app) fn clear_organization_notice(&mut self) {
@@ -117,6 +123,9 @@ impl Shell {
 
     pub(crate) fn end_reading(&mut self) {
         self.clear_reference_notice();
+        if matches!(self.tools.notice, Some(Notice::Passkey(_))) {
+            self.tools.notice = None;
+        }
         self.menu = None;
         self.close_find();
         self.tools.wheel = 0.;
@@ -334,6 +343,13 @@ impl Shell {
                             .font_weight(FontWeight(550.))
                             .child("Undo"),
                         )
+                        .child(close),
+                ),
+                Notice::Passkey(message) => Some(
+                    panel
+                        .bottom(px(bottom))
+                        .max_w(gpui::relative(0.9))
+                        .child(div().min_w_0().child(*message))
                         .child(close),
                 ),
                 Notice::PanesFull => Some(

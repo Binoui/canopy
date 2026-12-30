@@ -209,6 +209,13 @@ pub enum DragOutcome {
     Cancelled,
 }
 
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PasskeyOperation {
+    Create,
+    Get,
+}
+
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
@@ -330,6 +337,21 @@ pub enum Event {
         document: u32,
         id: u32,
         failed: bool,
+    },
+    Passkey {
+        document: u32,
+        id: u32,
+        origin: String,
+        operation: PasskeyOperation,
+        options: String,
+    },
+    PasskeyApproved {
+        document: u32,
+        id: u32,
+    },
+    PasskeyEnd {
+        document: u32,
+        id: u32,
     },
     Share {
         document: u32,

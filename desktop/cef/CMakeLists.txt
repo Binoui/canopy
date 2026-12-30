@@ -32,3 +32,8 @@ file(CONFIGURE OUTPUT page_text_script.h CONTENT
 @CAPTURE_CORE@
 return capture(false);
 })())js";]=] @ONLY)
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/passkeys.js")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/passkeys.js" PASSKEYS)
+file(CONFIGURE OUTPUT passkeys_script.h CONTENT
+     [=[constexpr char passkeysScript[] = R"js(@PASSKEYS@)js";]=] @ONLY)
