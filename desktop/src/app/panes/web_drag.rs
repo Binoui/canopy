@@ -254,6 +254,7 @@ impl Shell {
             || self.widget.is_some()
             || self.login_panel.is_some()
             || self.permissions.prompting()
+            || self.shares.asking().is_some()
             || self.form_question().is_some()
             || !self.dialogs.is_empty()
     }

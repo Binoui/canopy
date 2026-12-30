@@ -807,9 +807,16 @@ class Page final : public CefClient,
     void OnFullscreenModeChange(CefRefPtr<CefBrowser> browser, bool fullscreen) override {
         if (closing_)
             return;
+        const auto revision = ++fullscreen_revision_;
         const int document = navigation_.document();
         if (fullscreen && (mode_ != Mode::Browser || !Visible() || !document || popup_))
             return browser->GetHost()->ExitFullscreen(false);
+        if (fullscreen && permissions_->share_pending()) {
+            if (!CefPostTask(TID_UI, base::BindOnce(&Page::ExitBlockedFullscreen, CefRefPtr<Page>(this),
+                                                    browser, document, revision)))
+                browser->GetHost()->ExitFullscreen(false);
+            return;
+        }
         if (document) {
             auto event = CefDictionaryValue::Create();
             event->SetString("event", "fullscreen");
@@ -1612,6 +1619,13 @@ class Page final : public CefClient,
             browser_->GetHost()->ExitFullscreen(will_cause_resize);
     }
 
+    void ExitBlockedFullscreen(CefRefPtr<CefBrowser> browser, int document, uint64_t revision) {
+        if (closing_ || !browser_ || !browser_->IsSame(browser) || navigation_.document() != document ||
+            fullscreen_revision_ != revision)
+            return;
+        LeaveFullscreen();
+    }
+
     void DocumentChanged(int previous) {
         CancelPointer();
         InvalidateAuth();
@@ -1648,6 +1662,7 @@ class Page final : public CefClient,
     const CefRefPtr<Blocker> blocker_;
     const CefRefPtr<Audio> audio_;
     Navigation navigation_;
+    uint64_t fullscreen_revision_ = 0;
     // CEF asks on IO. A navigation on UI can overtake the posted challenge.
     std::atomic_uint auth_revision_{0};
     Dialogs dialogs_;
@@ -1933,6 +1948,16 @@ void Session::Dispatch(const std::string &line) {
             page = it->second;
         if (page->browser_)
             page->printing_->reply(document, request, std::string_view(line).substr(offset));
+        return;
+    }
+    if (sscanf(line.c_str(), "share-reply %d %d %n", &document, &request, &offset) == 2 && offset > 0) {
+        auto page = active;
+        if (reference && reference->navigation_.document() == document)
+            page = reference;
+        else if (auto it = parked.find(document); it != parked.end())
+            page = it->second;
+        if (page->browser_ && !page->closing_)
+            page->permissions_->share_reply(document, request, std::string_view(line).substr(offset));
         return;
     }
     if (sscanf(line.c_str(), "ask-close %d %d", &request, &document) == 2) {
@@ -2238,6 +2263,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     if (kind == Mode::Browser) {
         Capture::inherit();
         Printing::inherit();
+        ScreenShare::inherit();
     }
     if (!CefInitialize(args, settings, nullptr, nullptr))
         return CefGetExitCode();

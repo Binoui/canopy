@@ -1,0 +1,1423 @@
+#!/usr/bin/env -S python3 -I
+
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import cycle
+import fcntl
+import json
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+from time import monotonic, sleep
+
+ROOT = Path(__file__).resolve().parent.parent
+COLOURS = {"red": (63, 102, 240), "green": (173, 42, 26), "blue": (32, 240, 118)}
+SOURCE_SIZE = (800, 400)
+SOURCES = {
+    "chosen": "pattern=bar horizontal-speed=160 foreground-color=0xffff0000 background-color=0xff00ff00",
+    "decoy": "pattern=solid-color foreground-color=0xff0000ff",
+}
+BUS = """<busconfig><type>session</type><listen>{address}</listen><policy context="default">
+    <allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>"""
+SHARE = """<!doctype html><title>Loading</title><style>
+    body { margin: 0 } button { width: 50%; height: 50% } #share { position: fixed; inset: 0 0 50% 0; width: 100%; font-size: 40px }
+    #more { position: fixed; inset: 50% 50% 0 0 } #next { position: fixed; inset: 50% 0 0 50% }
+    video { position: fixed; width: 80px; bottom: 0; right: 0; pointer-events: none }
+    #camera { right: 90px } #remote { right: 180px }
+</style><button id=share>Share</button><button id=more>More</button><button id=next>Next</button>
+<video id=local muted autoplay></video><video id=remote muted autoplay></video>
+<video id=camera muted autoplay></video><script>
+    let stream, turn = 0
+    const canvas = new OffscreenCanvas(1, 1).getContext('2d', {willReadFrequently: true})
+    function colour(video, other = '') {
+        canvas.drawImage(video, video.videoWidth / 2, video.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+        const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data
+        if (r > 180 && g < 90 && b < 90) return 'red'
+        if (g > 180 && r < 90 && b < 90) return 'green'
+        if (b > 180 && r < 90 && g < 90) return 'blue'
+        return Math.max(r, g, b) < 30 ? '' : other
+    }
+    function cameraColour() {
+        return new Promise(done => {
+            const timeout = setTimeout(() => {
+                camera.cancelVideoFrameCallback(frame)
+                done('no frames')
+            }, 5000)
+            function sample() {
+                const seen = camera.videoWidth && colour(camera, 'unexpected')
+                if (!seen) {
+                    frame = camera.requestVideoFrameCallback(sample)
+                    return
+                }
+                clearTimeout(timeout)
+                done(seen)
+            }
+            let frame = camera.requestVideoFrameCallback(sample)
+        })
+    }
+    async function colours(video) {
+        const seen = new Set(), end = performance.now() + 9000
+        while (performance.now() < end && seen.size < 2) {
+            if (video.videoWidth) seen.add(colour(video))
+            seen.delete('')
+            await new Promise(done => setTimeout(done, 15))
+        }
+        const more = performance.now() + 500
+        while (performance.now() < more) {
+            if (video.videoWidth) seen.add(colour(video))
+            await new Promise(done => setTimeout(done, 15))
+        }
+        seen.delete('')
+        return [...seen].sort().join('+')
+    }
+    async function loopback(track) {
+        const from = new RTCPeerConnection, to = new RTCPeerConnection
+        from.onicecandidate = e => e.candidate && to.addIceCandidate(e.candidate)
+        to.onicecandidate = e => e.candidate && from.addIceCandidate(e.candidate)
+        to.ontrack = e => remote.srcObject = new MediaStream([e.track])
+        from.addTrack(track, stream)
+        await from.setLocalDescription(); await to.setRemoteDescription(from.localDescription)
+        await to.setLocalDescription(); await from.setRemoteDescription(to.localDescription)
+    }
+    async function start(options) {
+        const mine = ++turn
+        document.title = 'Asking ' + mine
+        try {
+            stream = await navigator.mediaDevices.getDisplayMedia(options)
+            const [track] = stream.getTracks()
+            let sender = track
+            if (location.pathname === '/clones') {
+                sender = track.clone()
+                stream = stream.clone().clone()
+                const [copy] = stream.getTracks()
+                track.stop()
+                if (track.readyState !== 'ended') throw Error('Track stayed live')
+                const ended = () => {
+                    if ([sender, copy].every(t => t.readyState === 'ended'))
+                        document.title = 'Clones ended ' + mine
+                }
+                sender.onended = copy.onended = ended
+            } else {
+                track.onended = async () => {
+                    if (camera.srcObject?.active) {
+                        document.title = 'Camera remains ' + await cameraColour() + ' ' + mine
+                    } else document.title = 'Ended ' + mine
+                }
+            }
+            local.srcObject = stream
+            await loopback(sender)
+            const seen = [await colours(local), await colours(remote)]
+            if (sender.readyState === 'live' && stream.active)
+                document.title = ['Live', mine, stream.getTracks().map(t => t.kind).join('+'),
+                    track.getSettings().displaySurface, ...seen].join(' ')
+        } catch (error) { document.title = error.name + ' ' + mine }
+    }
+    share.onclick = () => stream?.active ? (stream.getTracks()[0].stop(), document.title = 'Stopped ' + turn)
+        : start({video: {width: {ideal: 640}}, audio: true})
+    let fullscreenAttempt = 0, settledAttempt = 0
+    function reportFullscreen(attempt, state = Boolean(document.fullscreenElement)) {
+        fetch('/fullscreen-state/' + attempt + '/' + state)
+    }
+    more.onclick = async event => {
+        if (location.pathname === '/detached') {
+            const seen = [await colours(local), await colours(remote)]
+            if (stream.active) document.title = ['Docked', turn, ...seen].join(' ')
+            return
+        }
+        if (location.pathname === '/fullscreen') {
+            if (!event.isTrusted) return
+            const attempt = ++fullscreenAttempt
+            const request = document.documentElement.requestFullscreen()
+            reportFullscreen(attempt, 'trusted')
+            const outcome = await request.then(() => 'resolved', () => 'rejected')
+            reportFullscreen(attempt, outcome)
+            if (attempt === fullscreenAttempt) {
+                settledAttempt = attempt
+                reportFullscreen(attempt)
+            }
+            return
+        }
+        if (location.pathname === '/camera') {
+            if (camera.srcObject) {
+                camera.srcObject.getVideoTracks()[0].stop()
+                await new Promise(done => local.requestVideoFrameCallback(done))
+                document.title = 'Camera stopped ' + (await colours(local))
+            } else {
+                document.title = 'Requesting camera'
+                try { camera.srcObject = await navigator.mediaDevices.getUserMedia({video: true}) }
+                catch (error) { document.title = 'Camera ' + error.name; return }
+                document.title = 'Camera ' + await cameraColour()
+            }
+            return
+        }
+        try { await navigator.mediaDevices.getDisplayMedia(); document.title = 'Second allowed' }
+        catch (error) { document.title = 'Second ' + error.name }
+    }
+    next.onclick = () => location.href = '/plain'
+    if (location.pathname === '/fullscreen') {
+        document.onfullscreenchange = () => {
+            if (settledAttempt === fullscreenAttempt) reportFullscreen(settledAttempt)
+            if (document.fullscreenElement) document.title = 'Fullscreen ' + turn
+            else if (!stream?.active && document.title.startsWith('Fullscreen')) document.title = 'Asking ' + turn
+        }
+    }
+    if (location.pathname === '/private') {
+        share.onclick = async () => {
+            try { await navigator.mediaDevices.getDisplayMedia(); fetch('/private-allowed') }
+            catch (e) { fetch('/private-' + e.name) }
+        }
+    }
+    if (!location.search && location.pathname !== '/automatic') {
+        requestAnimationFrame(() => requestAnimationFrame(async () => {
+            if (location.pathname !== '/private') {
+                document.title = 'Ready ' + location.pathname
+                return
+            }
+            await fetch('/private-ready')
+            let previous
+            share.onmousemove = event => {
+                if (!event.isTrusted) return
+                if (previous && event.clientY === previous.clientY && event.clientX > previous.clientX) {
+                    share.onmousemove = null
+                    fetch('/private-targeted')
+                }
+                previous = event
+            }
+        }))
+    }
+    if (location.pathname === '/stall') {
+        const original = WritableStreamDefaultWriter.prototype.write
+        WritableStreamDefaultWriter.prototype.write = function() {
+            WritableStreamDefaultWriter.prototype.write = original
+            document.title = 'Held'
+            return new Promise(resolve => setTimeout(resolve, 14000))
+        }
+    }
+    if (location.pathname === '/automatic') {
+        Object.defineProperty(navigator.userActivation, 'isActive', {value: true})
+        start()
+    }
+    if (location.pathname === '/constraints') share.onclick = async () => {
+        const refused = []
+        for (const video of [{displaySurface: {exact: 'window'}}, {frameRate: {min: 1}},
+                             {height: {max: 3}}, {width: {max: 15}}, {frameRate: {max: 0.9}}]) {
+            try { await navigator.mediaDevices.getDisplayMedia({video}) }
+            catch (e) { refused.push(e.name) }
+        }
+        document.title = refused.join(' ')
+    }
+</script>"""
+HELPER_READY = """<script>
+    addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const target = document.elementFromPoint(450, 100)
+        const button = target instanceof HTMLIFrameElement ? target.contentDocument.elementFromPoint(450, 100) : target
+        if (button?.localName !== 'button' || button.textContent !== 'Share' || !button.onclick || button.disabled) return
+        const moved = event => {
+            if (!event.isTrusted || event.clientX !== 449 || event.clientY !== 100) return
+            button.removeEventListener('mousemove', moved)
+            document.title = 'Targeted ' + location.href
+        }
+        button.addEventListener('mousemove', moved)
+        document.title = 'Ready ' + location.href
+    })))
+</script>"""
+PAGES = {
+    **dict.fromkeys(("/private", "/camera", "/clones", "/constraints", "/stall",
+                     "/share", "/detached", "/fullscreen", "/automatic", "/policy"), SHARE),
+    "/plain": "<!doctype html><title>Plain</title>Plain",
+    "/frame": "<!doctype html><title>Ready</title><style>body { margin: 0 } iframe { position: fixed; inset: 0; width: 100%;"
+              "height: 100%; border: 0 }</style><iframe src=/framed allow=display-capture></iframe><script>"
+              "onmessage = event => document.title = event.data</script>",
+    "/framed": "<!doctype html><button style='position:fixed;inset:0;width:100%;height:100%'>Share</button>"
+               "<script>document.querySelector('button').onclick = () =>"
+               "navigator.mediaDevices.getDisplayMedia().then(() => 'allowed', e => e.name).then(m => top.postMessage(m, '*'))"
+               "</script>",
+}
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path.startswith(("/private-", "/fullscreen-state/")):
+            if self.path.startswith("/private-"):
+                self.server.private.put(self.path)
+            else:
+                self.server.fullscreen.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+            return
+        path, _, query = self.path.partition("?")
+        page = PAGES.get(path)
+        if query.startswith("visit=") and path not in ("/automatic", "/framed", "/plain") and page:
+            page += HELPER_READY
+        self.send_response(200 if page else 404)
+        self.send_header("Content-Type", "text/html")
+        if path == "/policy":
+            self.send_header("Permissions-Policy", "display-capture=()")
+        self.end_headers()
+        self.wfile.write((page or "").encode())
+
+
+@contextmanager
+def serve(private=None, fullscreen=None):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+        site.private = private if private is not None else Queue()
+        site.fullscreen = fullscreen if fullscreen is not None else []
+        Thread(target=site.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{site.server_port}"
+        site.shutdown()
+
+
+def until(ready, what, seconds=12):
+    deadline = monotonic() + seconds
+    while monotonic() < deadline:
+        if value := ready():
+            return value
+        sleep(.05)
+    raise AssertionError(f"Timed out waiting for {what}")
+
+
+def same(actual, expected):
+    assert actual == expected, f"Expected {expected!r}, saw {actual!r}"
+
+
+def children(pid):
+    for entry in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parent = int(entry.read_text().rpartition(") ")[2].split()[1])
+        except (OSError, IndexError):
+            continue
+        if parent == pid:
+            child = int(entry.parent.name)
+            yield child
+            yield from children(child)
+
+
+def running(pid, argument):
+    found = []
+    for child in children(pid):
+        try:
+            if argument.encode() in Path(f"/proc/{child}/cmdline").read_bytes():
+                found.append(child)
+        except OSError:
+            pass
+    return found
+
+
+class Events:
+    def __init__(self, names):
+        self.names = names
+        self.queue = Queue()
+
+    def expect(self, name, seconds=12, **fields):
+        deadline = monotonic() + seconds
+        while (left := deadline - monotonic()) > 0:
+            try:
+                event = self.queue.get(timeout=left)
+            except Empty:
+                break
+            if event["event"] == name and (event["event"] in self.names or fields.items() <= event.items()):
+                assert fields.items() <= event.items(), event
+                return event
+            assert event["event"] not in self.names, event
+        raise AssertionError(f"Missing {name} {fields}")
+
+    def quiet(self, seconds=.6):
+        deadline = monotonic() + seconds
+        while (left := deadline - monotonic()) > 0:
+            try:
+                event = self.queue.get(timeout=left)
+            except Empty:
+                return
+            assert event["event"] not in self.names, event
+
+
+class Stream:
+    def __init__(self, helper, share, width=640, height=360):
+        self.channel, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.channel.settimeout(5)
+        self.pixels = width * height
+        self.buffer = os.memfd_create("fake-screen", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        os.ftruncate(self.buffer, self.pixels * 3 // 2)
+        fcntl.fcntl(self.buffer, fcntl.F_ADD_SEALS, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        with open(f"/proc/self/fd/{self.buffer}", "rb") as pixels:
+            socket.send_fds(helper.socket, [struct.pack("=III", share["id"], width, height)], [peer.fileno(), pixels.fileno()])
+        peer.close()
+        details = {"format": {"width": width, "height": height, "frameRate": 15}, "surface": "window"}
+        helper.reply(share, "start " + json.dumps(details))
+
+    def draw(self, colour):
+        y, u, v = COLOURS[colour]
+        quarter = self.pixels // 4
+        os.pwrite(self.buffer, bytes([y]) * self.pixels + bytes([u]) * quarter + bytes([v]) * quarter, 0)
+        self.channel.send(b"\1")
+        same(len(self.channel.recv(1)), 1)
+
+    def play(self, helper, title):
+        deadline = monotonic() + 30
+        for count in range(10_000):
+            self.draw(("red", "green")[count // 4 % 2])
+            if title in helper.titles:
+                return
+            assert monotonic() < deadline, helper.titles[-3:]
+            sleep(.06)
+
+    def ended(self):
+        try:
+            while self.channel.recv(1):
+                pass
+        except ConnectionResetError:
+            pass
+        self.close()
+
+    def close(self):
+        self.channel.close()
+        os.close(self.buffer)
+
+
+class Helper(Events):
+    def __init__(self, folder):
+        super().__init__({"share", "shareend", "permission"})
+        self.history = {}
+        self.fullscreen_entries = set()
+        self.document = None
+        (folder / "web").mkdir(mode=0o700)
+        self.log = (folder / "helper.log").open("w+")
+        self.socket, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.process = subprocess.Popen(
+            ["bash", "-c", 'exec 8>&"$1"; if [[ $1 != 8 ]]; then fd=$1; exec {fd}>&-; fi; shift; exec "$@"',
+             "helper", str(peer.fileno()), ROOT / "desktop/cef/helper", "--canopy"], pass_fds=(peer.fileno(),),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
+            env=dict(PATH="/usr/local/bin:/usr/bin:/bin", HOME=folder, LANG="C.UTF-8", CANOPY_WEB_DIR=folder / "web"))
+        peer.close()
+        self.request = 0
+        Thread(target=self.read, daemon=True).start()
+        self.send("resize 900 600")
+
+    def read(self):
+        while header := self.process.stdout.read(8):
+            width, height = struct.unpack("<II", header)
+            if width == 0xffffffff:
+                event = json.loads(self.process.stdout.read(height))
+                if event["event"] == "title":
+                    self.history.setdefault(event["document"], []).append(event["title"])
+                if event["event"] == "fullscreen" and event["fullscreen"]:
+                    self.fullscreen_entries.add(event["document"])
+                self.queue.put(event)
+            else:
+                self.process.stdout.read(16 + width * height * 4)
+
+    def send(self, command):
+        self.process.stdin.write((command + "\n").encode())
+        self.process.stdin.flush()
+
+    @property
+    def titles(self):
+        return self.history.get(self.document, [])
+
+    def load(self, url):
+        self.request += 1
+        visit = f"{url}?visit={self.request}"
+        self.send(f"load {self.request} {visit}")
+        self.document = self.expect("commit", request=self.request, url=visit)["document"]
+        self.expect("loaded", document=self.document)
+        if not url.endswith("/automatic"):
+            self.title("Ready " + visit)
+            moves = cycle(("move 449 100", "move 448 100"))
+
+            def target():
+                if "Targeted " + visit in self.titles:
+                    return True
+                self.send(next(moves))
+
+            until(target, "Targeted " + visit)
+        return self.document
+
+    def click(self, x=450, y=100):
+        self.send(f"click {x} {y}")
+
+    def reply(self, share, answer):
+        self.send(f"share-reply {share['document']} {share['id']} {answer}")
+
+    def title(self, expected):
+        try:
+            until(lambda: expected in self.titles, expected)
+        except AssertionError as error:
+            raise AssertionError(f"{error}, saw {self.titles[-4:]}") from None
+
+
+@contextmanager
+def helper():
+    cache = ROOT / ".cache"
+    cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache, prefix="canopy-share-") as folder:
+        run = Helper(Path(folder))
+        try:
+            yield run
+            run.process.stdin.close()
+            same(run.process.wait(timeout=10), 0)
+        except BaseException:
+            run.log.seek(0)
+            print(run.log.read()[-2000:], file=sys.stderr)
+            raise
+        finally:
+            run.process.kill()
+            run.process.wait()
+            run.socket.close()
+            run.log.close()
+
+
+def expect_fullscreen(states, attempt, active):
+    prefix = f"/fullscreen-state/{attempt}/"
+
+    def complete():
+        settled = prefix + "resolved" in states or (not active and prefix + "rejected" in states)
+        return prefix + "trusted" in states and settled and prefix + str(active).lower() in states
+
+    try:
+        until(complete, f"trusted fullscreen attempt {attempt} to settle with fullscreen={active}")
+    except AssertionError as error:
+        raise AssertionError(f"{error}, DOM reports {states}") from None
+    print(f"Fullscreen attempt {attempt}, DOM reports {states}")
+
+
+def check_helper():
+    live = "Live {} video window green+red green+red"
+    fullscreen = []
+    with serve(fullscreen=fullscreen) as origin, helper() as page:
+        for path, expected in (("/automatic", "InvalidStateError 1"), ("/policy", "NotAllowedError 1"), ("/frame", "NotAllowedError")):
+            page.load(origin + path)
+            if path != "/automatic":
+                page.click()
+            page.title(expected)
+        page.load(origin + "/constraints")
+        page.click()
+        page.title("TypeError TypeError OverconstrainedError OverconstrainedError OverconstrainedError")
+        page.quiet()
+        print("PASS A script without a click, a blocked policy and an embedded frame cannot ask")
+
+        document = page.load(origin + "/fullscreen")
+        page.click()
+        pending = page.expect("share", document=document, origin=origin)
+        page.click(200, 450)
+        expect_fullscreen(fullscreen, 1, False)
+        page.reply(pending, "NotAllowedError")
+        page.expect("shareend", id=pending["id"], failed=False)
+        page.title("NotAllowedError 1")
+        assert document not in page.fullscreen_entries, "CEF asked the shell to hide consent"
+        print("PASS A pending request exits DOM fullscreen without a window resize")
+
+        document = page.load(origin + "/share")
+        page.click()
+        share = page.expect("share", document=document, origin=origin)
+        same(json.loads(share["limits"]), {"width": 640})
+        page.reply({**share, "id": share["id"] + 1}, "NotAllowedError")
+        page.reply({**share, "document": document + 1}, "NotAllowedError")
+        page.quiet()
+        page.reply(share, "NotAllowedError")
+        page.expect("shareend", id=share["id"], failed=False)
+        page.title("NotAllowedError 1")
+        page.click()
+        share = page.expect("share", document=document)
+        stream = Stream(page, share)
+        stream.play(page, live.format(2))
+        print("PASS After a cancel, one silent video track plays changing frames in a video and a WebRTC peer")
+
+        page.click(200, 450)
+        until(lambda: stream.draw("red") or "Second NotAllowedError" in page.titles, "the second request to fail")
+        page.click()
+        page.title("Stopped 2")
+        page.expect("shareend", id=share["id"], failed=False)
+        stream.ended()
+        print("PASS A second request is refused and the page can stop its own track")
+
+        page.click()
+        stream = Stream(page, page.expect("share", document=document))
+        stream.play(page, live.format(3))
+        stream.close()
+        page.expect("shareend", document=document, failed=True)
+        page.title("Ended 3")
+        page.click()
+        share = page.expect("share", document=document)
+        print("PASS A closed channel reports a stream failure and the same page can immediately retry")
+
+        page.click(700, 450)
+        page.expect("shareend", id=share["id"], failed=False)
+        other = page.expect("commit")["document"]
+        stale = Stream(page, share)
+        page.quiet()
+        document = page.load(origin + "/share")
+        assert document != other
+        page.click()
+        share = page.expect("share", document=document)
+        stream = Stream(page, share)
+        stream.play(page, live.format(1))
+        stale.ended()
+        page.click(700, 450)
+        page.expect("shareend", id=share["id"], failed=False)
+        stream.ended()
+        print("PASS Navigation ends a pending request and a live share. A late answer has no effect")
+
+        document = page.load(origin + "/share")
+        page.click()
+        share = page.expect("share", document=document)
+        page.reply(share, "start {}")
+        page.expect("shareend", id=share["id"], failed=True)
+        page.title("NotReadableError 1")
+        page.click()
+        stream = Stream(page, page.expect("share", document=document))
+        page.expect("shareend", seconds=16, document=document, failed=True)
+        page.title("NotReadableError 2")
+        stream.ended()
+        print("PASS A missing stream and a stream without pictures both fail and release the request")
+
+        document = page.load(origin + "/clones")
+        page.click()
+        share = page.expect("share", document=document)
+        invalid = Stream(page, share, width=17)
+        page.expect("shareend", id=share["id"], failed=True)
+        page.title("NotReadableError 1")
+        invalid.ended()
+        page.click()
+        share = page.expect("share", document=document)
+        stream = Stream(page, share)
+        stream.play(page, live.format(2))
+        page.reply(share, "NotAllowedError")
+        page.expect("shareend", id=share["id"])
+        page.title("Clones ended 2")
+        stream.ended()
+        print("PASS Track and stream clones play after the original stops and browser Stop ends both")
+
+        document = page.load(origin + "/stall")
+        page.click()
+        stream = Stream(page, page.expect("share", document=document))
+        stream.channel.send(b"\1")
+        page.title("Held")
+        page.expect("shareend", seconds=16, document=document, failed=True)
+        page.title("NotReadableError 1")
+        stream.ended()
+        page.click()
+        stream = Stream(page, page.expect("share", document=document))
+        stream.play(page, live.format(2))
+        print("PASS A blocked first write times out and the same page can immediately share again")
+        for child in running(page.process.pid, "--type=renderer"):
+            os.kill(child, signal.SIGKILL)
+        page.expect("shareend", document=document)
+        stream.ended()
+        print("PASS A stopped renderer ends its share")
+
+
+def portal_service(address, choice_path):
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.bus.BusConnection("unix:path=" + address)
+    root = "/org/freedesktop/portal/desktop"
+    cast = "org.freedesktop.portal.ScreenCast"
+    request_interface = "org.freedesktop.portal.Request"
+    session_interface = "org.freedesktop.portal.Session"
+    name = dbus.service.BusName("org.freedesktop.portal.Desktop", bus=bus, do_not_queue=True)
+    choice = lambda: json.loads(Path(choice_path).read_text())
+
+    def say(event, **fields):
+        print(json.dumps({"event": event, **fields}), flush=True)
+
+    class Request(dbus.service.Object):
+        def __init__(self, sender, options):
+            self.path = f"{root}/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
+            super().__init__(name, self.path)
+
+        @dbus.service.signal(request_interface, signature="ua{sv}")
+        def Response(self, status, results):
+            pass
+
+        @dbus.service.method(request_interface, in_signature="", out_signature="")
+        def Close(self):
+            say("dismissed")
+            self.remove_from_connection()
+
+        def answer(self, status, results, session=None):
+            if self.locations and any(True for _ in self.locations):
+                self.Response(status, results)
+                if status and session is not None:
+                    session.Closed({})
+                self.remove_from_connection()
+
+    class Session(dbus.service.Object):
+        @dbus.service.signal(session_interface, signature="a{sv}")
+        def Closed(self, details):
+            pass
+
+        @dbus.service.method(session_interface, in_signature="", out_signature="")
+        def Close(self):
+            say("closed")
+            self.remove_from_connection()
+
+    class Portal(dbus.service.Object):
+        sessions = {}
+
+        @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
+        def Get(self, interface, key):
+            return dbus.UInt32({"version": 5, "AvailableSourceTypes": 7, "AvailableCursorModes": 7}[key])
+
+        @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="s", out_signature="a{sv}")
+        def GetAll(self, interface):
+            return {key: self.Get(interface, key) for key in ("version", "AvailableSourceTypes", "AvailableCursorModes")}
+
+        @dbus.service.method(cast, in_signature="a{sv}", out_signature="o", sender_keyword="sender")
+        def CreateSession(self, options, sender=None):
+            request = Request(sender, options)
+            path = f"{root}/session/{sender[1:].replace('.', '_')}/{options['session_handle_token']}"
+            self.sessions[path] = Session(name, path)
+            if choice().get("hold") != "create":
+                GLib.timeout_add(10, request.answer, 0, {"session_handle": path})
+            return request.path
+
+        @dbus.service.method(cast, in_signature="oa{sv}", out_signature="o", sender_keyword="sender")
+        def SelectSources(self, session, options, sender=None):
+            assert session in self.sessions and not {"persist_mode", "restore_token"} & set(options), options
+            say("sources", types=int(options["types"]), multiple=bool(options["multiple"]))
+            request = Request(sender, options)
+            if choice().get("hold") != "select":
+                GLib.timeout_add(10, request.answer, 0, {})
+            return request.path
+
+        @dbus.service.method(cast, in_signature="osa{sv}", out_signature="o", sender_keyword="sender")
+        def Start(self, session, parent, options, sender=None):
+            say("picker", parent=parent)
+            request = Request(sender, options)
+            answer = choice()
+            if answer["status"] is not None:
+                details = dbus.Dictionary({"source_type": dbus.UInt32(2)}, signature="sv")
+                if size := answer.get("size", SOURCE_SIZE):
+                    details["size"] = dbus.Struct(size, signature="ii")
+                if "serial" in answer:
+                    details["pipewire-serial"] = dbus.UInt64(answer["serial"])
+                streams = [dbus.Struct((dbus.UInt32(node), details), signature="ua{sv}") for node in answer["nodes"]]
+                results = {"streams": dbus.Array(streams, signature="(ua{sv})")} if streams else {}
+                GLib.timeout_add(int(answer.get("delay", .2) * 1000), request.answer, answer["status"], results,
+                                 self.sessions[session])
+            if answer.get("revoke"):
+                GLib.timeout_add(int(answer["revoke"] * 1000), self.sessions[session].Closed, {})
+            return request.path
+
+        @dbus.service.method(cast, in_signature="oa{sv}", out_signature="h", async_callbacks=("reply", "error"))
+        def OpenPipeWireRemote(self, session, options, reply, error):
+            assert session in self.sessions
+            if choice().get("hold") == "remote":
+                say("opening")
+                return
+            with socket.socket(socket.AF_UNIX) as remote:
+                remote.connect(choice()["pipewire"])
+                reply(dbus.types.UnixFd(remote.fileno()))
+
+    Portal(name, root)
+    say("ready")
+    GLib.MainLoop().run()
+
+
+class Desktop(Events):
+    def __init__(self, run):
+        super().__init__({"sources", "picker", "dismissed", "closed"})
+        self.run = run
+        self.runtime = run / "pw"
+        self.runtime.mkdir(mode=0o700)
+        self.home = run / "pw-home"
+        self.home.mkdir(mode=0o700)
+        self.address = str(self.runtime / "bus")
+        self.choice = run / "share.json"
+        self.remote = self.runtime / "pipewire-0"
+        self.logs = (run / "pipewire.log").open("a")
+        self.processes = {}
+        self.portal = None
+
+    def environment(self):
+        environment = {**os.environ, "HOME": self.home, "XDG_RUNTIME_DIR": self.runtime, "XDG_CONFIG_HOME": self.home,
+                       "XDG_STATE_HOME": self.home, "XDG_CACHE_HOME": self.home, "XDG_DATA_HOME": self.home,
+                       "PIPEWIRE_RUNTIME_DIR": self.runtime, "PULSE_SERVER": "unix:/nonexistent",
+                       "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.address}",
+                       "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent/canopy-bus"}
+        for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_STARTER_ADDRESS", "PIPEWIRE_REMOTE"):
+            environment.pop(key, None)
+        return environment
+
+    def start(self, name, *command):
+        sandbox = ["bwrap", "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                   "--tmpfs", "/run", *(part for name in ("machines", "seats", "sessions", "users")
+                                       for part in ("--dir", f"/run/systemd/{name}")), "--bind", self.run, self.run, "--"]
+        self.processes[name] = subprocess.Popen([*map(str, sandbox), *map(str, command)], env=self.environment(),
+                                                stdin=subprocess.DEVNULL, stdout=self.logs, stderr=self.logs)
+
+    def stop(self, name):
+        process = self.processes.pop(name)
+        process.kill()
+        process.wait()
+
+    def source(self, name, size=SOURCE_SIZE):
+        width, height = size
+        kind = "Video/Source" if name == "decoy" else "Stream/Output/Video"
+        properties = f"p,media.class={kind},node.name={name},node.description={name},node.autoconnect=false"
+        self.start(name, "gst-launch-1.0", "-q", "videotestsrc", "is-live=true", *SOURCES[name].split(), "!",
+                   f"video/x-raw,format=BGRx,width={width},height={height},framerate=4/1", "!", "pipewiresink", "mode=provide",
+                   f"stream-properties={properties}")
+        return until(lambda: self.nodes().get(name), f"the {name} source")
+
+    def fresh_source(self, size=SOURCE_SIZE):
+        if "chosen" in self.processes:
+            self.stop("chosen")
+        until(lambda: "chosen" not in self.nodes(), "the previous test source to close")
+        self.chosen = self.source("chosen", size)
+        return self.chosen
+
+    def nodes(self, serial=False):
+        result = subprocess.run(["pw-dump", "-r", self.remote], env=self.environment(), capture_output=True, text=True)
+        try:
+            objects, _ = json.JSONDecoder().raw_decode(result.stdout.lstrip())
+        except json.JSONDecodeError:
+            return {}
+        found = {}
+        for item in objects:
+            properties = (item.get("info") or {}).get("props") or {}
+            if item["type"].endswith("Node") and "node.name" in properties:
+                found[properties["node.name"]] = properties["object.serial"] if serial else item["id"]
+        return found
+
+    def answer(self, status, *nodes, **details):
+        self.choice.write_text(json.dumps({"status": status, "nodes": nodes, "pipewire": str(self.remote), **details}))
+
+    def open_portal(self, bus):
+        self.portal = subprocess.Popen(["python3", "-I", __file__, "--portal-service", bus, self.choice],
+                                       env={**self.environment(), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}"},
+                                       stdout=subprocess.PIPE, text=True)
+        same(json.loads(self.portal.stdout.readline()), {"event": "ready"})
+        Thread(target=self.read, args=(self.portal.stdout,), daemon=True).start()
+
+    def read(self, stream):
+        for line in stream:
+            self.queue.put(json.loads(line))
+
+    def close_portal(self):
+        if self.portal:
+            self.portal.terminate()
+            self.portal.wait()
+            self.portal = None
+
+    def picked(self):
+        self.expect("sources", types=3, multiple=False)
+        return self.expect("picker")["parent"]
+
+
+@contextmanager
+def desktop(run):
+    tools = ["bwrap", "dbus-daemon", "pipewire", "wireplumber", "pw-dump", "gst-launch-1.0"]
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    assert not missing, f"Install {', '.join(missing)}"
+    services = Desktop(run)
+    config = run / "share-dbus.conf"
+    config.write_text(BUS.format(address=f"unix:path={services.address}"))
+    try:
+        services.start("bus", "dbus-daemon", "--nofork", f"--config-file={config}")
+        until(Path(services.address).exists, "the private bus")
+        services.start("pipewire", "pipewire")
+        until(services.remote.exists, "the private PipeWire server")
+        services.start("wireplumber", "wireplumber")
+        sleep(1)
+        assert services.processes["wireplumber"].poll() is None, "WirePlumber stopped"
+        services.decoy = services.source("decoy")
+        services.chosen = services.source("chosen")
+        yield services
+    except AssertionError:
+        print("".join((run / "pipewire.log").read_text().splitlines(True)[-15:]), file=sys.stderr)
+        raise
+    finally:
+        services.close_portal()
+        for name in reversed(list(services.processes)):
+            services.stop(name)
+        services.logs.close()
+
+
+def reader_test(binary, desk, frames=10_000):
+    environment = {**desk.environment(), "CANOPY_SHARE_FRAMES": str(frames),
+                   "PIPEWIRE_RUNTIME_DIR": "/nonexistent", "PIPEWIRE_REMOTE": "/nonexistent"}
+    process = subprocess.Popen([binary, "--ignored", "--exact", "--nocapture",
+                                "app::platform::screen_share::tests::share_through_the_private_portal"],
+                               env=environment, stdout=subprocess.PIPE, stderr=desk.logs, text=True)
+    lines = []
+
+    def read():
+        for line in process.stdout:
+            if found := re.search(r"(format|colours|padding|still|end) (.+)", line):
+                lines.append(found.groups())
+
+    Thread(target=read, daemon=True).start()
+
+    def value(name, seconds=15):
+        def received():
+            for key, text in lines:
+                if key == name:
+                    return text
+                assert key != "end", f"Reader ended before {name}: {text}"
+        return until(received, name, seconds)
+
+    value.process = process
+    return value
+
+
+def check_reader():
+    build = subprocess.run(["cargo", "test", "--locked", "-p", "canopy-desktop", "--bin", "canopy", "--no-run",
+                            "--message-format=json"], cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
+    binary = next(item["executable"] for item in map(json.loads, build.stdout.splitlines())
+                  if item.get("executable") and item["target"]["name"] == "canopy" and item["profile"]["test"])
+    exercise_reader(binary)
+
+
+def exercise_reader(binary):
+    cache = ROOT / ".cache"
+    cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache, prefix="s-") as folder, desktop(Path(folder)) as desk:
+        def finish(value, expected):
+            same(value("end"), expected)
+            same(value.process.wait(timeout=5), 0)
+            until(lambda: not running(value.process.pid, "pipewiresrc"), "the reader to exit")
+
+        def run(expected, frames=10_000, shared=False):
+            value = reader_test(binary, desk, frames)
+            desk.picked()
+            if shared:
+                same(value("format"), "640x320 Window")
+                same(value("colours"), '{"green", "red"}')
+                same(json.loads(value("padding")), [[0, 0, 0, 0]])
+            return value, lambda: finish(value, expected)
+
+        desk.answer(0, desk.chosen)
+        value = reader_test(binary, desk)
+        assert value("end").startswith('Unavailable("'), value("end")
+        print("PASS A missing portal reports an unavailable service")
+        desk.open_portal(desk.address)
+
+        for status, expected in ((1, "Cancelled"), (2, "Refused")):
+            desk.answer(status)
+            _, end = run(expected)
+            end()
+            desk.expect("closed")
+        desk.answer(0, desk.chosen)
+        _, end = run("Stopped", frames=24, shared=True)
+        end()
+        desk.expect("closed")
+        print("PASS Cancel and denial survive immediate session closure and allow retry")
+        print("PASS The reader delivers only the chosen changing source and stopping closes the portal session")
+
+        for size, expected in (((800, 400), [0, 20, 0, 20]), ((360, 220), [25, 0, 25, 0])):
+            node = desk.fresh_source(size)
+            desk.answer(0, node, serial=desk.nodes(serial=True)["chosen"], size=None)
+            value, end = run("Stopped", frames=20)
+            same(value("format"), "640x360 Window")
+            same(value("colours"), '{"green", "red"}')
+            padding = json.loads(value("padding"))
+            end()
+            desk.expect("closed")
+            assert padding, f"No frames for {size}"
+            for edges in padding:
+                assert all(abs(a - b) <= 2 for a, b in zip(edges, expected, strict=True)), (size, edges, expected)
+            print(f"PASS Without picker dimensions, {size} has left, top, right, bottom padding {padding}")
+
+        for nodes in ((), (desk.chosen, desk.decoy)):
+            desk.answer(0, *nodes)
+            value, _ = run("")
+            assert value("end").startswith('Unavailable("The system picker'), value("end")
+            desk.expect("closed")
+        print("PASS An empty or multiple selection fails without reading a frame")
+
+        for stage in ("create", "select"):
+            desk.answer(None, hold=stage)
+            value = reader_test(binary, desk, frames=0)
+            if stage == "select":
+                desk.expect("sources")
+            finish(value, "Stopped")
+            desk.expect("dismissed")
+            desk.expect("closed")
+        desk.answer(None)
+        _, end = run("Stopped", frames=0)
+        end()
+        desk.expect("dismissed")
+        desk.expect("closed")
+        desk.answer(0, desk.chosen, hold="remote")
+        _, end = run("Stopped", frames=0)
+        desk.expect("opening")
+        end()
+        desk.expect("closed")
+        print("PASS Cancellation closes the session during creation, selection, start and remote opening")
+
+        desk.answer(None, revoke=.3)
+        _, end = run("Interrupted")
+        end()
+        desk.expect("dismissed")
+        desk.expect("closed")
+        desk.answer(0, desk.fresh_source(), revoke=12)
+        _, end = run("Interrupted", shared=True)
+        end()
+        desk.expect("closed")
+        print("PASS The desktop can withdraw a pending or live share")
+
+        desk.answer(0, desk.fresh_source(), serial=desk.nodes(serial=True)["chosen"])
+        value, end = run("Interrupted", shared=True)
+        producer, = [pid for pid in children(desk.processes["chosen"].pid)
+                     if Path(f"/proc/{pid}/exe").resolve().name == "gst-launch-1.0"]
+        os.kill(producer, signal.SIGSTOP)
+        try:
+            same(value("still", 22), '{"green", "red"}')
+        finally:
+            os.kill(producer, signal.SIGCONT)
+        print("PASS A paused serial-selected source keeps delivering its own frames")
+        desk.stop("chosen")
+        end()
+        desk.expect("closed")
+        desk.fresh_source()
+        print("PASS Losing the chosen source ends the share without moving to another source")
+
+        desk.answer(0, desk.chosen)
+        value, _ = run("", shared=True)
+        desk.close_portal()
+        finish(value, 'Unavailable("The screen sharing service stopped")')
+        desk.open_portal(desk.address)
+        desk.answer(None)
+        value, _ = run("")
+        desk.close_portal()
+        finish(value, 'Unavailable("The screen sharing service stopped")')
+        print("PASS Losing the portal ends a live share or a pending request")
+    print("The picker was simulated. PipeWire, WirePlumber and the GStreamer reader were real and private.")
+
+
+def drive(*args):
+    subprocess.run([os.environ["V"], *args], check=True, stdout=subprocess.DEVNULL)
+
+
+def capture(name, window=None):
+    from PIL import Image
+    if window:
+        shot = Path(os.environ["CANOPY_RUN"]) / (name + ".png")
+        subprocess.run(["import", "-window", window, shot], check=True)
+    else:
+        shot = subprocess.check_output([os.environ["V"], "shot", name, "window"], text=True).strip()
+    return Image.open(shot).convert("RGB")
+
+
+def stop_button(name="stop", window=None):
+    return find_stop_button(capture(name, window))
+
+
+def find_stop_button(image):
+    width, _ = image.size
+    top = image.crop((0, 0, width, 120))
+    found = [(at % width, at // width) for at, pixel in enumerate(top.getdata())
+             if any(max(abs(a - b) for a, b in zip(pixel, danger)) < 4 for danger in ((255, 156, 146), (179, 49, 47)))]
+    if len(found) < 800:
+        return None
+    columns = sorted(x for x, _ in found)
+    rows = sorted(y for _, y in found)
+    return columns[len(columns) // 2], rows[len(rows) // 2]
+
+
+def visible_origins(image):
+    button = find_stop_button(image)
+    if not button or image.width != 740:
+        return False
+    x, y = button
+    gray = image.convert("L")
+    background = gray.getpixel((x, 54))
+    bottom = max((row for row in range(54, 120) if gray.getpixel((x - 130, row)) == background), default=None)
+    top = next((row for row in range(45, 150) if gray.getpixel((image.width - 35, row)) == background), None)
+    if bottom is None or top is None or top <= bottom + 1:
+        return False
+
+    def has_text(box):
+        ink = gray.crop(box).point(lambda value: 255 if abs(value - background) > 100 else 0)
+        return 75 < sum(ink.getprojection()[0]) < ink.width
+
+    return has_text((x - 185, y - 15, x - 55, y)) and has_text((390, top + 14, 550, top + 34))
+
+
+def check_camera_prompt(window, name):
+    click(window, 325, 410)
+    page("Requesting camera")
+    try:
+        until(lambda: visible_origins(capture(name, window)), f"both origins above the camera controls in {name}")
+    finally:
+        drive("shot", name)
+    subprocess.run(["xdotool", "key", "Escape"], check=True)
+    page("Camera NotAllowedError")
+    return until(lambda: stop_button(name + "-dismissed", window), "the share to remain live after dismissing the camera")
+
+
+def title():
+    rows = subprocess.check_output(
+        [os.environ["V"], "db", "SELECT title FROM visits JOIN session ON current_id=id"], text=True).splitlines()
+    return rows[-1] if len(rows) > 1 else ""
+
+
+def page(expected, seconds=30):
+    try:
+        until(lambda: title() == expected, expected, seconds)
+    except AssertionError as error:
+        raise AssertionError(f"{error}, saw {title()}") from None
+
+
+def windows():
+    result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Canopy"],
+                            capture_output=True, text=True)
+    return set(result.stdout.split())
+
+
+def open_window(main, shortcut, title):
+    before = windows()
+    assert main in before, "The main Canopy window is no longer visible"
+    subprocess.run(["xdotool", "windowraise", main, "windowfocus", "--sync", main,
+                    "key", "--clearmodifiers", shortcut], check=True)
+
+    def opened():
+        for window in windows() - before:
+            result = subprocess.run(["xdotool", "getwindowname", window], capture_output=True, encoding="utf-8")
+            if result.returncode == 0 and result.stdout.rstrip("\n") == title:
+                return window
+
+    return until(opened, title)
+
+
+def click(window, x, y):
+    subprocess.run(["xdotool", "windowraise", window, "windowfocus", "--sync", window, "mousemove", "--window", window,
+                    str(x), str(y), "click", "1"], check=True)
+
+
+def check_private(main, origin, private, desk):
+    window = open_window(main, "ctrl+shift+n", "Private · Canopy")
+    subprocess.run(["xdotool", "windowraise", window, "windowfocus", "--sync", window,
+                    "key", "--clearmodifiers", "ctrl+n", "sleep", ".3", "type", "--delay", "18",
+                    "--", origin + "/private"], check=True)
+    subprocess.run(["xdotool", "key", "Return"], check=True)
+    same(private.get(timeout=12), "/private-ready")
+    assert private.empty(), "Unexpected private page response before pointer input"
+    positions = cycle(("499", "500"))
+
+    def target():
+        try:
+            same(private.get_nowait(), "/private-targeted")
+            return True
+        except Empty:
+            subprocess.run(["xdotool", "mousemove", "--window", window, next(positions), "210"], check=True)
+
+    until(target, "the private Share button to receive pointer movement")
+    click(window, 500, 210)
+    same(private.get(timeout=12), "/private-NotAllowedError")
+    desk.quiet()
+    subprocess.run(["xdotool", "key", "ctrl+q"], check=True)
+    until(lambda: window not in windows(), "the private window to close")
+    subprocess.run(["xdotool", "windowraise", main, "windowfocus", "--sync", main], check=True)
+    print("PASS A private page cannot open the picker")
+
+
+def detach_page(main, origin, path):
+    drive("open", origin + "/plain")
+    page("Plain")
+    drive("key", "ctrl+alt+s")
+    drive("key", "ctrl+l")
+    drive("type", origin + path)
+    drive("key", "Return")
+    page("Ready " + path)
+    window = open_window(main, "ctrl+alt+p", "Canopy · Page window")
+    subprocess.run(["xdotool", "windowfocus", "--sync", window, "sleep", ".5"], check=True)
+    return window
+
+
+def check_detached(main, app, desk, origin):
+    window = detach_page(main, origin, "/detached")
+    for turn in (1, 2):
+        desk.answer(0, desk.fresh_source())
+        click(window, 340, 180)
+        page(f"Asking {turn}")
+        subprocess.run(["xdotool", "key", "Tab", "Tab", "Return"], check=True)
+        same(desk.picked(), f"x11:{int(window):x}")
+        page(f"Live {turn} video window green+red green+red")
+        button = until(lambda: stop_button("detached", window), "the detached Stop button")
+        if turn == 1:
+            drive("shot", "detached")
+            click(window, *button)
+            page("Ended 1")
+        else:
+            subprocess.run(["xdotool", "key", "ctrl+w"], check=True)
+            until(lambda: window not in windows(), "the detached page to dock")
+            until(lambda: stop_button("docked-live"), "Stop sharing after docking")
+            desk.quiet()
+            drive("key", "ctrl+alt+Left")
+            page("Plain")
+            drive("key", "ctrl+alt+shift+s")
+            drive("key", "ctrl+Tab")
+            page("Live 2 video window green+red green+red")
+            click(main, 400, 560)
+            page("Docked 2 green+red green+red")
+            until(lambda: stop_button("owning-page"), "Stop sharing on the owning tab")
+            desk.quiet()
+            drive("key", "ctrl+w")
+            page("Plain")
+        desk.expect("closed")
+        until(lambda: not running(app, "pipewiresrc"), "the PipeWire reader to exit")
+    until(lambda: not stop_button("after-tab-close"), "the indicator to close with the tab")
+    print("PASS A detached page owns its picker and Stop button. Sharing survives docking and ends on tab close")
+
+
+def check_window(run):
+    app = int((run / "canopy.pid").read_text())
+    main, = windows()
+    private = Queue()
+    fullscreen = []
+    path = os.environ["CANOPY_SHARE_BIN"]
+    assert f"PATH={path}:".encode() in Path(f"/proc/{app}/environ").read_bytes()
+    assert shutil.which("ffmpeg") == f"{path}/ffmpeg"
+    address = os.environ["DBUS_SESSION_BUS_ADDRESS"]
+    assert address == f"unix:path={run}/rt/test-bus", "Refusing a bus outside the private run"
+    config = run / "app-dbus.conf"
+    config.write_text(BUS.format(address=address))
+    turn = 0
+
+    def visit(path):
+        nonlocal turn
+        turn = 0
+        drive("open", origin + path)
+        page("Ready " + path)
+
+    def ask():
+        nonlocal turn
+        turn += 1
+        click(main, 740, 210)
+        page(f"Asking {turn}")
+        sleep(.4)
+
+    def choose(*nodes, status=0, **details):
+        desk.answer(status, *nodes, **details)
+        ask()
+        desk.quiet(.3)
+        drive("key", "Tab", "Tab", "Return")
+        same(desk.picked(), f"x11:{int(main):x}")
+
+    def share(path=None):
+        if path:
+            visit(path)
+        choose(desk.fresh_source())
+        page(f"Live {turn} video window green+red green+red")
+        return until(stop_button, "the Stop button")
+
+    def ended(expected):
+        desk.expect("closed")
+        until(lambda: not running(app, "pipewiresrc"), "the reader to exit")
+        until(lambda: not stop_button(), "the indicator to close")
+        if expected:
+            page(f"{expected} {turn}")
+
+    with subprocess.Popen(["dbus-daemon", "--nofork", f"--config-file={config}"]) as bus, serve(private, fullscreen) as origin:
+        try:
+            until((run / "rt/test-bus").exists, "the application bus")
+            with desktop(run) as desk:
+                visit("/share")
+                ask()
+                drive("key", "Tab", "Tab", "Return")
+                page("NotReadableError 1")
+                print("PASS A missing portal fails the request")
+                desk.open_portal(address.removeprefix("unix:path="))
+
+                ask()
+                capture("consent")
+                drive("key", "Escape")
+                page("NotAllowedError 2")
+                ask()
+                drive("key", "Tab", "Return")
+                page("NotAllowedError 3")
+                desk.quiet()
+                for status in (1, 2):
+                    choose(status=status)
+                    desk.expect("closed")
+                    page(f"NotAllowedError {turn}")
+                print("PASS Escape and Don't share open no picker. Picker cancel and denial allow another try")
+
+                check_private(main, origin, private, desk)
+                click(main, *share())
+                ended("Ended")
+                print("PASS The chosen changing source plays and Stop sharing ends it")
+
+                share()
+                drive("open", origin + "/plain")
+                page("Plain")
+                button = until(lambda: stop_button("other-tree"), "the indicator in another tree")
+                click(main, *button)
+                ended(None)
+                print("PASS The indicator follows to another tree and stops the share there")
+
+                visit("/fullscreen")
+                ask()
+                click(main, 400, 560)
+                expect_fullscreen(fullscreen, 1, False)
+                page(f"Asking {turn}")
+                capture("pending-fullscreen")
+                desk.answer(None)
+                drive("key", "Tab", "Tab", "Return")
+                desk.picked()
+                click(main, 400, 560)
+                expect_fullscreen(fullscreen, 2, False)
+                page(f"Asking {turn}")
+                until(lambda: stop_button("picker-fullscreen"), "Cancel after fullscreen during selection")
+                drive("key", "Escape")
+                desk.expect("dismissed")
+                ended("NotAllowedError")
+                choose(status=None)
+                click(main, *until(lambda: stop_button("choosing"), "Cancel"))
+                desk.expect("dismissed")
+                ended("NotAllowedError")
+                print("PASS Pending consent survives fullscreen requests and Escape or Cancel dismisses the picker")
+                share()
+                click(main, 400, 560)
+                expect_fullscreen(fullscreen, 3, True)
+                page(f"Fullscreen {turn}")
+                button = until(lambda: stop_button("fullscreen"), "the indicator in fullscreen")
+                assert "/fullscreen-state/3/false" not in fullscreen, "The page left fullscreen before Stop"
+                click(main, *button)
+                ended("Ended")
+                drive("key", "Escape")
+                expect_fullscreen(fullscreen, 3, False)
+                print("PASS The indicator stays above a fullscreen page")
+
+                share("/clones")
+                drive("resize", "740", "540")
+                click(main, *until(lambda: stop_button("narrow"), "Stop sharing in a narrow window"))
+                ended("Clones ended")
+                drive("resize", "1190", "780")
+                print("PASS Stop sharing in a narrow window ends both clones")
+
+                visit("/camera")
+                click(main, 400, 560)
+                page("Requesting camera")
+                desk.quiet()
+                drive("key", "Tab", "space", "shift+Tab", "Return")
+                page("Camera blue")
+                click(main, *share())
+                ended("Camera remains blue")
+                share()
+                click(main, 400, 560)
+                page("Camera stopped green+red")
+                click(main, *until(stop_button, "Stop sharing after camera stop"))
+                ended("Ended")
+                print("PASS Camera and screen tracks keep playing when the other one stops")
+
+                share("/share")
+                drive("key", "F5")
+                ended(None)
+                page("Ready /share")
+                turn = 0
+                choose(status=None)
+                drive("open", origin + "/plain")
+                desk.expect("dismissed")
+                desk.expect("closed")
+                page("Plain")
+                print("PASS Reload stops a share and leaving the page dismisses its picker")
+
+                share("/share")
+                desk.stop("chosen")
+                ended("Ended")
+                share()
+                helpers = running(app, "--canopy")
+                assert helpers, "The private CEF helper was not running"
+                for child in helpers:
+                    try:
+                        os.kill(child, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                ended(None)
+                page("Ready /share")
+                click(main, *share("/clones"))
+                ended("Clones ended")
+                print("PASS Losing the source or the browser helper ends the share and allows retry")
+
+                drive("quit")
+                (run / "data/experimental-page-windows").write_text("on\n")
+                drive("start")
+                drive("doctor")
+                app = int((run / "canopy.pid").read_text())
+                main, = windows()
+                check_detached(main, app, desk, origin)
+
+                with serve() as camera_origin:
+                    share("/share")
+                    drive("open", camera_origin + "/camera")
+                    page("Ready /camera")
+                    drive("resize", "740", "540")
+                    check_camera_prompt(main, "narrow-camera")
+                    drive("resize", "1190", "780")
+                    window = detach_page(main, camera_origin, "/camera")
+                    click(window, *check_camera_prompt(window, "detached-camera"))
+                    desk.expect("closed")
+                    until(lambda: not running(app, "pipewiresrc"), "the reader to exit after Stop")
+                    print(f"PASS Both 740px windows show {origin} sharing and {camera_origin} requesting the camera")
+        except AssertionError:
+            drive("shot", "failed", "window")
+            raise
+        finally:
+            bus.terminate()
+    print("The picker was simulated and the camera was synthetic. Chromium, PipeWire, WirePlumber and the GStreamer reader were real and private.")
+
+
+def synthetic_camera(folder):
+    generator = shutil.which("ffmpeg")
+    assert generator, "The camera fixture needs FFmpeg with lavfi"
+    scripts = {
+        "udevadm": "printf 'E: DEVNAME=/dev/video2\\nE: ID_V4L_CAPABILITIES=:capture:\\n'",
+        "pactl": "echo '[]'",
+        "parec": "exit 1",
+        "pw-cat": "exit 1",
+        "ffmpeg": """[ "$7" = /dev/video2 ] || exit 1
+exec "$CANOPY_SHARE_FFMPEG" -nostdin -loglevel error -re -f lavfi -i color=blue:s=640x360:r=24 -pix_fmt yuv420p -f rawvideo pipe:1""",
+    }
+    for tool, body in scripts.items():
+        path = folder / tool
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o700)
+    return dict(os.environ, CANOPY_SHARE_BIN=str(folder), CANOPY_SHARE_FFMPEG=generator,
+                PATH=f"{folder}:{os.environ['PATH']}", PULSE_SERVER="unix:/nonexistent", CANOPY_BLOCKLISTS="")
+
+
+def main():
+    if sys.argv[1:2] == ["--portal-service"]:
+        return portal_service(*sys.argv[2:])
+    modes = {"--helper": check_helper, "--reader": check_reader}
+    mode, *launch = sys.argv[1:] or ["--window"]
+    if mode in modes and not launch:
+        return modes[mode]()
+    if mode != "--window":
+        sys.exit("usage: check-screen-share [--helper | --reader | --window [launch options]]")
+    if os.environ.get("CANOPY_SHARE_CHECK") == "inside":
+        run = Path(os.environ["CANOPY_RUN"])
+        assert os.environ["XDG_RUNTIME_DIR"] == str(run / "rt")
+        assert re.fullmatch(r":2[0-9][0-9]", os.environ["DISPLAY"])
+        return check_window(run)
+    verify = ROOT / ".agents/skills/verify-canopy/scripts/canopy-verify"
+    os.environ.update(CANOPY_SHARE_CHECK="inside", DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent/canopy-bus",
+                      PIPEWIRE_RUNTIME_DIR="/nonexistent", PIPEWIRE_REMOTE="/nonexistent", NO_AT_BRIDGE="1")
+    cache = ROOT / ".cache"
+    cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache, prefix="camera-") as folder:
+        result = subprocess.run([verify, "run", "--seed", "empty", *launch, "--", "python3", "-I", __file__, mode],
+                                env=synthetic_camera(Path(folder)))
+        sys.exit(result.returncode)
+
+
+sys.stdout.reconfigure(line_buffering=True)
+main()

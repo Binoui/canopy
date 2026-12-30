@@ -104,6 +104,7 @@ impl Shell {
             || self.has_suggestions()
             || self.login_panel.is_some()
             || self.permissions.prompting()
+            || self.shares.pending().is_some()
             || self.form_question().is_some()
             || self.focused_note().is_some()
             || self.find_focused()
@@ -296,6 +297,7 @@ impl Shell {
             self.allow_page_copy(target.document());
             if !modifiers.control && !modifiers.platform && !modifiers.alt && key != "escape" {
                 self.activate_print(target.document(), window);
+                self.activate_share(target.document(), window);
             }
         }
         if key == "enter" {

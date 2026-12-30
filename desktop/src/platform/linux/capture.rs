@@ -288,6 +288,10 @@ impl Source {
 }
 
 fn device_process(command: &mut Command) -> io::Result<Child> {
+    owned_process(command.stdin(Stdio::null()))
+}
+
+pub(super) fn owned_process(command: &mut Command) -> io::Result<Child> {
     let parent = std::process::id();
     // SAFETY: prctl and getppid take no pointers and run before exec, including on host failure.
     unsafe {
@@ -301,14 +305,10 @@ fn device_process(command: &mut Command) -> io::Result<Child> {
             Ok(())
         });
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            let program = command.get_program().to_string_lossy();
-            io::Error::new(error.kind(), format!("Could not run {program}. {error}"))
-        })
+    command.stdout(Stdio::piped()).spawn().map_err(|error| {
+        let program = command.get_program().to_string_lossy();
+        io::Error::new(error.kind(), format!("Could not run {program}. {error}"))
+    })
 }
 
 #[cfg(test)]

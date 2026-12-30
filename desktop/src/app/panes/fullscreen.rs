@@ -184,6 +184,7 @@ impl Shell {
 
     fn enter_fullscreen(&mut self, document: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.auth.is_some()
+            || self.shares.pending().is_some()
             || !self.viewing(document)
             || self.mode.overlay()
             || self.is_private()
@@ -299,7 +300,8 @@ impl Shell {
                 .bg(rgb(0x000000))
                 .on_key_down(cx.listener(Self::key))
                 .child(self.web_view(doc, full, 0., window, cx))
-                .children(self.context_menu(window, cx)),
+                .children(self.context_menu(window, cx))
+                .children(self.share_indicator(8., cx)),
         )
     }
 }
