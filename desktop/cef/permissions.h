@@ -203,6 +203,8 @@ class Permissions final : public CefPermissionHandler {
 
     void stop_capture(int id) { capture_->stop(id); }
 
+    bool share_pending() const { return share_->pending(); }
+
     void share_reply(int document, int id, std::string_view input) { share_->reply(document, id, input); }
 
     void desktop_reply(CefRefPtr<CefBrowser> browser, std::string_view input) {

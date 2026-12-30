@@ -102,9 +102,15 @@ SHARE = """<!doctype html><title>Ready</title><style>
     }
     share.onclick = () => stream?.active ? (stream.getTracks()[0].stop(), document.title = 'Stopped ' + turn)
         : start({video: {width: {ideal: 640}}, audio: true})
+    let fullscreenAttempt = 0
+    function reportFullscreen() {
+        fetch('/fullscreen-state/' + fullscreenAttempt + '/' + Boolean(document.fullscreenElement))
+    }
     more.onclick = async () => {
         if (location.pathname === '/fullscreen') {
+            ++fullscreenAttempt
             try { await document.documentElement.requestFullscreen() } catch {}
+            reportFullscreen()
             return
         }
         if (location.pathname === '/camera') {
@@ -125,6 +131,7 @@ SHARE = """<!doctype html><title>Ready</title><style>
     next.onclick = () => location.href = '/plain'
     if (location.pathname === '/fullscreen') {
         document.onfullscreenchange = () => {
+            reportFullscreen()
             if (document.fullscreenElement) document.title = 'Fullscreen ' + turn
             else if (!stream?.active && document.title.startsWith('Fullscreen')) document.title = 'Asking ' + turn
         }
@@ -191,8 +198,11 @@ class Site(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path.startswith("/private-"):
-            self.server.private.put(self.path)
+        if self.path.startswith(("/private-", "/fullscreen-state/")):
+            if self.path.startswith("/private-"):
+                self.server.private.put(self.path)
+            else:
+                self.server.fullscreen.append(self.path)
             self.send_response(204)
             self.end_headers()
             return
@@ -209,9 +219,10 @@ class Site(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def serve(private=None):
+def serve(private=None, fullscreen=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
         site.private = private if private is not None else Queue()
+        site.fullscreen = fullscreen if fullscreen is not None else []
         Thread(target=site.serve_forever, daemon=True).start()
         yield f"http://127.0.0.1:{site.server_port}"
         site.shutdown()
@@ -407,9 +418,19 @@ def helper():
             run.log.close()
 
 
+def expect_fullscreen(states, attempt, active):
+    expected = f"/fullscreen-state/{attempt}/{str(active).lower()}"
+    try:
+        until(lambda: expected in states, expected)
+    except AssertionError as error:
+        raise AssertionError(f"{error}, DOM reports {states}") from None
+    print(f"Fullscreen attempt {attempt}, DOM reports {states}")
+
+
 def check_helper():
     live = "Live {} video window green+red green+red"
-    with serve() as origin, helper() as page:
+    fullscreen = []
+    with serve(fullscreen=fullscreen) as origin, helper() as page:
         for path, expected in (("/automatic", "InvalidStateError 1"), ("/policy", "NotAllowedError 1"), ("/frame", "NotAllowedError")):
             page.load(origin + path)
             if path != "/automatic":
@@ -420,6 +441,16 @@ def check_helper():
         page.title("TypeError TypeError OverconstrainedError OverconstrainedError OverconstrainedError")
         page.quiet()
         print("PASS A script without a click, a blocked policy and an embedded frame cannot ask")
+
+        document = page.load(origin + "/fullscreen")
+        page.click()
+        pending = page.expect("share", document=document, origin=origin)
+        page.click(200, 450)
+        expect_fullscreen(fullscreen, 1, False)
+        page.reply(pending, "NotAllowedError")
+        page.expect("shareend", id=pending["id"], failed=False)
+        page.title("NotAllowedError 1")
+        print("PASS A pending request exits DOM fullscreen without a window resize")
 
         document = page.load(origin + "/share")
         page.click()
@@ -1010,6 +1041,7 @@ def check_window(run):
     app = int((run / "canopy.pid").read_text())
     main, = windows()
     private = Queue()
+    fullscreen = []
     path = os.environ["CANOPY_SHARE_BIN"]
     assert f"PATH={path}:".encode() in Path(f"/proc/{app}/environ").read_bytes()
     assert shutil.which("ffmpeg") == f"{path}/ffmpeg"
@@ -1053,7 +1085,7 @@ def check_window(run):
         if expected:
             page(f"{expected} {turn}")
 
-    with subprocess.Popen(["dbus-daemon", "--nofork", f"--config-file={config}"]) as bus, serve(private) as origin:
+    with subprocess.Popen(["dbus-daemon", "--nofork", f"--config-file={config}"]) as bus, serve(private, fullscreen) as origin:
         try:
             until((run / "rt/test-bus").exists, "the application bus")
             with desktop(run) as desk:
@@ -1094,14 +1126,14 @@ def check_window(run):
                 visit("/fullscreen")
                 ask()
                 click(main, 400, 560)
-                sleep(.8)
+                expect_fullscreen(fullscreen, 1, False)
                 page(f"Asking {turn}")
                 capture("pending-fullscreen")
                 desk.answer(None)
                 drive("key", "Tab", "Tab", "Return")
                 desk.picked()
                 click(main, 400, 560)
-                sleep(.8)
+                expect_fullscreen(fullscreen, 2, False)
                 page(f"Asking {turn}")
                 drive("key", "Escape")
                 desk.expect("dismissed")
@@ -1113,6 +1145,7 @@ def check_window(run):
                 print("PASS Pending consent survives fullscreen requests and Escape or Cancel dismisses the picker")
                 share()
                 click(main, 400, 560)
+                expect_fullscreen(fullscreen, 3, True)
                 page(f"Fullscreen {turn}")
                 button = until(lambda: stop_button("fullscreen"), "the indicator in fullscreen")
                 click(main, *button)

@@ -808,7 +808,8 @@ class Page final : public CefClient,
         if (closing_)
             return;
         const int document = navigation_.document();
-        if (fullscreen && (mode_ != Mode::Browser || !Visible() || !document || popup_))
+        if (fullscreen && (mode_ != Mode::Browser || !Visible() || !document || popup_ ||
+                           permissions_->share_pending()))
             return browser->GetHost()->ExitFullscreen(false);
         if (document) {
             auto event = CefDictionaryValue::Create();
