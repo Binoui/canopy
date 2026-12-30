@@ -21,7 +21,7 @@ from time import monotonic, sleep
 ROOT = Path(__file__).resolve().parent.parent
 COLOURS = {"red": (63, 102, 240), "green": (173, 42, 26), "blue": (32, 240, 118)}
 SOURCES = {
-    "chosen": "pattern=blink foreground-color=0xffff0000 background-color=0xff00ff00",
+    "chosen": "pattern=bar horizontal-speed=128 foreground-color=0xffff0000 background-color=0xff00ff00",
     "decoy": "pattern=solid-color foreground-color=0xff0000ff",
 }
 BUS = """<busconfig><type>session</type><listen>{address}</listen><policy context="default">
@@ -578,7 +578,7 @@ def portal_service(address, choice_path):
             answer = choice()
             if answer["status"] is not None:
                 details = dbus.Dictionary({"source_type": dbus.UInt32(2),
-                                           "size": dbus.Struct((800, 400), signature="ii")}, signature="sv")
+                                           "size": dbus.Struct((832, 416), signature="ii")}, signature="sv")
                 if "serial" in answer:
                     details["pipewire-serial"] = dbus.UInt64(answer["serial"])
                 streams = [dbus.Struct((dbus.UInt32(node), details), signature="ua{sv}") for node in answer["nodes"]]
@@ -645,7 +645,7 @@ class Desktop(Events):
         kind = "Video/Source" if name == "decoy" else "Stream/Output/Video"
         properties = f"p,media.class={kind},node.name={name},node.description={name},node.autoconnect=false"
         self.start(name, "gst-launch-1.0", "-q", "videotestsrc", "is-live=true", *SOURCES[name].split(), "!",
-                   "video/x-raw,format=BGRx,width=800,height=400,framerate=4/1", "!", "pipewiresink", "mode=provide",
+                   "video/x-raw,format=BGRx,width=832,height=416,framerate=4/1", "!", "pipewiresink", "mode=provide",
                    f"stream-properties={properties}")
         return until(lambda: self.nodes().get(name), f"the {name} source")
 
