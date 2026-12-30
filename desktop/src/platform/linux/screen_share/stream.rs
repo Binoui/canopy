@@ -43,6 +43,8 @@ pub(super) struct Format {
     pub width: u32,
     pub height: u32,
     pub frame_rate: u32,
+    #[serde(skip)]
+    add_borders: bool,
 }
 
 impl Format {
@@ -59,10 +61,10 @@ impl Format {
                 "unsupported screen sharing limits",
             ));
         }
-        let (width, height) = source
+        let source = source
             .and_then(|(w, h)| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)))
-            .filter(|&(w, h)| w > 0 && h > 0)
-            .unwrap_or((MAX_WIDTH, MAX_HEIGHT));
+            .filter(|&(w, h)| w > 0 && h > 0);
+        let (width, height) = source.unwrap_or((MAX_WIDTH, MAX_HEIGHT));
         let bound = |limit: Option<u32>, max| f64::from(limit.unwrap_or(max).min(max));
         let scale = (bound(limits.width, MAX_WIDTH) / f64::from(width))
             .min(bound(limits.height, MAX_HEIGHT) / f64::from(height))
@@ -74,6 +76,7 @@ impl Format {
             width: edge(width, UNPADDED_ROW_STEP),
             height: edge(height, 2),
             frame_rate: limits.frame_rate.unwrap_or(DEFAULT_RATE).min(MAX_RATE),
+            add_borders: source.is_none(),
         })
     }
 
@@ -93,6 +96,7 @@ pub(super) fn reader(remote: OwnedFd, target: Target, format: Format) -> Command
         width,
         height,
         frame_rate,
+        add_borders,
     } = format;
     let mut command = Command::new("gst-launch-1.0");
     command
@@ -104,7 +108,8 @@ pub(super) fn reader(remote: OwnedFd, target: Target, format: Format) -> Command
         .arg("stream-properties=props,node.dont-reconnect=true,node.dont-fallback=true")
         .args(["!", "queue", "leaky=downstream", "max-size-buffers=2"])
         .args(["!", "videorate", "drop-only=true", &format!("max-rate={frame_rate}")])
-        .args(["!", "videoconvert", "!", "videoscale", "add-borders=true"])
+        .args(["!", "videoconvert", "!", "videoscale"])
+        .arg(format!("add-borders={add_borders}"))
         .args([
             "!",
             &format!(
@@ -296,6 +301,7 @@ pub(super) mod tests {
         width: 16,
         height: 4,
         frame_rate: 15,
+        add_borders: false,
     };
 
     #[test]
@@ -337,6 +343,24 @@ pub(super) mod tests {
             r#"{"frameRate":0}"#,
         ] {
             assert!(Format::fit(limits, None).is_err(), "{limits}");
+        }
+    }
+
+    #[test]
+    fn only_missing_source_dimensions_need_padding_by_the_reader() {
+        for (size, borders) in [
+            (Some((800, 400)), false),
+            (None, true),
+            (Some((0, 0)), true),
+        ] {
+            let format = Format::fit(r#"{"width":640}"#, size).unwrap();
+            let remote = tempfile::tempfile().unwrap();
+            let command = reader(remote.into(), Target::Node(42), format);
+            let option = format!("add-borders={borders}");
+            assert!(
+                command.get_args().any(|arg| arg == option.as_str()),
+                "{size:?}"
+            );
         }
     }
 
