@@ -226,6 +226,8 @@ A site can request one dialog within five seconds of a click or key press on tha
 
 **Cancel** closes the dialog quietly. After five minutes without a response, Canopy closes the dialog and tells you that nothing was sent. Some systems give the same response for **Escape** and a dialog error. In that case Canopy says **Nothing was sent to the printer.** If you see **Print not confirmed**, check the printer before trying again. Canopy never retries automatically.
 
+Page ranges use the printed layout. Canopy prints each matching page once in document order. If no pages match, it tells you and sends nothing. Choosing a range requires Bubblewrap, Python 3 and the Poppler tools `pdfinfo`, `pdftocairo` and `pdfunite` in `/usr/bin`. Canopy draws the selected pages into a new PDF. Range printing does not support interactive links or attachments.
+
 Printing needs `xdg-desktop-portal` and a backend with print support. Canopy interprets margins using GTK’s paper orientation rules. KDE margins are unverified. On Wayland the compositor must support exporting the parent window via xdg-foreign. The job name is “Canopy page” to keep the page title and address out of the queue name.
 
 ### Settings and privacy
@@ -445,16 +447,18 @@ Run `desktop/check-passwords` to check CSV confirmation, file permissions and pa
 
 ### Print checks
 
-Run `desktop/check-print` with a built desktop and helper, Python’s D-Bus and GLib bindings, `dbus-daemon` and Poppler. Each mode uses a local site and a private profile. The three window modes (`--window`, `--panes` and `--dialog`) use `canopy-verify` and also need Xvfb, `xdotool`, ImageMagick and `sqlite3`. They run with a private session bus and no access to the system bus or CUPS.
+Run `desktop/check-print` with a built desktop and helper, Python’s D-Bus and GLib bindings, `dbus-daemon` and Poppler tools including `pdftotext` and `pdfdetach`. Each mode uses a local site and a private profile. The three window modes (`--window`, `--panes` and `--dialog`) use `canopy-verify` and also need Xvfb, `xdotool`, ImageMagick and `sqlite3`. They run with a private session bus and no access to the system bus or CUPS.
 
 | Mode | Real | Simulated |
 | --- | --- | --- |
-| `--helper` | Headless Chromium layout, selections, ranges, cancellation, retry and renderer loss | Window commands and dialog answers |
-| `--window`, the default | Keyboard and mouse input, focus, receipt popups, PDF content and helper loss | Print portal and dialog |
+| `--helper` | Headless Chromium layout, selection, the full PDF for range filtering, cancellation, retry and renderer loss | Window commands and dialog answers |
+| `--window`, the default | Keyboard and mouse input, focus, receipt popups, selected PDF pages, pending fetches and helper loss | Print portal and dialog |
 | `--panes` | Split and detached panes, adjacent shortcuts, docking and quitting | Print portal and dialog |
 | `--dialog` | Desktop portal, GTK dialog, Cancel, Escape and two print-to-file jobs | None |
 
 `--dialog` also needs `xdg-desktop-portal`, `xdg-desktop-portal-gtk`, `gdbus` and `dbus-monitor`. It enables only GTK’s file backend. It checks the portal calls, the notice area after each dismissal and the print-only text and page count in each PDF. Inspect the saved screenshots for the wording after Escape. If Tesseract is installed the check also reads the notice.
+
+The helper never sees the requested page numbers. Use `--window` to check the final PDF for disjoint, overlapping and partially matching ranges. It checks that an empty range sends nothing and that the replacement page can finish a fetch and print on its first shortcut or button click. Inspect the `empty-range` screenshot for the notice.
 
 Only `--helper` tests selection printing, using a simulated dialog answer. The GTK dialog check prints the whole document. These modes do not exercise Wayland dialogs, KDE’s backend or physical printers.
 
@@ -481,9 +485,9 @@ For **Ctrl+P** the window sends `print <document>`. Both that command and a site
 
 The helper opens Chromium’s PDF read-only and unlinks it inside the sandbox. It passes the descriptor over a private Unix datagram socket, fd 7 in the helper. The payload is the document and job ID as two native-endian 32-bit integers. The helper sends `printfile` and releases Chromium without waiting for the portal. The shell checks the IDs, current owner, descriptor access, file type, link count, PDF signature and 512 MiB limit before submitting the file to the same portal service that supplied the settings. A job that ends before transfer sends `printend`.
 
-CEF does not report when a page range matches no pages. After applying settings the helper asks the renderer to evaluate `0`. It ends the job if no PDF arrives within ten seconds of the reply. A timeout or a Canopy command to navigate, close or cancel can call `StopLoad` while the original document is still current and idle. Page-initiated navigation and focus loss end the job without stopping the browser.
+CEF exposes no page count before rendering. For ranges the shell sends `print-reply <document> <id> filter <settings>` and Chromium renders the whole document with the chosen paper, margins and orientation. Chromium’s callback completes at transfer. The helper keeps the job ID while filtering so a receipt popup can finish printing before it closes. The shell replies with `release` just before submission or `cancel` on failure.
 
-Chromium may still hold an interrupted job if the helper called `StopLoad` before the ten-second wait began or could not call it at all. The next **Ctrl+P** on that browser can call `StopLoad` before printing. The helper waits up to five seconds for an idle browser and checks the requested document and focus before and after the call. A new navigation or loss of focus discards the waiting request. A site’s `window.print()` bypasses this recovery step.
+A separate networkless Bubblewrap sandbox reads the PDF on standard input. It counts pages, draws only the matching spans with `pdftocairo` and joins disjoint spans with `pdfunite`. Scratch space and the output PDF each have a 512 MiB limit. Each worker process has a 1 GiB address space limit and 60 seconds of CPU time. The shell allows five minutes for rendering and filtering together. Cancellation stops the worker. Before submission the shell seals the output, reopens it read-only and checks the file, portal owner, job, window and document again. Only the filtered descriptor goes to the portal.
 
 GPUI keeps the most recent paint for each visible document and up to three more for recent switches or paints that arrived before their navigation events. When a link replaces a document in the same pane and origin, its last image can remain visible for up to 150 ms. It accepts no input. The first paint for the destination replaces it.
 
