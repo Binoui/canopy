@@ -280,6 +280,8 @@ Canopy stores form history and contacts in `forms.json` in your local profile. T
 
 ### Website sign-ins
 
+Canopy’s desktop browser can’t display Chromium’s passkey dialog. It declines WebAuthn requests so you can keep using the page. Choose a password or another sign-in method if the site offers one.
+
 Quit GTK before opening the same profile in GPUI. **Manage passwords** opens the existing vault with its original keyring identity. Unlock the system keyring if prompted. Canopy imports two kinds of WebKit data from the selected directory, including when you use `--data-dir`.
 
 * **Cookies** come from `profile/cookies`. Chromium imports unexpired persistent cookies offline and keeps existing cookies with the same domain, path and name.

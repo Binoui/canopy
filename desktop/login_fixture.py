@@ -806,6 +806,26 @@ function probe() {
             except ConnectionError:
                 pass
             return
+        if self.path == "/password":
+            return self.page("Password", """
+<style>
+button { position:fixed; left:60px; top:240px }
+label { position:fixed; left:60px; top:320px; font:14px sans-serif }
+input[type=checkbox] { display:inline; margin:0 6px 0 0; vertical-align:middle }
+</style>
+<form method=post action="/remember">
+  <input type=hidden name=user value=tester autocomplete=username>
+  <input type=password name=pass autocomplete=current-password autofocus>
+  <button>Sign in</button>
+  <label><input type=checkbox name=rememberMe value=true>Stay signed in</label>
+</form>
+<script>
+navigator.credentials.get({publicKey: {challenge: crypto.getRandomValues(new Uint8Array(32))}})
+    .catch(error => document.title = error.name);
+document.forms[0].rememberMe.onchange = event => {
+    document.title = event.target.checked ? "Checked" : "Unchecked";
+};
+</script>""")
         if self.path == "/state":
             cookie = self.headers.get("Cookie", "")
             title = "Remembered" if "remember=yes" in cookie else "Anonymous"
@@ -883,6 +903,8 @@ form.oninput = () => {
             {"user": ["tester"], "pass": ["sample-test-login"]},
             {"user": ["tester"], "pass": ["updated-test-login"]},
         ]
+        if self.path == "/remember" and fields == {**accepted[0], "rememberMe": ["true"]}:
+            return self.page("Stay signed in", "")
         if self.path != "/submit" or fields not in accepted:
             self.page("Rejected", "<input type=password>")
             return

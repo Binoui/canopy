@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS=""
+# Use a domain for WebAuthn. A numeric loopback address fails before the dialog.
+url="http://localhost:$port"
 open_window "$url/login"
 expect Login
 "$V" type tester
@@ -19,12 +21,32 @@ for _ in {1..30}; do [[ $(vault_count) == 1 ]] && break; sleep .1; done
 close_window
 open_window "$url/state"
 expect "Remembered session local"
+
+load "$url/password" NotAllowedError
+"$V" type sample-test-login
+"$V" click 330 373
+expect Checked
+"$V" click 389 315
+expect "Stay signed in"
+
+load "$url/password" NotAllowedError
+"$V" click 390 373
+expect Checked
+"$V" key space
+expect Unchecked
+"$V" key space
+expect Checked
+"$V" key ctrl+shift+l
+"$V" key Return
+expect "Stay signed in"
+echo 'PASS typing, autofill, checkbox, mouse and keyboard submit after a passkey request'
+
 load "$url/login" Login
 "$V" shot available window
 "$V" key ctrl+shift+l
 "$V" shot after window
 expect Filled
-for address in "http://127.0.0.1:$other/other" "$url/hidden" "$url/new" "$url/frame"; do
+for address in "http://localhost:$other/other" "$url/hidden" "$url/new" "$url/frame"; do
     title=Login
     [[ $address != */frame ]] || title=Embedded
     load "$address" "$title"
