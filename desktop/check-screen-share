@@ -616,17 +616,21 @@ class Desktop(Events):
         self.processes = {}
         self.portal = None
 
-    def start(self, name, *command, bind=True):
+    def environment(self):
         environment = {**os.environ, "HOME": self.home, "XDG_RUNTIME_DIR": self.runtime, "XDG_CONFIG_HOME": self.home,
-                       "XDG_STATE_HOME": self.home, "XDG_CACHE_HOME": self.home, "PIPEWIRE_RUNTIME_DIR": self.runtime,
+                       "XDG_STATE_HOME": self.home, "XDG_CACHE_HOME": self.home, "XDG_DATA_HOME": self.home,
+                       "PIPEWIRE_RUNTIME_DIR": self.runtime, "PULSE_SERVER": "unix:/nonexistent",
                        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.address}",
                        "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent/canopy-bus"}
-        for key in ("DISPLAY", "WAYLAND_DISPLAY", "PIPEWIRE_REMOTE"):
+        for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_STARTER_ADDRESS", "PIPEWIRE_REMOTE"):
             environment.pop(key, None)
+        return environment
+
+    def start(self, name, *command):
         sandbox = ["bwrap", "--die-with-parent", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
                    "--tmpfs", "/run", *(part for name in ("machines", "seats", "sessions", "users")
                                        for part in ("--dir", f"/run/systemd/{name}")), "--bind", self.run, self.run, "--"]
-        self.processes[name] = subprocess.Popen([*map(str, sandbox), *map(str, command)], env=environment,
+        self.processes[name] = subprocess.Popen([*map(str, sandbox), *map(str, command)], env=self.environment(),
                                                 stdin=subprocess.DEVNULL, stdout=self.logs, stderr=self.logs)
 
     def stop(self, name):
@@ -650,7 +654,7 @@ class Desktop(Events):
         return self.chosen
 
     def nodes(self, serial=False):
-        result = subprocess.run(["pw-dump", "-r", self.remote], capture_output=True, text=True)
+        result = subprocess.run(["pw-dump", "-r", self.remote], env=self.environment(), capture_output=True, text=True)
         try:
             objects, _ = json.JSONDecoder().raw_decode(result.stdout.lstrip())
         except json.JSONDecodeError:
@@ -667,6 +671,7 @@ class Desktop(Events):
 
     def open_portal(self, bus):
         self.portal = subprocess.Popen(["python3", "-I", __file__, "--portal-service", bus, self.choice],
+                                       env={**self.environment(), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}"},
                                        stdout=subprocess.PIPE, text=True)
         same(json.loads(self.portal.stdout.readline()), {"event": "ready"})
         Thread(target=self.read, args=(self.portal.stdout,), daemon=True).start()
@@ -716,8 +721,8 @@ def desktop(run):
 
 
 def reader_test(binary, desk, frames=10_000):
-    environment = {**os.environ, "CANOPY_SHARE_FRAMES": str(frames), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={desk.address}",
-                   "PIPEWIRE_RUNTIME_DIR": "/nonexistent", "HOME": str(desk.home), "XDG_CACHE_HOME": str(desk.home)}
+    environment = {**desk.environment(), "CANOPY_SHARE_FRAMES": str(frames),
+                   "PIPEWIRE_RUNTIME_DIR": "/nonexistent", "PIPEWIRE_REMOTE": "/nonexistent"}
     process = subprocess.Popen([binary, "--ignored", "--exact", "--nocapture",
                                 "app::platform::screen_share::tests::share_through_the_private_portal"],
                                env=environment, stdout=subprocess.PIPE, stderr=desk.logs, text=True)

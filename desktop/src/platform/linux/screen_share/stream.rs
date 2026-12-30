@@ -116,9 +116,14 @@ pub(super) fn reader(remote: OwnedFd, target: Target, format: Format) -> Command
         .env("PIPEWIRE_RUNTIME_DIR", "/nonexistent")
         .env_remove("GST_DEBUG")
         .env_remove("GST_DEBUG_FILE")
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env("XDG_RUNTIME_DIR", "/nonexistent")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/canopy-bus")
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/canopy-bus")
+        .env_remove("DBUS_STARTER_ADDRESS")
         .env_remove("DISPLAY")
+        .env_remove("XAUTHORITY")
         .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
         .stdin(remote);
     command
 }
@@ -348,13 +353,29 @@ pub(super) mod tests {
                 .any(|arg| arg.contains("node.dont-reconnect=true"))
         );
         let env: Vec<_> = command.get_envs().collect();
-        assert!(env.contains(&("PIPEWIRE_REMOTE".as_ref(), Some("/nonexistent".as_ref()))));
-        assert!(env.contains(&(
-            "PIPEWIRE_RUNTIME_DIR".as_ref(),
-            Some("/nonexistent".as_ref())
-        )));
-        for name in ["DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY"] {
-            assert!(env.contains(&(name.as_ref(), None)));
+        for name in ["PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "XDG_RUNTIME_DIR"] {
+            assert!(
+                env.contains(&(name.as_ref(), Some("/nonexistent".as_ref()))),
+                "{name}"
+            );
+        }
+        for name in ["DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS"] {
+            assert!(
+                env.contains(&(
+                    name.as_ref(),
+                    Some("unix:path=/nonexistent/canopy-bus".as_ref())
+                )),
+                "{name}"
+            );
+        }
+        for name in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "WAYLAND_SOCKET",
+            "XAUTHORITY",
+            "DBUS_STARTER_ADDRESS",
+        ] {
+            assert!(env.contains(&(name.as_ref(), None)), "{name}");
         }
     }
 
