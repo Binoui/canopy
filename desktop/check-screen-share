@@ -467,7 +467,8 @@ def portal_service(address, choice_path):
             request = Request(sender, options)
             path = f"{root}/session/{sender[1:].replace('.', '_')}/{options['session_handle_token']}"
             self.sessions[path] = Session(name, path)
-            GLib.timeout_add(10, request.answer, 0, {"session_handle": path})
+            if choice().get("hold") != "create":
+                GLib.timeout_add(10, request.answer, 0, {"session_handle": path})
             return request.path
 
         @dbus.service.method(cast, in_signature="oa{sv}", out_signature="o", sender_keyword="sender")
@@ -475,7 +476,8 @@ def portal_service(address, choice_path):
             assert session in self.sessions and not {"persist_mode", "restore_token"} & set(options), options
             say("sources", types=int(options["types"]), multiple=bool(options["multiple"]))
             request = Request(sender, options)
-            GLib.timeout_add(10, request.answer, 0, {})
+            if choice().get("hold") != "select":
+                GLib.timeout_add(10, request.answer, 0, {})
             return request.path
 
         @dbus.service.method(cast, in_signature="osa{sv}", out_signature="o", sender_keyword="sender")
@@ -486,6 +488,8 @@ def portal_service(address, choice_path):
             if answer["status"] is not None:
                 details = dbus.Dictionary({"source_type": dbus.UInt32(2),
                                            "size": dbus.Struct((800, 400), signature="ii")}, signature="sv")
+                if "serial" in answer:
+                    details["pipewire-serial"] = dbus.UInt64(answer["serial"])
                 streams = [dbus.Struct((dbus.UInt32(node), details), signature="ua{sv}") for node in answer["nodes"]]
                 results = {"streams": dbus.Array(streams, signature="(ua{sv})")} if streams else {}
                 GLib.timeout_add(int(answer.get("delay", .2) * 1000), request.answer, answer["status"], results)
@@ -493,12 +497,15 @@ def portal_service(address, choice_path):
                 GLib.timeout_add(int(answer["revoke"] * 1000), self.sessions[session].Closed, {})
             return request.path
 
-        @dbus.service.method(cast, in_signature="oa{sv}", out_signature="h")
-        def OpenPipeWireRemote(self, session, options):
+        @dbus.service.method(cast, in_signature="oa{sv}", out_signature="h", async_callbacks=("reply", "error"))
+        def OpenPipeWireRemote(self, session, options, reply, error):
             assert session in self.sessions
-            remote = socket.socket(socket.AF_UNIX)
-            remote.connect(choice()["pipewire"])
-            return dbus.types.UnixFd(remote.detach())
+            if choice().get("hold") == "remote":
+                say("opening")
+                return
+            with socket.socket(socket.AF_UNIX) as remote:
+                remote.connect(choice()["pipewire"])
+                reply(dbus.types.UnixFd(remote.fileno()))
 
     Portal(name, root)
     say("ready")
@@ -546,7 +553,14 @@ class Desktop(Events):
                    f"stream-properties={properties}")
         return until(lambda: self.nodes().get(name), f"the {name} source")
 
-    def nodes(self):
+    def fresh_source(self):
+        if "chosen" in self.processes:
+            self.stop("chosen")
+        until(lambda: "chosen" not in self.nodes(), "the previous test source to close")
+        self.chosen = self.source("chosen")
+        return self.chosen
+
+    def nodes(self, serial=False):
         result = subprocess.run(["pw-dump", "-r", self.remote], capture_output=True, text=True)
         try:
             objects, _ = json.JSONDecoder().raw_decode(result.stdout.lstrip())
@@ -556,7 +570,7 @@ class Desktop(Events):
         for item in objects:
             properties = (item.get("info") or {}).get("props") or {}
             if item["type"].endswith("Node") and "node.name" in properties:
-                found[properties["node.name"]] = item["id"]
+                found[properties["node.name"]] = properties["object.serial"] if serial else item["id"]
         return found
 
     def answer(self, status, *nodes, **details):
@@ -622,13 +636,18 @@ def reader_test(binary, desk, frames=10_000):
 
     def read():
         for line in process.stdout:
-            if found := re.search(r"(format|colours|end) (.+)", line):
+            if found := re.search(r"(format|colours|still|end) (.+)", line):
                 lines.append(found.groups())
 
     Thread(target=read, daemon=True).start()
 
     def value(name, seconds=15):
-        return until(lambda: next((text for key, text in lines if key == name), None), name, seconds)
+        def received():
+            for key, text in lines:
+                if key == name:
+                    return text
+                assert key != "end", f"Reader ended before {name}: {text}"
+        return until(received, name, seconds)
 
     value.process = process
     return value
@@ -639,6 +658,10 @@ def check_reader():
                             "--message-format=json"], cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
     binary = next(item["executable"] for item in map(json.loads, build.stdout.splitlines())
                   if item.get("executable") and item["target"]["name"] == "canopy" and item["profile"]["test"])
+    exercise_reader(binary)
+
+
+def exercise_reader(binary):
     cache = ROOT / ".cache"
     cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache, prefix="s-") as folder, desktop(Path(folder)) as desk:
@@ -680,34 +703,61 @@ def check_reader():
             desk.expect("closed")
         print("PASS Cancel, denial and anything but one source end without reading a frame")
 
+        for stage in ("create", "select"):
+            desk.answer(None, hold=stage)
+            value = reader_test(binary, desk, frames=0)
+            if stage == "select":
+                desk.expect("sources")
+            finish(value, "Stopped")
+            desk.expect("dismissed")
+            desk.expect("closed")
         desk.answer(None)
         _, end = run("Stopped", frames=0)
         end()
         desk.expect("dismissed")
         desk.expect("closed")
-        print("PASS Leaving while the picker is open dismisses it")
+        desk.answer(0, desk.chosen, hold="remote")
+        _, end = run("Stopped", frames=0)
+        desk.expect("opening")
+        end()
+        desk.expect("closed")
+        print("PASS Cancellation closes the session during creation, selection, start and remote opening")
 
         desk.answer(None, revoke=.3)
         _, end = run("SourceClosed")
         end()
         desk.expect("dismissed")
-        desk.answer(0, desk.chosen, revoke=7)
+        desk.answer(0, desk.fresh_source(), revoke=12)
         _, end = run("SourceClosed", shared=True)
         end()
         print("PASS The desktop can withdraw a pending or live share")
 
-        desk.answer(0, desk.chosen)
-        _, end = run("SourceClosed", shared=True)
+        desk.answer(0, desk.fresh_source(), serial=desk.nodes(serial=True)["chosen"])
+        value, end = run("SourceClosed", shared=True)
+        producer, = [pid for pid in children(desk.processes["chosen"].pid)
+                     if Path(f"/proc/{pid}/exe").resolve().name == "gst-launch-1.0"]
+        os.kill(producer, signal.SIGSTOP)
+        try:
+            same(value("still", 22), '{"green", "red"}')
+        finally:
+            os.kill(producer, signal.SIGCONT)
+        print("PASS A paused serial-selected source keeps delivering its own frames")
         desk.stop("chosen")
         end()
         desk.expect("closed")
+        desk.fresh_source()
         print("PASS Losing the chosen source ends the share without moving to another source")
 
+        desk.answer(0, desk.chosen)
+        value, _ = run("", shared=True)
+        desk.close_portal()
+        finish(value, 'Unavailable("The screen sharing service stopped")')
+        desk.open_portal(desk.address)
         desk.answer(None)
         value, _ = run("")
         desk.close_portal()
-        same(value("end"), 'Unavailable("The screen sharing service stopped")')
-        print("PASS Losing the portal ends a pending request")
+        finish(value, 'Unavailable("The screen sharing service stopped")')
+        print("PASS Losing the portal ends a live share or a pending request")
     print("The picker was simulated. PipeWire, WirePlumber and the GStreamer reader were real and private.")
 
 
@@ -778,7 +828,7 @@ def check_window(run):
     def share(path=None):
         if path:
             visit(path)
-        choose(desk.chosen)
+        choose(desk.fresh_source())
         page(f"Live {turn} video window green+red green+red")
         return until(stop_button, "the Stop button")
 
@@ -850,7 +900,6 @@ def check_window(run):
                 share("/share")
                 desk.stop("chosen")
                 ended("Ended")
-                desk.chosen = desk.source("chosen")
                 share()
                 for child in running(app, "--canopy"):
                     os.kill(child, signal.SIGKILL)

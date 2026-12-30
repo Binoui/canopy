@@ -71,7 +71,13 @@ impl Format {
     }
 }
 
-pub(super) fn reader(remote: OwnedFd, node: u32, format: Format) -> Command {
+#[derive(Debug, PartialEq)]
+pub(super) enum Target {
+    Node(u32),
+    Serial(u64),
+}
+
+pub(super) fn reader(remote: OwnedFd, target: Target, format: Format) -> Command {
     let Format {
         width,
         height,
@@ -80,7 +86,10 @@ pub(super) fn reader(remote: OwnedFd, node: u32, format: Format) -> Command {
     let mut command = Command::new("gst-launch-1.0");
     command
         .args(["-q", "pipewiresrc", "fd=0", "do-timestamp=true", "keepalive-time=1000"])
-        .arg(format!("path={node}"))
+        .arg(match target {
+            Target::Node(node) => format!("path={node}"),
+            Target::Serial(serial) => format!("target-object={serial}"),
+        })
         .arg("stream-properties=props,node.dont-reconnect=true,node.dont-fallback=true")
         .args(["!", "queue", "leaky=downstream", "max-size-buffers=2"])
         .args(["!", "videorate", "drop-only=true", &format!("max-rate={frame_rate}")])
@@ -308,7 +317,7 @@ pub(super) mod tests {
     #[test]
     fn the_reader_sees_only_the_given_remote_and_node() {
         let file = tempfile::tempfile().unwrap();
-        let command = reader(file.into(), 42, SMALL);
+        let command = reader(file.into(), Target::Node(42), SMALL);
         let args: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_str().unwrap())

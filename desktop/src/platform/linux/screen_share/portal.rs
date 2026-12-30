@@ -1,7 +1,7 @@
-use super::state::Surface;
+use super::{state::Surface, stream::Target};
 use async_channel::Receiver;
 use futures_lite::{FutureExt, StreamExt};
-use std::{collections::HashMap, future::Future, os::fd::OwnedFd, time::Duration};
+use std::{cell::Cell, collections::HashMap, future::Future, os::fd::OwnedFd, time::Duration};
 use zbus::{
     Connection, Proxy,
     connection::Builder,
@@ -21,13 +21,17 @@ const PATIENCE: Duration = Duration::from_secs(300);
 const STARTUP: Duration = Duration::from_secs(15);
 
 type Properties = HashMap<String, OwnedValue>;
-type Source = (u32, Option<(i32, i32)>, Surface);
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Source {
+    pub target: Target,
+    pub size: Option<(i32, i32)>,
+    pub surface: Surface,
+}
 
 pub(super) struct Choice {
     pub remote: OwnedFd,
-    pub node: u32,
-    pub size: Option<(i32, i32)>,
-    pub surface: Surface,
+    pub source: Source,
 }
 
 pub(super) enum Begin {
@@ -83,6 +87,7 @@ struct Portal {
     service: Proxy<'static>,
     owner: String,
     sender: String,
+    pending: Cell<Option<&'static str>>,
 }
 
 impl Portal {
@@ -110,6 +115,7 @@ impl Portal {
             bus,
             owner,
             sender,
+            pending: Cell::new(None),
         })
     }
 
@@ -128,7 +134,7 @@ impl Portal {
     async fn ask<B: serde::Serialize + DynamicType>(
         &self,
         method: &str,
-        token: &str,
+        token: &'static str,
         body: &B,
     ) -> Result<Properties, End> {
         let path = self.request(token);
@@ -136,6 +142,7 @@ impl Portal {
             .object(path.clone(), "org.freedesktop.portal.Request")
             .await?;
         let mut responses = request.receive_signal("Response").await?;
+        self.pending.set(Some(token));
         let handle: OwnedObjectPath = self.service.call(method, body).await?;
         if handle.as_str() != path {
             return unavailable("Unexpected portal request");
@@ -143,6 +150,7 @@ impl Portal {
         let Some(response) = responses.next().await else {
             return unavailable("No portal response");
         };
+        self.pending.set(None);
         match response.body().deserialize()? {
             (0, results) => Ok(results),
             (1u32, _) => Err(End::Cancelled),
@@ -184,7 +192,7 @@ impl Portal {
             self.ask("Start", PICKER, &(&session, parent, options)),
         )
         .await?;
-        let (node, size, surface) = stream(results)?;
+        let source = stream(results, types)?;
         let remote: zvariant::OwnedFd = self
             .service
             .call(
@@ -194,9 +202,7 @@ impl Portal {
             .await?;
         Ok(Choice {
             remote: remote.into(),
-            node,
-            size,
-            surface,
+            source,
         })
     }
 
@@ -219,19 +225,25 @@ impl Portal {
         Ok(())
     }
 
-    async fn close(&self) {
-        for (path, interface) in [
-            (self.request(PICKER), "org.freedesktop.portal.Request"),
-            (self.session(), "org.freedesktop.portal.Session"),
-        ] {
-            if let Ok(object) = self.object(path, interface).await {
-                let _ = object.call_noreply("Close", &()).await;
-            }
+    async fn close(self) {
+        if let Some(token) = self.pending.get()
+            && let Ok(request) = self
+                .object(self.request(token), "org.freedesktop.portal.Request")
+                .await
+        {
+            let _ = request.call_noreply("Close", &()).await;
         }
+        if let Ok(session) = self
+            .object(self.session(), "org.freedesktop.portal.Session")
+            .await
+        {
+            let _ = session.call_noreply("Close", &()).await;
+        }
+        let _ = self.bus.close().await;
     }
 }
 
-fn stream(results: Properties) -> Result<Source, End> {
+fn stream(results: Properties, types: u32) -> Result<Source, End> {
     let Some(Value::Array(streams)) = results.get("streams").map(|value| &**value) else {
         return unavailable("The system picker returned no source");
     };
@@ -241,13 +253,28 @@ fn stream(results: Properties) -> Result<Source, End> {
     let [Value::U32(node), Value::Dict(details)] = stream.fields() else {
         return unavailable("The system picker returned an invalid source");
     };
+    if *node == 0 || *node == u32::MAX {
+        return unavailable("The system picker returned an invalid node");
+    }
     let surface = match details.get::<&str, u32>(&"source_type")? {
-        None | Some(SCREEN) => Surface::Screen,
-        Some(WINDOW) => Surface::Window,
-        Some(_) => return unavailable("The system picker returned an unsupported source"),
+        Some(SCREEN) if types & SCREEN != 0 => Surface::Screen,
+        Some(WINDOW) if types & WINDOW != 0 => Surface::Window,
+        _ => return unavailable("The system picker returned an unsupported source"),
     };
-    let size = details.get::<&str, (i32, i32)>(&"size").ok().flatten();
-    Ok((*node, size, surface))
+    let target = match details.get::<&str, u64>(&"pipewire-serial")? {
+        Some(0 | u64::MAX) => return unavailable("The system picker returned an invalid serial"),
+        Some(serial) => Target::Serial(serial),
+        None => Target::Node(*node),
+    };
+    let size = details.get::<&str, (i32, i32)>(&"size")?;
+    if size.is_some_and(|(width, height)| width <= 0 || height <= 0) {
+        return unavailable("The system picker returned an invalid size");
+    }
+    Ok(Source {
+        target,
+        size,
+        surface,
+    })
 }
 
 pub(super) async fn share(
@@ -298,7 +325,11 @@ pub(super) async fn share(
                 portal.create(),
             )
             .await?;
-            match begin(portal.pick(parent).await?) {
+            let choice = portal.pick(parent).await?;
+            if stopped.is_closed() {
+                return Err(End::Stopped);
+            }
+            match begin(choice) {
                 Begin::Stale => Err(End::Stopped),
                 Begin::Failed(reason) => Err(End::Unavailable(reason)),
                 Begin::Sharing(ended) => {
@@ -331,21 +362,39 @@ mod tests {
                 ("size", Value::from((800, 600))),
             ])
         };
+        let mut screen = details(SCREEN);
+        screen.insert("pipewire-serial", Value::from(123u64));
         assert_eq!(
-            stream(results(vec![(42, details(WINDOW))])),
-            Ok((42, Some((800, 600)), Surface::Window))
+            stream(results(vec![(42, screen)]), SCREEN).unwrap().target,
+            Target::Serial(123)
         );
         assert_eq!(
-            stream(results(vec![(7, HashMap::new())])),
-            Ok((7, None, Surface::Screen))
+            stream(results(vec![(42, details(WINDOW))]), WINDOW),
+            Ok(Source {
+                target: Target::Node(42),
+                size: Some((800, 600)),
+                surface: Surface::Window
+            })
         );
+        assert!(stream(results(vec![(42, details(WINDOW))]), SCREEN).is_err());
+        for invalid in [Value::from(0u64), Value::from(u64::MAX), Value::from("13")] {
+            let mut fields = details(SCREEN);
+            fields.insert("pipewire-serial", invalid);
+            assert!(stream(results(vec![(42, fields)]), SCREEN).is_err());
+        }
         for bad in [
             results(vec![]),
+            results(vec![(7, HashMap::new())]),
+            results(vec![(0, details(SCREEN))]),
+            results(vec![(u32::MAX, details(WINDOW))]),
             results(vec![(1, details(SCREEN)), (2, details(WINDOW))]),
             results(vec![(1, details(4))]),
             Properties::new(),
         ] {
-            assert!(matches!(stream(bad), Err(End::Unavailable(_))));
+            assert!(matches!(
+                stream(bad, SCREEN | WINDOW),
+                Err(End::Unavailable(_))
+            ));
         }
     }
 }

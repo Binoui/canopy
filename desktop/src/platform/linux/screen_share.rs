@@ -125,9 +125,9 @@ impl Shell {
         };
         let helper = &run.share_socket;
         let mut started = None;
-        let opened = self.shares.start(job, choice.surface, |limits| {
-            let format = Format::fit(limits, choice.size)?;
-            let mut reader = stream::reader(choice.remote, choice.node, format);
+        let opened = self.shares.start(job, choice.source.surface, |limits| {
+            let format = Format::fit(limits, choice.source.size)?;
+            let mut reader = stream::reader(choice.remote, choice.source.target, format);
             let (stream, ended) = Stream::open(&mut reader, format, helper, job.id)?;
             started = Some((format, ended));
             Ok::<_, io::Error>(stream)
@@ -136,7 +136,7 @@ impl Shell {
             (Some(Ok(())), Some((format, ended))) => {
                 let details = serde_json::json!({
                     "format": format,
-                    "surface": match choice.surface {
+                    "surface": match choice.source.surface {
                         Surface::Screen => "monitor",
                         Surface::Window => "window",
                     },
@@ -256,25 +256,29 @@ mod tests {
             });
         }
         let begin = |choice: Choice| {
-            let format = Format::fit(r#"{"width":640}"#, choice.size).unwrap();
-            let mut reader = stream::reader(choice.remote, choice.node, format);
+            let format = Format::fit(r#"{"width":640}"#, choice.source.size).unwrap();
+            let mut reader = stream::reader(choice.remote, choice.source.target, format);
             match Stream::open(&mut reader, format, &helper, 1) {
                 Ok((stream, ended)) => {
                     let peer = Peer::accept(&host);
                     println!(
                         "format {}x{} {:?}",
-                        format.width, format.height, choice.surface
+                        format.width, format.height, choice.source.surface
                     );
+                    let stop = stop.clone();
                     std::thread::spawn(move || {
                         let mut seen = BTreeSet::new();
                         for count in 1.. {
-                            if peer.signal(Duration::from_secs(8)) != Some(1) {
+                            if peer.signal(Duration::from_secs(12)) != Some(1) {
                                 break;
                             }
                             seen.insert(colour(&peer));
                             peer.acknowledge();
                             if count == 20 {
                                 println!("colours {seen:?}");
+                            }
+                            if count == 36 {
+                                println!("still {seen:?}");
                             }
                             if count == limit {
                                 stop.close();
