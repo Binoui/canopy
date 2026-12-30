@@ -122,20 +122,27 @@ SHARE = """<!doctype html><title>Loading</title><style>
     }
     share.onclick = () => stream?.active ? (stream.getTracks()[0].stop(), document.title = 'Stopped ' + turn)
         : start({video: {width: {ideal: 640}}, audio: true})
-    let fullscreenAttempt = 0
-    function reportFullscreen() {
-        fetch('/fullscreen-state/' + fullscreenAttempt + '/' + Boolean(document.fullscreenElement))
+    let fullscreenAttempt = 0, settledAttempt = 0
+    function reportFullscreen(attempt, state = Boolean(document.fullscreenElement)) {
+        fetch('/fullscreen-state/' + attempt + '/' + state)
     }
-    more.onclick = async () => {
+    more.onclick = async event => {
         if (location.pathname === '/detached') {
             const seen = [await colours(local), await colours(remote)]
             if (stream.active) document.title = ['Docked', turn, ...seen].join(' ')
             return
         }
         if (location.pathname === '/fullscreen') {
-            ++fullscreenAttempt
-            try { await document.documentElement.requestFullscreen() } catch {}
-            reportFullscreen()
+            if (!event.isTrusted) return
+            const attempt = ++fullscreenAttempt
+            const request = document.documentElement.requestFullscreen()
+            reportFullscreen(attempt, 'trusted')
+            const outcome = await request.then(() => 'resolved', () => 'rejected')
+            reportFullscreen(attempt, outcome)
+            if (attempt === fullscreenAttempt) {
+                settledAttempt = attempt
+                reportFullscreen(attempt)
+            }
             return
         }
         if (location.pathname === '/camera') {
@@ -156,7 +163,7 @@ SHARE = """<!doctype html><title>Loading</title><style>
     next.onclick = () => location.href = '/plain'
     if (location.pathname === '/fullscreen') {
         document.onfullscreenchange = () => {
-            reportFullscreen()
+            if (settledAttempt === fullscreenAttempt) reportFullscreen(settledAttempt)
             if (document.fullscreenElement) document.title = 'Fullscreen ' + turn
             else if (!stream?.active && document.title.startsWith('Fullscreen')) document.title = 'Asking ' + turn
         }
@@ -381,6 +388,7 @@ class Helper(Events):
     def __init__(self, folder):
         super().__init__({"share", "shareend", "permission"})
         self.history = {}
+        self.fullscreen_entries = set()
         self.document = None
         (folder / "web").mkdir(mode=0o700)
         self.log = (folder / "helper.log").open("w+")
@@ -402,6 +410,8 @@ class Helper(Events):
                 event = json.loads(self.process.stdout.read(height))
                 if event["event"] == "title":
                     self.history.setdefault(event["document"], []).append(event["title"])
+                if event["event"] == "fullscreen" and event["fullscreen"]:
+                    self.fullscreen_entries.add(event["document"])
                 self.queue.put(event)
             else:
                 self.process.stdout.read(16 + width * height * 4)
@@ -467,9 +477,14 @@ def helper():
 
 
 def expect_fullscreen(states, attempt, active):
-    expected = f"/fullscreen-state/{attempt}/{str(active).lower()}"
+    prefix = f"/fullscreen-state/{attempt}/"
+
+    def complete():
+        settled = prefix + "resolved" in states or (not active and prefix + "rejected" in states)
+        return prefix + "trusted" in states and settled and prefix + str(active).lower() in states
+
     try:
-        until(lambda: expected in states, expected)
+        until(complete, f"trusted fullscreen attempt {attempt} to settle with fullscreen={active}")
     except AssertionError as error:
         raise AssertionError(f"{error}, DOM reports {states}") from None
     print(f"Fullscreen attempt {attempt}, DOM reports {states}")
@@ -498,6 +513,7 @@ def check_helper():
         page.reply(pending, "NotAllowedError")
         page.expect("shareend", id=pending["id"], failed=False)
         page.title("NotAllowedError 1")
+        assert document not in page.fullscreen_entries, "CEF asked the shell to hide consent"
         print("PASS A pending request exits DOM fullscreen without a window resize")
 
         document = page.load(origin + "/share")
@@ -1209,6 +1225,7 @@ def check_window(run):
                 click(main, 400, 560)
                 expect_fullscreen(fullscreen, 2, False)
                 page(f"Asking {turn}")
+                until(lambda: stop_button("picker-fullscreen"), "Cancel after fullscreen during selection")
                 drive("key", "Escape")
                 desk.expect("dismissed")
                 ended("NotAllowedError")
@@ -1225,6 +1242,7 @@ def check_window(run):
                 click(main, *button)
                 ended("Ended")
                 drive("key", "Escape")
+                expect_fullscreen(fullscreen, 3, False)
                 print("PASS The indicator stays above a fullscreen page")
 
                 share("/clones")
