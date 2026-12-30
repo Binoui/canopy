@@ -16,7 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,6 +32,8 @@ COUNT = """<script>
     onkeydown = onkeyup = e => { if (location.pathname === '/keys' && e.key === 'p') navigator.sendBeacon('/leaked-' + e.type) }
 </script>"""
 BEACONS = Queue()
+HELD = Queue()
+FETCHES = Queue()
 PAGES = {
     "/sheet": f"<title>Ready</title>{SHEET}<button class=screen onclick='window.print()'>Screen</button>{SHEETS}{COUNT}",
     "/other": f"<title>Other</title>{SHEET}<button class=screen onclick='window.print()'>Screen</button>{OTHERS}{COUNT}",
@@ -46,14 +48,25 @@ PAGES = {
                "<script>getSelection().selectAllChildren(chosen)</script>",
 }
 PAGES["/keys"] = PAGES["/sheet"]
+PAGES["/linked"] = PAGES["/sheet"].replace("Paper 1", "<a href='/private-link'>Paper 1</a>")
 PAGES["/step"] = PAGES["/sheet"].replace("window.print()", "location.replace(&quot;/after-range&quot;)")
-PAGES["/after-range"] = PAGES["/other"] + """<script>
+PAGES["/after-range"] = PAGES["/other"].replace("window.print()", "printHere(event)") + """<script>
     const id = crypto.randomUUID()
+    let action = 'shortcut'
+    function printHere(event) {
+        action = event.isTrusted ? 'button' : 'untrusted'
+        window.print()
+    }
     onload = () => {
-        requestAnimationFrame(() => requestAnimationFrame(() => navigator.sendBeacon('/painted/' + id)))
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            navigator.sendBeacon('/painted/' + id)
+            fetch('/hold/' + id, {cache: 'no-store'}).then(response => response.text())
+                .then(value => navigator.sendBeacon('/value/' + id + '/' + value))
+                .catch(() => navigator.sendBeacon('/error/' + id))
+        }))
         setTimeout(() => { if (!n) navigator.sendBeacon('/active/' + id) }, 11000)
     }
-    addEventListener('afterprint', () => navigator.sendBeacon('/printed/' + id))
+    addEventListener('afterprint', () => navigator.sendBeacon('/printed/' + id + '/' + action))
 </script>"""
 PAGES["/next"] = PAGES["/other"] + """<script>
     onload = () => requestAnimationFrame(() => requestAnimationFrame(() => navigator.sendBeacon('/next-painted')))
@@ -67,11 +80,23 @@ class Site(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        BEACONS.put(self.path)
+        queue = FETCHES if self.path.startswith(("/value/", "/error/")) else BEACONS
+        queue.put(self.path)
         self.send_response(204)
         self.end_headers()
 
     def do_GET(self):
+        if self.path.startswith("/hold/"):
+            document = self.path.removeprefix("/hold/")
+            release = Event()
+            HELD.put((document, release))
+            if not release.wait(30):
+                return self.send_error(408)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(f"green-tea-{document}".encode())
+            return
         page = PAGES.get(self.path)
         self.send_response(200 if page else 404)
         self.send_header("Content-Type", "text/html")
@@ -86,6 +111,8 @@ def serve():
         yield f"http://127.0.0.1:{site.server_port}"
         site.shutdown()
         assert BEACONS.empty(), BEACONS.get_nowait()
+        assert FETCHES.empty(), FETCHES.get_nowait()
+        assert HELD.empty()
 
 
 def until(ready, what, seconds=12):
@@ -463,6 +490,7 @@ def check_window(run):
         printed += 1
         page(f"Printed {printed}")
         same(list(incoming(app).iterdir()), [])
+        return submitted["file"]
 
     def opened():
         request = portal.expect("prepare", title="Canopy page", modal=True)
@@ -561,9 +589,36 @@ def check_window(run):
             finish(OTHER)
             print("PASS A stopped print service ends the dialog and the next print works")
 
-            for cancel, wait in ((True, True), (False, True), (False, False)):
+            visit(origin + "/linked", "Ready")
+            printed = 0
+            for ranges, words in (("2,0", "Paper 1 Paper 3"), ("0,0-1", "Paper 1 Paper 2"),
+                                  ("1-8,40-50", "Paper 2 Paper 3")):
+                portal.choose(settings={"print-pages": "ranges", "page-ranges": ranges})
+                drive("key", "ctrl+p")
+                opened()
+                path = finish((2, False, words))
+                assert b"private-link" not in subprocess.check_output(["pdfinfo", "-url", path])
+                assert subprocess.check_output(["pdfdetach", "-list", path]).startswith(b"0 ")
+                portal.quiet()
+            print("PASS Disjoint, overlapping and clipped ranges submit only the selected pages in document order")
+
+            portal.choose(settings={"print-pages": "ranges", "page-ranges": "40-50"})
+            drive("key", "ctrl+p")
+            opened()
+            ended()
+            portal.quiet()
+            keyboard("shot", "empty-range", "window")
+            portal.choose()
+            drive("key", "ctrl+p")
+            opened()
+            finish()
+            portal.quiet()
+            print("PASS An empty range submits nothing and the next print on the same page succeeds")
+
+            for answer, timing in (("Cancel", "late"), ("range", "late"), ("range", "paint"),
+                                   ("Cancel", "button"), ("range", "button")):
                 visit(origin + "/step", "Ready")
-                if cancel:
+                if answer == "Cancel":
                     portal.choose(prepare=1)
                 else:
                     portal.choose(settings={"print-pages": "ranges", "page-ranges": "40-50"})
@@ -575,22 +630,30 @@ def check_window(run):
                 painted = BEACONS.get(timeout=12)
                 assert painted.startswith("/painted/"), painted
                 document = painted.removeprefix("/painted/")
-                if wait:
-                    same(BEACONS.get(timeout=15), "/active/" + document)
-                    portal.quiet()
-                same(list(incoming(app).iterdir()), [])
-                answer = "Cancel" if cancel else "range 40-50"
-                when = "after 11 seconds" if wait else "at first paint"
-                print(f"PASS The replacement page is active {when} following {answer}")
-
-                printed = 0
-                portal.choose()
-                drive("key", "ctrl+p")
-                opened()
+                held, release = HELD.get(timeout=12)
+                try:
+                    same(held, document)
+                    if timing == "late":
+                        same(BEACONS.get(timeout=15), "/active/" + document)
+                        portal.quiet()
+                    same(list(incoming(app).iterdir()), [])
+                    print(f"PASS The replacement has an outstanding fetch after {answer} ({timing})")
+                    printed = 0
+                    portal.choose()
+                    if timing == "button":
+                        drive("click", "780", "390")
+                    else:
+                        drive("key", "ctrl+p")
+                    opened()
+                finally:
+                    release.set()
                 finish(OTHER)
-                same(BEACONS.get(timeout=12), "/printed/" + document)
+                action = "button" if timing == "button" else "shortcut"
+                same(BEACONS.get(timeout=12), f"/printed/{document}/{action}")
+                same(FETCHES.get(timeout=12), f"/value/{document}/green-tea-{document}")
                 portal.quiet()
-                print(f"PASS The first Ctrl+P after {answer} prints the replacement document exactly once")
+                assert HELD.empty() and FETCHES.empty() and BEACONS.empty()
+                print(f"PASS First {action} after {answer} prints the same live document once and preserves its fetch")
 
             visit(origin + "/automatic", "Returned")
             portal.quiet()
@@ -601,12 +664,15 @@ def check_window(run):
             print("PASS A timer and a redirected popup cannot open the dialog")
 
             visit(origin + "/opener", "Opener")
-            drive("click", "780", "390")
-            opened()
-            submitted = portal.expect("submit", links=0)
-            same(pdf(submitted["file"]), ALL)
-            receipt()
-            print("PASS A popup that prints and closes still submits its page")
+            for settings, expected in (({}, ALL), ({"print-pages": "ranges", "page-ranges": "1"}, (1, False, "Paper 2"))):
+                portal.choose(settings=settings)
+                drive("click", "780", "390")
+                opened()
+                submitted = portal.expect("submit", links=0)
+                same(pdf(submitted["file"]), expected)
+                receipt()
+                portal.quiet()
+            print("PASS A receipt popup can close after printing the whole document or a range")
 
             visit(origin + "/sheet", "Ready")
             printed = 0
