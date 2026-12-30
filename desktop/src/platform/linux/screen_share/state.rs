@@ -8,6 +8,7 @@ const ACTIVATION: Duration = Duration::from_secs(5);
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Owner {
     pub generation: u64,
+    pub window: WindowId,
     pub document: u32,
     pub origin: WebOrigin,
 }
@@ -31,9 +32,7 @@ pub(crate) enum Answer {
 }
 
 struct Gesture {
-    generation: u64,
-    document: u32,
-    window: WindowId,
+    owner: Owner,
     at: Instant,
 }
 
@@ -72,25 +71,20 @@ impl<S> Default for Shares<S> {
 }
 
 impl<S> Shares<S> {
-    pub fn activate(&mut self, generation: u64, document: u32, window: WindowId) {
+    pub fn activate(&mut self, owner: Owner) {
         self.gesture = Some(Gesture {
-            generation,
-            document,
-            window,
+            owner,
             at: Instant::now(),
         });
     }
 
     pub fn blur(&mut self, window: WindowId) {
-        self.gesture.take_if(|gesture| gesture.window == window);
+        self.gesture
+            .take_if(|gesture| gesture.owner.window == window);
     }
 
-    pub fn ask(&mut self, job: Job, window: WindowId, limits: String) -> bool {
-        let Some(gesture) = self.gesture.take_if(|gesture| {
-            gesture.generation == job.owner.generation
-                && gesture.document == job.owner.document
-                && gesture.window == window
-        }) else {
+    pub fn ask(&mut self, job: Job, limits: String) -> bool {
+        let Some(gesture) = self.gesture.take_if(|gesture| gesture.owner == job.owner) else {
             return false;
         };
         if gesture.at.elapsed() >= ACTIVATION || self.current.is_some() {
@@ -122,11 +116,11 @@ impl<S> Shares<S> {
         }
     }
 
-    pub fn choose(&mut self, id: u32) -> Option<(Job, Receiver<()>)> {
+    pub fn choose(&mut self, job: &Job) -> Option<(Job, Receiver<()>)> {
         let share = self
             .current
             .as_mut()
-            .filter(|share| share.job.id == id && matches!(share.phase, Phase::Asking { .. }))?;
+            .filter(|share| &share.job == job && matches!(share.phase, Phase::Asking { .. }))?;
         let (stop, stopped) = async_channel::bounded(1);
         share.phase = Phase::Choosing { stop };
         Some((share.job.clone(), stopped))
@@ -156,6 +150,13 @@ impl<S> Shares<S> {
         self.current
             .as_ref()
             .filter(|share| !matches!(share.phase, Phase::Sharing { .. }))
+            .map(|share| &share.job)
+    }
+
+    pub fn choosing(&self) -> Option<&Job> {
+        self.current
+            .as_ref()
+            .filter(|share| matches!(share.phase, Phase::Choosing { .. }))
             .map(|share| &share.job)
     }
 
@@ -196,6 +197,7 @@ mod tests {
         Job {
             owner: Owner {
                 generation: 1,
+                window: window(1),
                 document,
                 origin: WebOrigin::parse("https://meet.example").unwrap(),
             },
@@ -208,8 +210,8 @@ mod tests {
     }
 
     fn ask(shares: &mut Shares<Stream>, job: &Job) -> bool {
-        shares.activate(job.owner.generation, job.owner.document, window(1));
-        shares.ask(job.clone(), window(1), "{}".into())
+        shares.activate(job.owner.clone());
+        shares.ask(job.clone(), "{}".into())
     }
 
     fn open(shares: &mut Shares<Stream>, job: &Job, closed: &Rc<Cell<u32>>) -> bool {
@@ -222,22 +224,56 @@ mod tests {
     fn each_request_needs_its_own_recent_gesture_in_the_same_page_and_window() {
         let mut shares = Shares::<Stream>::default();
         let first = job(5, 1);
-        assert!(!shares.ask(first.clone(), window(1), String::new()));
+        assert!(!shares.ask(first.clone(), String::new()));
         for (generation, document, id) in [(2, 5, 1), (1, 6, 1), (1, 5, 2)] {
             shares.clear();
-            shares.activate(generation, document, window(id));
-            assert!(!shares.ask(first.clone(), window(1), String::new()));
+            shares.activate(Owner {
+                generation,
+                document,
+                window: window(id),
+                ..first.owner.clone()
+            });
+            assert!(!shares.ask(first.clone(), String::new()));
         }
-        shares.activate(1, 5, window(1));
+        shares.activate(first.owner.clone());
         shares.blur(window(2));
         shares.blur(window(1));
-        assert!(!shares.ask(first.clone(), window(1), String::new()));
-        shares.activate(1, 5, window(1));
+        assert!(!shares.ask(first.clone(), String::new()));
+        shares.activate(first.owner.clone());
         shares.gesture.as_mut().unwrap().at = Instant::now() - ACTIVATION;
-        assert!(!shares.ask(first.clone(), window(1), String::new()));
+        assert!(!shares.ask(first.clone(), String::new()));
         assert!(ask(&mut shares, &first));
         shares.end(|_| true);
-        assert!(!shares.ask(job(5, 2), window(1), String::new()));
+        assert!(!shares.ask(job(5, 2), String::new()));
+    }
+
+    #[test]
+    fn consent_cannot_move_to_another_window_or_site() {
+        let mut shares = Shares::<Stream>::default();
+        let first = job(5, 1);
+        for owner in [
+            Owner {
+                window: window(2),
+                ..first.owner.clone()
+            },
+            Owner {
+                origin: WebOrigin::parse("https://other.example").unwrap(),
+                ..first.owner.clone()
+            },
+        ] {
+            shares.clear();
+            shares.activate(owner.clone());
+            assert!(!shares.ask(first.clone(), "{}".into()));
+            assert!(ask(&mut shares, &first));
+            assert!(
+                shares
+                    .choose(&Job {
+                        owner,
+                        id: first.id
+                    })
+                    .is_none()
+            );
+        }
     }
 
     #[test]
@@ -248,10 +284,10 @@ mod tests {
         let other = job(6, 2);
         assert!(ask(&mut shares, &first));
         assert!(!ask(&mut shares, &other));
-        assert!(shares.choose(2).is_none());
-        let (chosen, stopped) = shares.choose(1).unwrap();
+        assert!(shares.choose(&other).is_none());
+        let (chosen, stopped) = shares.choose(&first).unwrap();
         assert_eq!(chosen, first);
-        assert!(shares.choose(1).is_none());
+        assert!(shares.choose(&first).is_none());
         assert!(!ask(&mut shares, &other));
         assert!(!stopped.is_closed());
         assert!(!open(&mut shares, &other, &closed));
@@ -269,7 +305,7 @@ mod tests {
         let first = job(5, 1);
         assert!(ask(&mut shares, &first));
         assert!(!open(&mut shares, &first, &closed));
-        let (_, stopped) = shares.choose(1).unwrap();
+        let (_, stopped) = shares.choose(&first).unwrap();
         assert_eq!(
             shares.end(|job| job.owner.document == 5),
             Some(first.clone())
@@ -278,9 +314,16 @@ mod tests {
         assert!(!open(&mut shares, &first, &closed));
         let retry = job(5, 2);
         assert!(ask(&mut shares, &retry));
-        let (_, stopped) = shares.choose(2).unwrap();
+        let (_, stopped) = shares.choose(&retry).unwrap();
         for stale in [
             first,
+            Job {
+                owner: Owner {
+                    window: window(2),
+                    ..retry.owner.clone()
+                },
+                ..retry.clone()
+            },
             Job {
                 owner: Owner {
                     generation: 2,
@@ -314,7 +357,7 @@ mod tests {
             closed.set(0);
             assert!(ask(&mut shares, &current));
             assert_eq!(shares.pending(), Some(&current));
-            let (_, stopped) = shares.choose(id).unwrap();
+            let (_, stopped) = shares.choose(&current).unwrap();
             assert_eq!(shares.pending(), Some(&current));
             assert!(open(&mut shares, &current, &closed));
             assert_eq!(shares.pending(), None);
@@ -337,7 +380,7 @@ mod tests {
         let mut shares = Shares::<Stream>::default();
         let first = job(5, 1);
         assert!(ask(&mut shares, &first));
-        let (_, stopped) = shares.choose(1).unwrap();
+        let (_, stopped) = shares.choose(&first).unwrap();
         let failed = shares.start(&first, Surface::Screen, |limits| Err(limits.to_owned()));
         assert_eq!(failed, Some(Err("{}".into())));
         assert_eq!(shares.sharing(), None);
@@ -356,7 +399,10 @@ mod tests {
         assert_eq!(shares.asking(), Some((&first, None)));
         shares.focus(Answer::Choose);
         assert_eq!(shares.asking(), Some((&first, Some(Answer::Choose))));
-        shares.choose(1).unwrap();
+        shares.choose(&first).unwrap();
         assert_eq!(shares.asking(), None);
+        assert_eq!(shares.choosing(), Some(&first));
+        shares.blur(window(1));
+        assert_eq!(shares.choosing(), Some(&first));
     }
 }

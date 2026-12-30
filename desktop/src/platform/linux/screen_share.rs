@@ -4,7 +4,6 @@ mod stream;
 
 use super::parent;
 use crate::app::{Mode, Shell};
-use canopy::address::WebOrigin;
 use canopy_desktop::page::AuthOwner;
 use gpui::{AnyWindowHandle, Context, Window};
 use portal::{Begin, Choice, End};
@@ -33,20 +32,35 @@ impl Shell {
             || !matches!(self.mode, Mode::Read)
             || self.page.generation != owner.generation
             || self.document != Some(owner.document)
-            || self.tree.location().and_then(Self::trusted_site).as_ref() != Some(&owner.origin)
+            || self.page_input() != Some(owner.document)
+            || self.focused_dialog().is_some()
+            || self.find_focused()
+            || self.permissions.prompting()
+            || self
+                .desktop_origin(owner.document, owner.origin.as_str())
+                .is_none()
         {
             return None;
         }
         self.auth_window(AuthOwner::Document(owner.document))
+            .filter(|window| window.window_id() == owner.window)
     }
 
     pub(in crate::app) fn activate_share(&mut self, document: u32, window: &Window) {
         let handle = window.window_handle();
         if window.is_window_active()
-            && self.auth_window(AuthOwner::Document(document)) == Some(handle)
+            && self.shares.pending().is_none()
+            && let Some(origin) = self.tree.location().and_then(Self::trusted_site)
         {
-            self.shares
-                .activate(self.page.generation, document, handle.window_id());
+            let owner = Owner {
+                generation: self.page.generation,
+                document,
+                window: handle.window_id(),
+                origin,
+            };
+            if self.share_window(&owner).is_some() {
+                self.shares.activate(owner);
+            }
         }
     }
 
@@ -63,21 +77,18 @@ impl Shell {
         limits: String,
         cx: &mut Context<Self>,
     ) {
-        let job = WebOrigin::parse(origin)
-            .filter(|site| site.as_str() == origin)
-            .map(|origin| Job {
-                owner: Owner {
-                    generation: self.page.generation,
-                    document,
-                    origin,
-                },
-                id,
-            });
-        let accepted = !self.permissions.prompting()
-            && job.is_some_and(|job| {
-                self.share_window(&job.owner)
-                    .is_some_and(|window| self.shares.ask(job, window.window_id(), limits))
-            });
+        let Some(window) = cx.active_window() else {
+            return self.reply_share(document, id, DENIED);
+        };
+        let accepted = self.desktop_origin(document, origin).is_some_and(|origin| {
+            let owner = Owner {
+                generation: self.page.generation,
+                document,
+                window: window.window_id(),
+                origin,
+            };
+            self.share_window(&owner).is_some() && self.shares.ask(Job { owner, id }, limits)
+        });
         if !accepted {
             return self.reply_share(document, id, DENIED);
         }
@@ -86,22 +97,44 @@ impl Shell {
         cx.notify();
     }
 
-    pub(in crate::app) fn share_answer(&mut self, id: u32, answer: Answer, cx: &mut Context<Self>) {
-        let Some((job, _)) = self.shares.asking().filter(|(job, _)| job.id == id) else {
+    pub(in crate::app) fn share_answer(
+        &mut self,
+        job: &Job,
+        answer: Answer,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .shares
+            .asking()
+            .is_none_or(|(current, _)| current != job)
+        {
             return;
-        };
+        }
         let window = self
             .share_window(&job.owner)
-            .filter(|_| answer == Answer::Choose);
+            .filter(|window| answer == Answer::Choose && Some(*window) == cx.active_window());
         let Some(window) = window else {
             return self.cancel_share();
         };
-        let Some((job, stopped)) = self.shares.choose(id) else {
+        let Some((job, stopped)) = self.shares.choose(job) else {
             return;
         };
         cx.spawn(async move |this, cx| {
             let identifier = parent::identify(window, cx).await;
+            if stopped.is_closed() {
+                return;
+            }
+            let focused = window
+                .update(cx, |_, win, _| win.is_window_active())
+                .unwrap_or(false);
+            let current = this
+                .update(cx, |shell, _| {
+                    shell.shares.choosing() == Some(&job)
+                        && shell.share_window(&job.owner) == Some(window)
+                })
+                .unwrap_or(false);
             let end = match &identifier {
+                _ if !focused || !current => End::Stopped,
                 Some(parent) => {
                     let begin = |choice| {
                         this.update(cx, |shell, cx| shell.share_started(&job, choice, cx))
@@ -117,7 +150,7 @@ impl Shell {
     }
 
     fn share_started(&mut self, job: &Job, choice: Choice, cx: &mut Context<Self>) -> Begin {
-        if self.shares.pending() != Some(job) || self.share_window(&job.owner).is_none() {
+        if self.shares.choosing() != Some(job) || self.share_window(&job.owner).is_none() {
             return Begin::Stale;
         }
         let Some(run) = self.page.run() else {
@@ -176,8 +209,8 @@ impl Shell {
         }
     }
 
-    pub(in crate::app) fn stop_share(&mut self, cx: &mut Context<Self>) {
-        self.end_share(|_| true);
+    pub(in crate::app) fn stop_share(&mut self, job: &Job, cx: &mut Context<Self>) {
+        self.end_share(|current| current == job);
         cx.notify();
     }
 
@@ -199,7 +232,7 @@ impl Shell {
             job.id == id && job.owner.document == document && job.owner.generation == generation
         });
         if ended.is_some() && failed {
-            self.notice("Screen sharing stopped because no picture arrived.".into());
+            self.notice("Screen sharing stopped because the video stream failed.".into());
         }
     }
 

@@ -221,8 +221,10 @@ class ScreenShare final : public CefBaseRefCounted {
             end("NotReadableError");
     }
 
+    bool pending() const { return share_ && !share_->stream; }
+
     void cancel() {
-        if (share_ && !share_->stream)
+        if (pending())
             end("NotAllowedError");
     }
 

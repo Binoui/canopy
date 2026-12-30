@@ -2452,6 +2452,9 @@ impl Shell {
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
         cx.notify();
+        if key == "escape" && self.shares.pending().is_some() {
+            return self.cancel_share();
+        }
         if key == "escape" && (self.cancel_web_drag() || self.cancel_resize()) {
             return;
         }

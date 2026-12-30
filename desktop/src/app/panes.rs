@@ -731,7 +731,16 @@ impl Shell {
             self.blur_keyboard();
             self.dialog_keys.remove("p");
             self.prints.blur(window.window_handle().window_id());
-            self.shares.blur(window.window_handle().window_id());
+            let id = window.window_handle().window_id();
+            self.shares.blur(id);
+            if self
+                .shares
+                .asking()
+                .is_some_and(|(job, _)| job.owner.window == id)
+            {
+                self.cancel_share();
+                cx.notify();
+            }
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();
             let dismissed = self.panes.menu.take().is_some() | self.menu.take().is_some();

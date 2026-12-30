@@ -14,9 +14,7 @@ impl Shell {
         let Some((job, focus)) = self.shares.asking() else {
             return false;
         };
-        let id = job.id;
         match event.keystroke.key.as_str() {
-            "escape" => self.cancel_share(),
             "tab" => self.shares.focus(match focus {
                 Some(Answer::Decline) => Answer::Choose,
                 Some(Answer::Choose) => Answer::Decline,
@@ -25,7 +23,7 @@ impl Shell {
             }),
             "enter" | "space" if !event.is_held => {
                 if let Some(answer) = focus {
-                    self.share_answer(id, answer, cx);
+                    self.share_answer(&job.clone(), answer, cx);
                 }
             }
             _ => return false,
@@ -36,9 +34,9 @@ impl Shell {
 
     fn share_prompt(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (job, focus) = self.shares.asking()?;
-        let id = job.id;
         let c = colors(cx);
         let mut choice = |name: &'static str, answer| {
+            let job = job.clone();
             labeled(
                 name,
                 name,
@@ -46,7 +44,7 @@ impl Shell {
                 focus == Some(answer),
                 cx,
                 move |s, cx| {
-                    s.share_answer(id, answer, cx);
+                    s.share_answer(&job, answer, cx);
                     cx.notify();
                 },
             )
@@ -59,7 +57,7 @@ impl Shell {
                 .top(px(BAR + 6.))
                 .right(px(HANG))
                 .w(px(350.))
-                .max_w_full()
+                .max_w(gpui::relative(0.94))
                 .p(px(14.))
                 .gap(px(8.))
                 .text_size(px(13.))
@@ -73,6 +71,7 @@ impl Shell {
                 .child("This site wants to see your screen. Pick one screen or window in the next dialog.")
                 .child(
                     row()
+                        .flex_wrap()
                         .gap(px(8.))
                         .justify_end()
                         .child(choice("Don’t share", Answer::Decline))
@@ -82,12 +81,17 @@ impl Shell {
     }
 
     pub(in crate::app) fn share_indicator(&self, top: f32, cx: &mut Context<Self>) -> Option<Div> {
-        let (job, surface) = self.shares.sharing()?;
-        let c = colors(cx);
-        let source = match surface {
-            Surface::Screen => "your screen",
-            Surface::Window => "a window",
+        let (job, status, action) = if let Some((job, surface)) = self.shares.sharing() {
+            let status = match surface {
+                Surface::Screen => "Sharing your screen",
+                Surface::Window => "Sharing a window",
+            };
+            (job, status, "Stop sharing")
+        } else {
+            (self.shares.choosing()?, "Choosing what to share", "Cancel")
         };
+        let job = job.clone();
+        let c = colors(cx);
         Some(
             row()
                 .absolute()
@@ -108,19 +112,24 @@ impl Shell {
                         .occlude()
                         .child(icon("capture", 15., c.danger))
                         .child(
-                            label(job.owner.origin.as_str().to_owned())
-                                .font_weight(FontWeight(550.)),
+                            stack()
+                                .line_height(px(16.))
+                                .child(
+                                    label(job.owner.origin.as_str().to_owned())
+                                        .text_ellipsis_start()
+                                        .font_weight(FontWeight(550.)),
+                                )
+                                .child(label(status)),
                         )
-                        .child(div().flex_shrink_0().child(format!("can see {source}")))
                         .child(
-                            clickable("stop-share", cx, Self::stop_share)
+                            clickable("stop-share", cx, move |s, cx| s.stop_share(&job, cx))
                                 .flex_shrink_0()
                                 .h(px(26.))
                                 .px(px(10.))
                                 .bg(rgb(c.danger))
                                 .text_color(rgb(c.bg))
                                 .font_weight(FontWeight(600.))
-                                .child("Stop sharing"),
+                                .child(action),
                         ),
                 ),
         )

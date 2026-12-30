@@ -86,7 +86,7 @@ class Permissions final : public CefPermissionHandler {
             if (kind.mask == mask)
                 name = kind.name;
         }
-        if (!foreground_ || !document_ || !name || pending_ || site.empty() || site != main_origin(browser)) {
+        if (!foreground_ || !document_ || !name || pending_ || share_->pending() || site.empty() || site != main_origin(browser)) {
             answer(!name ? CEF_PERMISSION_RESULT_DENY : CEF_PERMISSION_RESULT_DISMISS);
             return true;
         }
