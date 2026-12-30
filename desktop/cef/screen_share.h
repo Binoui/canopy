@@ -1,6 +1,7 @@
 #pragma once
 
 #include "navigation.h"
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
@@ -69,17 +70,46 @@ class ScreenShare final : public CefBaseRefCounted {
             const auto size = recvmsg(socket, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
             if (size < 0)
                 return nullptr;
-            auto rights = CMSG_FIRSTHDR(&message);
-            if (size != sizeof packet || !rights || rights->cmsg_len != CMSG_LEN(2 * sizeof(int)))
+            int files[2] = {-1, -1};
+            size_t count = 0;
+            bool valid = size == sizeof packet && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
+            for (auto *header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header)) {
+                if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
+                    valid = false;
+                    continue;
+                }
+                valid &= header->cmsg_len == CMSG_LEN(sizeof files);
+                for (size_t i = 0; CMSG_LEN((i + 1) * sizeof(int)) <= header->cmsg_len; ++i) {
+                    int fd;
+                    memcpy(&fd, CMSG_DATA(header) + i * sizeof(int), sizeof fd);
+                    if (count < 2)
+                        files[count++] = fd;
+                    else {
+                        close(fd);
+                        valid = false;
+                    }
+                }
+            }
+            if (!valid || count != 2) {
+                for (int file : files)
+                    if (file >= 0)
+                        close(file);
                 return nullptr;
-            int files[2];
-            memcpy(files, CMSG_DATA(rights), sizeof files);
+            }
             const auto [owner, width, height] = packet;
             const size_t bytes = size_t(width) * height * 3 / 2;
             struct stat info{};
             void *pixels = MAP_FAILED;
-            if (owner == uint32_t(id) && width && width <= 1920 && height && height <= 1080 &&
-                fstat(files[1], &info) == 0 && size_t(info.st_size) == bytes)
+            int type, domain;
+            socklen_t length = sizeof type;
+            const int seals = fcntl(files[1], F_GET_SEALS);
+            constexpr int required = F_SEAL_GROW | F_SEAL_SHRINK;
+            if (owner == uint32_t(id) && width >= 16 && width <= 1920 && width % 8 == 0 &&
+                height >= 4 && height <= 1080 && height % 2 == 0 &&
+                getsockopt(files[0], SOL_SOCKET, SO_DOMAIN, &domain, &length) == 0 && domain == AF_UNIX &&
+                getsockopt(files[0], SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_SEQPACKET &&
+                (fcntl(files[1], F_GETFL) & O_ACCMODE) == O_RDONLY && seals >= 0 && (seals & required) == required &&
+                fstat(files[1], &info) == 0 && S_ISREG(info.st_mode) && size_t(info.st_size) == bytes)
                 pixels = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, files[1], 0);
             close(files[1]);
             if (pixels != MAP_FAILED)
@@ -98,15 +128,21 @@ class ScreenShare final : public CefBaseRefCounted {
         if (turn != reads_ || !share_ || !share_->stream)
             return;
         auto &stream = *share_->stream;
+        if (!share_->frame->IsValid() || Clock::now() >= stream.deadline)
+            return end("NotReadableError", true);
         char signal;
-        const auto size = recv(stream.channel, &signal, sizeof signal, MSG_DONTWAIT);
+        const auto size = recv(stream.channel, &signal, sizeof signal, MSG_DONTWAIT | MSG_TRUNC);
         if (size == 0 || (size < 0 && errno != EAGAIN && errno != EINTR))
             return end("NotReadableError");
-        if (size > 0 && !stream.held) {
+        if (size > 0) {
+            if (size != 1 || signal != 1 || stream.held)
+                return end("NotReadableError", true);
+            auto bytes = CefBinaryValue::Create(stream.pixels, stream.size);
+            if (!bytes)
+                return end("NotReadableError", true);
             stream.held = true;
-            send(*share_, "screen", "", CefBinaryValue::Create(stream.pixels, stream.size));
-        } else if (!stream.held && Clock::now() > stream.deadline) {
-            return end("NotReadableError", true);
+            stream.deadline = Clock::now() + patience;
+            send(*share_, "screen", "", bytes);
         }
         schedule();
     }
@@ -136,8 +172,10 @@ class ScreenShare final : public CefBaseRefCounted {
 
     void request(CefRefPtr<CefFrame> frame, int document, const std::string &site, int receiver,
                  const CefString &limits, bool allowed) {
-        if (!allowed || !connected || share_ || limits.length() > 1024)
+        if (!allowed || receiver <= 0 || share_ || limits.length() > 1024)
             return send({0, document, receiver, frame, nullptr}, "screen", "NotAllowedError");
+        if (!connected)
+            return send({0, document, receiver, frame, nullptr}, "screen", "NotReadableError");
         static int next_id = 0;
         share_ = std::make_unique<Share>(++next_id, document, receiver, frame, nullptr);
         auto event = CefDictionaryValue::Create();
@@ -174,6 +212,8 @@ class ScreenShare final : public CefBaseRefCounted {
         auto stream = share_->stream.get();
         if (!stream || !stream->held)
             return;
+        if (Clock::now() >= stream->deadline)
+            return end("NotReadableError", true);
         stream->held = false;
         stream->deadline = Clock::now() + patience;
         const char ready = 1;

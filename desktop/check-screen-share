@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -86,10 +87,18 @@ SHARE = """<!doctype html><title>Ready</title><style>
         catch (error) { document.title = 'Second ' + error.name }
     }
     next.onclick = () => location.href = '/plain'
+    if (location.pathname === '/stall') {
+        const original = WritableStreamDefaultWriter.prototype.write
+        WritableStreamDefaultWriter.prototype.write = function() {
+            WritableStreamDefaultWriter.prototype.write = original
+            document.title = 'Held'
+            return new Promise(resolve => setTimeout(resolve, 14000))
+        }
+    }
     if (location.pathname === '/automatic') start()
 </script>"""
 PAGES = {
-    "/share": SHARE, "/fullscreen": SHARE, "/automatic": SHARE, "/policy": SHARE,
+    "/stall": SHARE, "/share": SHARE, "/fullscreen": SHARE, "/automatic": SHARE, "/policy": SHARE,
     "/plain": "<!doctype html><title>Plain</title>Plain",
     "/frame": "<!doctype html><title>Ready</title><style>body { margin: 0 } iframe { position: fixed; inset: 0; width: 100%;"
               "height: 100%; border: 0 }</style><iframe src=/framed allow=display-capture></iframe><script>"
@@ -191,9 +200,11 @@ class Stream:
         self.channel, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.channel.settimeout(5)
         self.pixels = width * height
-        self.buffer = os.memfd_create("fake-screen")
+        self.buffer = os.memfd_create("fake-screen", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
         os.ftruncate(self.buffer, self.pixels * 3 // 2)
-        socket.send_fds(helper.socket, [struct.pack("=III", share["id"], width, height)], [peer.fileno(), self.buffer])
+        fcntl.fcntl(self.buffer, fcntl.F_ADD_SEALS, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        with open(f"/proc/self/fd/{self.buffer}", "rb") as pixels:
+            socket.send_fds(helper.socket, [struct.pack("=III", share["id"], width, height)], [peer.fileno(), pixels.fileno()])
         peer.close()
         details = {"format": {"width": width, "height": height, "frameRate": 15}, "surface": "window"}
         helper.reply(share, "start " + json.dumps(details))
@@ -375,9 +386,18 @@ def check_helper():
         stream.ended()
         print("PASS A missing stream and a stream without pictures both fail and release the request")
 
+        document = page.load(origin + "/stall")
         page.click()
         stream = Stream(page, page.expect("share", document=document))
-        stream.play(page, live.format(3))
+        stream.channel.send(b"\1")
+        page.title("Held")
+        page.expect("shareend", seconds=16, document=document, failed=True)
+        page.title("NotReadableError 1")
+        stream.ended()
+        page.click()
+        stream = Stream(page, page.expect("share", document=document))
+        stream.play(page, live.format(2))
+        print("PASS A blocked first write times out and the same page can immediately share again")
         for child in running(page.process.pid, "--type=renderer"):
             os.kill(child, signal.SIGKILL)
         page.expect("shareend", document=document)

@@ -2,7 +2,7 @@ use crate::app::platform::capture::owned_process;
 use async_channel::{Receiver, Sender};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
-    fs::{MemfdFlags, memfd_create},
+    fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create},
     net::{
         AddressFamily, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown,
         SocketFlags, SocketType, recv, send, sendmsg, shutdown, socketpair,
@@ -14,10 +14,10 @@ use std::{
     io::{self, IoSlice, Read},
     mem::MaybeUninit,
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::{fs::FileExt, net::UnixDatagram},
     },
-    process::{Child, ChildStderr, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -27,8 +27,7 @@ const MAX_HEIGHT: u32 = 1080;
 const UNPADDED_ROW_STEP: u32 = 8;
 const DEFAULT_RATE: u32 = 15;
 const MAX_RATE: u32 = 30;
-const REPEAT: Duration = Duration::from_secs(1);
-const LOST: &[u8] = b"got stream state unconnected";
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -80,11 +79,11 @@ pub(super) fn reader(remote: OwnedFd, node: u32, format: Format) -> Command {
     } = format;
     let mut command = Command::new("gst-launch-1.0");
     command
-        .args(["-q", "pipewiresrc", "fd=0", "do-timestamp=true"])
+        .args(["-q", "pipewiresrc", "fd=0", "do-timestamp=true", "keepalive-time=1000"])
         .arg(format!("path={node}"))
         .arg("stream-properties=props,node.dont-reconnect=true,node.dont-fallback=true")
         .args(["!", "queue", "leaky=downstream", "max-size-buffers=2"])
-        .args(["!", "videorate", &format!("max-rate={frame_rate}")])
+        .args(["!", "videorate", "drop-only=true", &format!("max-rate={frame_rate}")])
         .args(["!", "videoconvert", "!", "videoscale", "add-borders=true"])
         .args([
             "!",
@@ -94,8 +93,8 @@ pub(super) fn reader(remote: OwnedFd, node: u32, format: Format) -> Command {
         ])
         .args(["!", "fdsink", "fd=1", "sync=false"])
         .env("PIPEWIRE_REMOTE", "/nonexistent")
-        .env("GST_DEBUG", "pipewiresrc:5")
-        .env("GST_DEBUG_NO_COLOR", "1")
+        .env("PIPEWIRE_RUNTIME_DIR", "/nonexistent")
+        .env_remove("GST_DEBUG")
         .env_remove("GST_DEBUG_FILE")
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .env_remove("DISPLAY")
@@ -124,26 +123,43 @@ impl Stream {
         helper: &UnixDatagram,
         id: u32,
     ) -> io::Result<(Self, Receiver<()>)> {
-        let buffer = File::from(memfd_create("canopy-screen", MemfdFlags::CLOEXEC)?);
+        Self::open_with_timeout(command, format, helper, id, TIMEOUT)
+    }
+
+    fn open_with_timeout(
+        command: &mut Command,
+        format: Format,
+        helper: &UnixDatagram,
+        id: u32,
+        timeout: Duration,
+    ) -> io::Result<(Self, Receiver<()>)> {
+        let buffer = File::from(memfd_create(
+            "canopy-screen",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )?);
         buffer.set_len(format.bytes() as u64)?;
+        fcntl_add_seals(
+            &buffer,
+            SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+        )?;
+        let pixels = File::open(format!("/proc/self/fd/{}", buffer.as_raw_fd()))?;
         let (channel, peer) = socketpair(
             AddressFamily::UNIX,
             SocketType::SEQPACKET,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
             None,
         )?;
-        let mut child = owned_process(command.stderr(Stdio::piped()))?;
+        let mut child = owned_process(command.stderr(Stdio::null()))?;
         let output = child.stdout.take().unwrap();
-        let log = child.stderr.take().unwrap();
         let stream = Self { child, channel };
-        hand_over(helper, id, format, &peer, &buffer)?;
+        hand_over(helper, id, format, &peer, &pixels)?;
         let channel = stream.channel.try_clone()?;
         let (ended, end) = async_channel::bounded(1);
         thread::Builder::new()
             .name("screen-share".into())
             .spawn(move || {
                 let _ended: Sender<()> = ended;
-                if let Err(error) = pump(output, log, &channel, &buffer, format.bytes()) {
+                if let Err(error) = pump(output, &channel, &buffer, format.bytes(), timeout) {
                     eprintln!("Screen sharing stopped ({error})");
                 }
                 let _ = shutdown(&channel, Shutdown::Both);
@@ -175,22 +191,28 @@ fn hand_over(
 
 fn pump(
     mut output: ChildStdout,
-    mut log: ChildStderr,
     channel: &OwnedFd,
     buffer: &File,
     size: usize,
+    timeout: Duration,
 ) -> io::Result<()> {
     let mut incoming = vec![0; size];
     let mut latest = vec![0; size];
-    let mut line = Vec::new();
-    let (mut filled, mut fresh, mut ready) = (0, false, true);
-    let mut sent: Option<Instant> = None;
-    let wait = Timespec::try_from(REPEAT).unwrap();
+    let (mut filled, mut fresh) = (0, false);
+    let mut source = Instant::now() + timeout;
+    let mut held = None;
     loop {
-        let [frames, messages, replies] = {
+        let deadline = source.min(held.unwrap_or(source));
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "screen sharing stalled",
+            ));
+        };
+        let wait = Timespec::try_from(left).unwrap();
+        let [frames, replies] = {
             let mut fds = [
                 PollFd::new(&output, PollFlags::IN),
-                PollFd::new(&log, PollFlags::IN),
                 PollFd::new(channel, PollFlags::IN),
             ];
             match poll(&mut fds, Some(&wait)) {
@@ -199,23 +221,18 @@ fn pump(
             };
             fds.map(|fd| !fd.revents().is_empty())
         };
+        if Instant::now() >= deadline {
+            continue;
+        }
         if replies {
             let mut reply = [0; 1];
-            match recv(channel, &mut reply, RecvFlags::DONTWAIT) {
+            match recv(channel, &mut reply, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
                 Ok((0, _)) | Err(rustix::io::Errno::CONNRESET) => return Ok(()),
-                Ok(_) => ready = true,
+                Ok((1, 1)) if reply == [1] && held.is_some() => held = None,
+                Ok(_) => return Err(io::Error::other("invalid frame acknowledgement")),
                 Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
-        }
-        if messages {
-            let mut chunk = [0; 4096];
-            let read = log.read(&mut chunk)?;
-            line.extend_from_slice(&chunk[..read]);
-            if read == 0 || line.windows(LOST.len()).any(|text| text == LOST) {
-                return Err(io::Error::other("the shared source closed"));
-            }
-            line.drain(..line.len().saturating_sub(LOST.len()));
         }
         if frames {
             let read = output.read(&mut incoming[filled..])?;
@@ -226,16 +243,18 @@ fn pump(
             if filled == size {
                 std::mem::swap(&mut incoming, &mut latest);
                 (filled, fresh) = (0, true);
+                source = Instant::now() + timeout;
             }
         }
-        if ready && (fresh || sent.is_some_and(|at| at.elapsed() >= REPEAT)) {
+        if held.is_none() && fresh {
             buffer.write_all_at(&latest, 0)?;
             match send(channel, &[1], SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
                 Ok(_) => {}
                 Err(rustix::io::Errno::PIPE | rustix::io::Errno::CONNRESET) => return Ok(()),
                 Err(error) => return Err(error.into()),
             }
-            (ready, fresh, sent) = (false, false, Some(Instant::now()));
+            held = Some(Instant::now() + timeout);
+            fresh = false;
         }
     }
 }
@@ -301,6 +320,10 @@ pub(super) mod tests {
         );
         let env: Vec<_> = command.get_envs().collect();
         assert!(env.contains(&("PIPEWIRE_REMOTE".as_ref(), Some("/nonexistent".as_ref()))));
+        assert!(env.contains(&(
+            "PIPEWIRE_RUNTIME_DIR".as_ref(),
+            Some("/nonexistent".as_ref())
+        )));
         for name in ["DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY"] {
             assert!(env.contains(&(name.as_ref(), None)));
         }
@@ -365,7 +388,9 @@ pub(super) mod tests {
         let script = format!("f() {{ head -c 96 /dev/zero | tr '\\0' \"$1\"; }}; {script}");
         let mut command = Command::new("sh");
         command.args(["-c", &script]).stdin(Stdio::null());
-        let (stream, ended) = Stream::open(&mut command, SMALL, &host, 7).unwrap();
+        let (stream, ended) =
+            Stream::open_with_timeout(&mut command, SMALL, &host, 7, Duration::from_secs(2))
+                .unwrap();
         let peer = Peer::accept(&helper);
         assert_eq!(
             peer.header,
@@ -378,6 +403,7 @@ pub(super) mod tests {
     fn a_slow_page_gets_whole_recent_frames_one_at_a_time() {
         let (_stream, ended, peer) =
             shell("for n in a b c d e f g h; do f $n; sleep .02; done; sleep 20");
+        assert!(peer.buffer.write_all_at(b"x", 0).is_err());
         assert_eq!(peer.frame(), b'a');
         assert_eq!(peer.signal(Duration::from_millis(400)), None);
         peer.acknowledge();
@@ -387,11 +413,24 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_still_source_repeats_its_frame_until_it_changes() {
-        let (_stream, _ended, peer) = shell("f a; sleep 1.5; f b; sleep 20");
-        for expected in *b"aab" {
-            assert_eq!(peer.frame(), expected);
-            peer.acknowledge();
+    fn missing_frames_and_unacknowledged_frames_expire_and_allow_retry() {
+        for (script, acknowledge) in [
+            ("exec sleep 20", None),
+            ("f a; exec sleep 20", Some(true)),
+            ("while true; do f a; sleep .2; done", Some(false)),
+        ] {
+            let (stream, ended, peer) = shell(script);
+            if let Some(acknowledge) = acknowledge {
+                assert_eq!(peer.frame(), b'a');
+                if acknowledge {
+                    peer.acknowledge();
+                }
+            }
+            assert_eq!(peer.signal(Duration::from_secs(4)), Some(0), "{script}");
+            assert!(ended.recv_blocking().is_err());
+            drop(stream);
+            let (_stream, _, retry) = shell("f b; exec sleep 20");
+            assert_eq!(retry.frame(), b'b');
         }
     }
 
@@ -409,11 +448,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_lost_source_a_dead_reader_and_a_gone_page_all_end_the_share() {
-        for script in [
-            "f a; printf 'x got stream state un' >&2; sleep .2; echo connected >&2; sleep 20",
-            "f a; exit 1",
-            "head -c 95 /dev/zero",
-        ] {
+        for script in ["f a; exit 1", "head -c 95 /dev/zero"] {
             let (_stream, ended, peer) = shell(script);
             assert!(ended.recv_blocking().is_err());
             while peer.signal(Duration::from_secs(5)).unwrap() != 0 {}
