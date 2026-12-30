@@ -107,6 +107,11 @@ SHARE = """<!doctype html><title>Ready</title><style>
         fetch('/fullscreen-state/' + fullscreenAttempt + '/' + Boolean(document.fullscreenElement))
     }
     more.onclick = async () => {
+        if (location.pathname === '/detached') {
+            const seen = [await colours(local), await colours(remote)]
+            if (stream.active) document.title = ['Docked', turn, ...seen].join(' ')
+            return
+        }
         if (location.pathname === '/fullscreen') {
             ++fullscreenAttempt
             try { await document.documentElement.requestFullscreen() } catch {}
@@ -181,7 +186,7 @@ HELPER_READY = """<script>
 </script>"""
 PAGES = {
     **dict.fromkeys(("/private", "/camera", "/clones", "/constraints", "/stall",
-                     "/share", "/fullscreen", "/automatic", "/policy"), SHARE),
+                     "/share", "/detached", "/fullscreen", "/automatic", "/policy"), SHARE),
     "/plain": "<!doctype html><title>Plain</title>Plain",
     "/frame": "<!doctype html><title>Ready</title><style>body { margin: 0 } iframe { position: fixed; inset: 0; width: 100%;"
               "height: 100%; border: 0 }</style><iframe src=/framed allow=display-capture></iframe><script>"
@@ -1007,11 +1012,12 @@ def check_detached(run, desk, origin):
     (run / "data/experimental-page-windows").write_text("on\n")
     drive("start")
     drive("doctor")
+    app = int((run / "canopy.pid").read_text())
     drive("open", origin + "/plain")
     page("Plain")
     drive("key", "ctrl+alt+s")
     drive("key", "ctrl+l")
-    drive("type", origin + "/share")
+    drive("type", origin + "/detached")
     drive("key", "Return")
     page("Ready")
     main, = windows()
@@ -1031,10 +1037,24 @@ def check_detached(run, desk, origin):
             page("Ended 1")
         else:
             subprocess.run(["xdotool", "key", "ctrl+w"], check=True)
+            until(lambda: window not in windows(), "the detached page to dock")
+            until(lambda: stop_button("docked-live"), "Stop sharing after docking")
+            desk.quiet()
+            drive("key", "ctrl+alt+Left")
+            page("Plain")
+            drive("key", "ctrl+alt+shift+s")
+            drive("key", "ctrl+Tab")
+            page("Live 2 video window green+red green+red")
+            click(main, 400, 560)
+            page("Docked 2 green+red green+red")
+            until(lambda: stop_button("owning-page"), "Stop sharing on the owning tab")
+            desk.quiet()
+            drive("key", "ctrl+w")
+            page("Plain")
         desk.expect("closed")
-        app = int((run / "canopy.pid").read_text())
-        until(lambda: not running(app, "pipewiresrc"), "the detached reader to exit")
-    print("PASS A detached page owns its picker and stops sharing on Stop or page close")
+        until(lambda: not running(app, "pipewiresrc"), "the PipeWire reader to exit")
+    until(lambda: not stop_button("after-tab-close"), "the indicator to close with the tab")
+    print("PASS A detached page owns its picker and Stop button. Sharing survives docking and ends on tab close")
 
 
 def check_window(run):
