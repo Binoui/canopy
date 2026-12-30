@@ -13,6 +13,7 @@ pub(crate) enum Panel {
 
 impl Shell {
     pub(crate) fn apply_provider(&mut self, logins: logins::LoginsUi) {
+        self.suggestions = None;
         self.logins = logins;
         self.login_panel = None;
         self.configure_logins();
@@ -24,7 +25,7 @@ impl Shell {
             .send(if enabled { "logins on" } else { "logins off" }.into());
     }
 
-    fn provider_enabled(&self) -> bool {
+    pub(super) fn provider_enabled(&self) -> bool {
         self.provider == ConfiguredProvider::Vault || self.logins.uses_helper()
     }
 
@@ -160,7 +161,13 @@ impl Shell {
         }
     }
 
-    fn fill_login(&mut self, offer: u64, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn fill_login(
+        &mut self,
+        offer: u64,
+        index: usize,
+        ticket: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         self.login_panel = None;
         if let (Some(document), Some(origin), Some(vault)) = (
             self.login_document(),
@@ -176,6 +183,7 @@ impl Shell {
                             &origin,
                             &user,
                             password.as_ref(),
+                            ticket,
                         )?;
                         Ok(())
                     });
@@ -196,8 +204,9 @@ impl Shell {
         if *id != offer {
             return;
         }
+        self.suggestions = None;
         if names.len() == 1 {
-            self.fill_login(offer, 0, cx);
+            self.fill_login(offer, 0, None, cx);
         } else {
             self.login_panel = Some(Panel::Choose { offer, index: 0 });
             cx.notify();
@@ -257,7 +266,7 @@ impl Shell {
                 "up" | "down" => *index = step(*index, key == "up", names.len()),
                 "enter" => {
                     let (offer, index) = (*offer, *index);
-                    self.fill_login(offer, index, cx);
+                    self.fill_login(offer, index, None, cx);
                 }
                 _ => return false,
             }
@@ -381,7 +390,7 @@ impl Shell {
                     .max_h(px(240.))
                     .overflow_y_scroll()
                     .children(names.iter().enumerate().map(|(i, name)| {
-                        button(("login", i), cx, move |s, cx| s.fill_login(id, i, cx))
+                        button(("login", i), cx, move |s, cx| s.fill_login(id, i, None, cx))
                             .h(px(32.))
                             .px(px(9.))
                             .rounded(px(6.))

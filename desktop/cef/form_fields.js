@@ -83,11 +83,32 @@
         pending = undefined;
     }
 
+    function passwordTarget(field) {
+        return globalThis.canopyLoginsEnabled && document.hasFocus() &&
+            field.getRootNode().activeElement === field && field === globalThis.__canopyLogins?.passwordTarget();
+    }
+
+    function takePassword(ticket) {
+        if (!pending?.password || pending.ticket !== ticket) return false;
+        const {password} = pending;
+        pending = undefined;
+        return passwordTarget(password);
+    }
+
     function query(event) {
         if (!event.isTrusted) return;
         const field = event.composedPath()[0];
         const edited = event.type === 'input';
         if (edited) edits.delete(field);
+        if (field instanceof HTMLInputElement && field.type === 'password') {
+            if (event.type !== 'click' || event.button !== 0 || !passwordTarget(field)) return hide();
+            const {left, top, right, bottom} = field.getBoundingClientRect();
+            const rect = [left / innerWidth, top / innerHeight, right / innerWidth, bottom / innerHeight];
+            const ticket = nonce + '-' + ++serial;
+            pending = {ticket, password: field};
+            send('form', {action: 'password', ticket, rect: rect.map(n => Math.max(0, Math.min(1, n)))});
+            return;
+        }
         const focus = classify(field);
         if (!focus || !document.hasFocus() || field.getRootNode().activeElement !== field ||
             credentialForm(field) || !safe(focus.key, field.value, true)) return hide();
@@ -118,7 +139,7 @@
     }
 
     function fill({origin, ticket, values}) {
-        if (!pending || ticket !== pending.ticket || window !== top || !isSecureContext ||
+        if (!pending?.focus || ticket !== pending.ticket || window !== top || !isSecureContext ||
             self.origin !== origin || location.origin !== origin) return;
         const {focus, prefix, targets} = pending;
         pending = undefined;
@@ -159,5 +180,5 @@
     for (const type of ['focusin', 'click', 'input']) window.addEventListener(type, query, true);
     for (const type of ['blur', 'scroll', 'pagehide']) window.addEventListener(type, hide, true);
     window.addEventListener('submit', remember, true);
-    globalThis.__canopyForms = {fill, hide};
+    globalThis.__canopyForms = {fill, hide, takePassword};
 })();

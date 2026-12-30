@@ -3,7 +3,10 @@ source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS=""
 mkdir "$RUN/bin"
 export HELPER_TEST="$RUN" FAKE_MASTER=master BITWARDEN_HELPER="$PWD/helpers/canopy-login-bitwarden"
-for tool in bash bwrap python3; do ln -s "$(command -v "$tool")" "$RUN/bin/$tool"; done
+# Keep helper discovery isolated while allowing the CEF runtime check.
+for tool in bash bwrap python3 dirname uname mkdir flock grep stat find; do
+    ln -s "$(command -v "$tool")" "$RUN/bin/$tool"
+done
 gpui=(env -u BW_SESSION PATH="$RUN/bin" "${gpui[@]}")
 python3 -I - "$RUN/bin" <<'PYTHON'
 import json, runpy, sys
@@ -34,9 +37,7 @@ marker() {
 open_window "$url/login"
 expect Login
 "$V" key ctrl+comma
-"$V" key shift+Tab
-"$V" key shift+Tab
-"$V" key Right
+"$V" key Down Down Down Down Down Right
 [[ ! -e "$RUN/verbs" ]]
 "$V" key Return
 "$V" shot provider window
@@ -49,6 +50,11 @@ marker bin/calls.log "list items"
 "$V" key ctrl+shift+l
 expect Filled
 echo 'PASS selected the Bitwarden helper, unlocked and explicitly filled'
+load "$url/password-only" Login
+"$V" click 415 197
+"$V" key Down Return
+expect Filled
+echo 'PASS password field offers the unlocked helper account'
 load "$url/login" Login
 "$V" type tester
 "$V" key Tab
@@ -70,16 +76,17 @@ expect Login
 marker verbs get
 [[ ! -e "$RUN/bin/calls.log" ]]
 "$V" key ctrl+comma
-"$V" key shift+Tab
-"$V" key shift+Tab
-"$V" key Right
+"$V" key Down Down Down Down Down Right
 "$V" key Return
 [[ $(cat "$profile/login-helper") == off ]]
 "$V" key Escape
 rm "$RUN/verbs"
-load "$url/login" Login
+load "$url/password-only" Login
+"$V" click 415 197
+"$V" key Down
+expect 'Page received Down'
 "$V" key ctrl+shift+l
-[[ $(state) == Login && ! -e "$RUN/bin/calls.log" && ! -e "$RUN/verbs" ]]
+[[ $(state) == 'Page received Down' && ! -e "$RUN/bin/calls.log" && ! -e "$RUN/verbs" ]]
 close_window
 if grep -Eq '(sample|updated)-test-login' "$EVIDENCE/gpui.log"; then exit 1; fi
 echo 'PASS restart retained the helper without the unlock state, Off stopped requests'

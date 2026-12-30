@@ -163,12 +163,13 @@ class Logins final : public CefDevToolsMessageObserver {
             return;
         if (form)
             return call(browser, "function (data) { globalThis.__canopyForms?.fill(data); }", data);
-        call(browser, R"js(function ({origin, username, password}) {
+        call(browser, R"js(function ({origin, username, password, ticket}) {
             if (!globalThis.canopyLoginsEnabled || window !== top || !isSecureContext ||
                 self.origin !== origin || location.origin !== origin) return;
             const fields = globalThis.__canopyLogins;
             const state = fields.state();
-            const result = (!state.asks || state.password) && state.password === (typeof password === 'string')
+            const target = ticket == null || (state.password && globalThis.__canopyForms?.takePassword(ticket));
+            const result = target && (!state.asks || state.password) && state.password === (typeof password === 'string')
                 ? fields.fill(origin, username, password) : 'none';
             canopyLoginEvent(JSON.stringify({event: 'filled', origin, success: result === 'filled' || result === 'username'}));
         })js", data);

@@ -90,8 +90,7 @@
 
   // `asks` is true while the page shows any password field, fillable or not: a page that
   // still asks for a password has not accepted the one just sent.
-  function state() {
-    const { username, password, asks } = targets();
+  function state({ username, password, asks } = targets()) {
     return { url: location.href, username: !!username, password: !!password, asks };
   }
 
@@ -125,8 +124,7 @@
   // only routing metadata; on Android it carries the state bound to this document's nonce.
   let reported = androidBridge ? '' : 'false/false/false';
   let timer = 0;
-  function check(force = false) {
-    const now = state();
+  function check(force = false, now = state()) {
     const key = `${now.username}/${now.password}/${now.asks}`;
     if (!force && key === reported) return;
     reported = key;
@@ -227,7 +225,15 @@
     });
   } else {
     Object.defineProperty(globalThis, '__canopyLogins', {
-      value: Object.freeze({ state, fill, report: () => check(true) }),
+      value: Object.freeze({
+        state, fill, report: () => check(true),
+        passwordTarget() {
+          const current = targets();
+          // A click can beat the debounced report for a newly inserted field.
+          check(false, state(current));
+          return current.password;
+        },
+      }),
     });
   }
 })();

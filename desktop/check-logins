@@ -46,6 +46,20 @@ load "$url/login" Login
 "$V" key ctrl+shift+l
 "$V" shot after window
 expect Filled
+load "$url/password-only" Login
+"$V" click 415 197
+"$V" shot password-picker window
+[[ $(state) == Login ]]
+"$V" key Escape Down
+expect 'Page received Down'
+"$V" click 415 197
+"$V" click 415 253
+expect Filled
+echo 'PASS click on the password step offers one account, Escape dismisses, choosing fills without submitting'
+load "$url/script-click" Login
+"$V" key Down
+expect 'Page received Down'
+echo 'PASS programmatic focus and click do not open the picker'
 for address in "http://localhost:$other/other" "$url/hidden" "$url/new" "$url/frame"; do
     title=Login
     [[ $address != */frame ]] || title=Embedded
@@ -55,6 +69,11 @@ for address in "http://localhost:$other/other" "$url/hidden" "$url/new" "$url/fr
     "$V" shot "blocked-${address##*/}" window
     [[ $(state) == "$title" ]]
     "$V" key Escape
+    if [[ $address == */new || $address == */other ]]; then
+        "$V" click 415 255
+        "$V" key Down
+        expect 'Page received Down'
+    fi
 done
 load "$url/untrusted" Simulated
 sleep .8
@@ -103,6 +122,13 @@ sleep .6
 "$V" key Return
 expect Filled
 echo 'PASS Escape cancelled a slow load and the picker filled the second account without submitting'
+load "$url/login" Login
+"$V" click 415 255
+"$V" shot password-accounts window
+[[ $(state) == Login ]]
+"$V" key Down Down Return
+expect Guest
+echo 'PASS keyboard selection from the password field fills the chosen account'
 load "$url/login" Login
 "$V" type tester
 "$V" key Tab

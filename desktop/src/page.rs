@@ -102,6 +102,10 @@ pub struct FormEntry {
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum FormAction {
+    Password {
+        ticket: String,
+        rect: [f32; 4],
+    },
     Query {
         ticket: String,
         key: String,
@@ -795,6 +799,7 @@ impl Page {
         origin: &canopy::address::WebOrigin,
         username: &str,
         password: Option<&canopy::secret::Secret>,
+        ticket: Option<&str>,
     ) -> io::Result<()> {
         let Some(stdin) = self.child.stdin.as_mut() else {
             return Err(io::ErrorKind::BrokenPipe.into());
@@ -805,6 +810,7 @@ impl Page {
             origin: &'a str,
             username: &'a str,
             password: Option<&'a str>,
+            ticket: Option<&'a str>,
         }
         let mut line = zeroize::Zeroizing::new(b"fill ".to_vec());
         serde_json::to_writer(
@@ -814,6 +820,7 @@ impl Page {
                 origin: origin.as_str(),
                 username,
                 password: password.map(|p| p.expose()),
+                ticket,
             },
         )?;
         line.push(b'\n');

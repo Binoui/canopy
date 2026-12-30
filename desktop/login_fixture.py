@@ -847,6 +847,22 @@ document.forms[0].rememberMe.onchange = event => {
 const form = document.forms[0];
 if (location.pathname == '/hidden') form.hidden = true;
 if (location.pathname == '/username') form.pass.remove();
+if (location.pathname == '/password-only') {
+  form.user.type = 'hidden';
+  form.user.value = 'tester';
+  form.pass.autofocus = true;
+}
+if (['/password-only', '/new', '/other', '/script-click'].includes(location.pathname)) {
+  form.pass.onkeydown = event => {
+    if (event.key == 'ArrowDown') document.title = 'Page received Down';
+  };
+}
+if (location.pathname == '/script-click') {
+  window.addEventListener('load', () => {
+    form.pass.focus();
+    form.pass.click();
+  });
+}
 if (location.pathname == '/inline') {
   form.onsubmit = event => {
     event.preventDefault();

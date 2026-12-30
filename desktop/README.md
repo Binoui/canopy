@@ -293,7 +293,7 @@ Canopy keeps cookies, including session cookies, and site storage across restart
 
 When the site stops asking for a password, choose **Save**, **Not now** or **Never for this site**. If the password changed, choose **Update**. The encrypted vault uses the system keyring and syncs with your Canopy account.
 
-On a sign-in page, click the key button or press **Ctrl+Shift+L**. For a two-step login, use it on each page. Canopy waits for you to submit the form. It matches the exact scheme, host and port of the main page. It skips embedded frames and insecure sites, except local addresses such as localhost and loopback.
+Click a sign-in password field to see saved accounts. Click an account or use the arrow keys and **Enter** to fill it. **Escape** dismisses the list. You can also click the key button or press **Ctrl+Shift+L** on either step of a two-step login. Canopy waits for you to submit the form. It matches the exact scheme, host and port of the main page. It skips embedded frames and insecure sites, except local addresses such as localhost and loopback.
 
 Canopy lists executable `canopy-login-NAME` helpers next to the browser or on `PATH`. Only choose helpers you trust. The selected helper receives the page address for lookups and the credentials you agree to save. If it is locked, use **Ctrl+Shift+L** to unlock it, then use the shortcut again to fill. The unlock state lasts until you quit or switch providers. If the selected helper is missing, offers stay off. See the [Bitwarden setup](../docs/guide.md#bitwarden-reference-helper).
 
