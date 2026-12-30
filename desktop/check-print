@@ -35,6 +35,9 @@ BEACONS = Queue()
 HELD = Queue()
 FETCHES = Queue()
 PAGES = {
+    "/password": f"""<title>Sign in</title>{SHEET}
+        <form><input type=password autocomplete=current-password style="position:fixed;inset:0;width:100%;height:100%"
+               onclick="document.title='Password clicked'"></form>{COUNT}""",
     "/sheet": f"<title>Ready</title>{SHEET}<button class=screen onclick='window.print()'>Screen</button>{SHEETS}{COUNT}",
     "/other": f"<title>Other</title>{SHEET}<button class=screen onclick='window.print()'>Screen</button>{OTHERS}{COUNT}",
     "/automatic": "<title>Automatic</title><script>onload = () => setTimeout(() => {"
@@ -502,6 +505,16 @@ def check_window(run):
         page(f"Printed {printed}")
 
     with serve() as origin, private_bus(run):
+        visit(origin + "/password", "Sign in")
+        drive("key", "ctrl+p")
+        page("Printed 1")
+        keyboard("key", "Escape")
+        keyboard("click", "780", "390")
+        page("Password clicked")
+        drive("key", "ctrl+p")
+        page("Printed 2")
+        print("PASS A password field with no saved accounts leaves Ctrl+P available")
+
         visit(origin + "/keys", "Ready")
         drive("key", "ctrl+p")
         ended()

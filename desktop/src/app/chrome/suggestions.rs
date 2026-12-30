@@ -2,31 +2,59 @@ use super::*;
 use crate::app::forms::Suggestion;
 use canopy_desktop::page::FormAction;
 
+enum Rows {
+    Form(Vec<Suggestion>),
+    Passwords,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Selection {
+    index: usize,
+    offer: Option<u64>,
+}
+
 pub(in crate::app) struct Menu {
     document: u32,
     origin: String,
     ticket: String,
     rect: [f32; 4],
-    rows: Vec<Suggestion>,
-    selected: Option<usize>,
+    rows: Rows,
+    selected: Option<Selection>,
     scroll: gpui::ScrollHandle,
 }
 
 impl Menu {
-    fn step(&mut self, down: bool) {
-        let n = self.rows.len();
-        let index = match (self.selected, down) {
+    // External helpers can finish looking up accounts after the click.
+    fn choices(&self, shell: &Shell) -> Option<(usize, Option<u64>)> {
+        match &self.rows {
+            Rows::Form(rows) => Some((rows.len(), None)),
+            Rows::Passwords => {
+                let (offer, names) = shell.logins.accounts.as_ref()?;
+                Some((names.len(), Some(*offer)))
+            }
+        }
+    }
+
+    fn step(&mut self, down: bool, n: usize, offer: Option<u64>) {
+        let current = self.selected.filter(|s| s.offer == offer).map(|s| s.index);
+        let index = match (current, down) {
             (None, true) => 0,
             (None, false) => n - 1,
             (Some(i), true) => (i + 1) % n,
             (Some(i), false) => (i + n - 1) % n,
         };
-        self.selected = Some(index);
+        self.selected = Some(Selection { index, offer });
         self.scroll.scroll_to_item(index);
     }
 }
 
 impl Shell {
+    pub(in crate::app) fn has_suggestions(&self) -> bool {
+        self.suggestions
+            .as_ref()
+            .is_some_and(|menu| menu.choices(self).is_some())
+    }
+
     fn form_target(&self, document: u32, origin: &str) -> bool {
         self.document == Some(document)
             && self.accepts_suggestions(document)
@@ -46,39 +74,53 @@ impl Shell {
         if !self.form_target(document, &origin) {
             return;
         }
-        match action {
+        let (ticket, rect, rows) = match action {
+            FormAction::Password { ticket, rect } if self.provider_enabled() => {
+                (ticket, rect, Rows::Passwords)
+            }
             FormAction::Query {
                 ticket,
                 key,
                 prefix,
                 rect,
                 parts,
-            } if !ticket.is_empty() => {
+            } => {
                 let rows = self.forms.suggest(&origin, &key, &prefix, &parts);
-                if !rows.is_empty() {
-                    self.suggestions = Some(Menu {
-                        document,
-                        origin,
-                        ticket,
-                        rect,
-                        rows,
-                        selected: None,
-                        scroll: gpui::ScrollHandle::new(),
-                    });
+                if rows.is_empty() {
+                    return;
                 }
+                (ticket, rect, Rows::Form(rows))
             }
             FormAction::Remember { entries } => {
                 if self.forms.remember(dir, &origin, entries).is_err() {
                     self.notice("Could not save form history.".into());
                 }
+                return;
             }
-            _ => {}
+            _ => return,
+        };
+        if !ticket.is_empty() {
+            self.suggestions = Some(Menu {
+                document,
+                origin,
+                ticket,
+                rect,
+                rows,
+                selected: None,
+                scroll: gpui::ScrollHandle::new(),
+            });
         }
     }
 
-    fn pick_suggestion(&mut self, menu: Menu, index: usize) {
-        if self.form_target(menu.document, &menu.origin)
-            && let Some(row) = menu.rows.get(index)
+    fn pick_suggestion(&mut self, menu: Menu, selection: Selection, cx: &mut Context<Self>) {
+        if !self.form_target(menu.document, &menu.origin) {
+            return;
+        }
+        let Selection { index, offer } = selection;
+        if let (Rows::Passwords, Some(offer)) = (&menu.rows, offer) {
+            self.fill_login(offer, index, Some(&menu.ticket), cx);
+        } else if let Rows::Form(rows) = &menu.rows
+            && let Some(row) = rows.get(index)
         {
             let fill = serde_json::json!({
                 "document": menu.document,
@@ -90,7 +132,11 @@ impl Shell {
         }
     }
 
-    pub(in crate::app) fn suggestion_key(&mut self, event: &KeyDownEvent) -> bool {
+    pub(in crate::app) fn suggestion_key(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(mut menu) = self.suggestions.take() else {
             return false;
         };
@@ -98,12 +144,15 @@ impl Shell {
         if !self.form_target(menu.document, &menu.origin) || k.modifiers.modified() {
             return false;
         }
+        let Some((count, offer)) = menu.choices(self) else {
+            return false;
+        };
         match (k.key.as_str(), menu.selected) {
             ("up" | "down", _) => {
-                menu.step(k.key == "down");
+                menu.step(k.key == "down", count, offer);
                 self.suggestions = Some(menu);
             }
-            ("enter", Some(index)) => self.pick_suggestion(menu, index),
+            ("enter", Some(selection)) => self.pick_suggestion(menu, selection, cx),
             ("escape", _) => {}
             _ => return false,
         }
@@ -121,10 +170,11 @@ impl Shell {
         if menu.document != document || !self.form_target(document, &menu.origin) {
             return None;
         }
+        let (count, offer) = menu.choices(self)?;
         let [left, top, right, bottom] = menu.rect;
         let width = ((right - left) * w).clamp(280., 440.).min(w);
         let x = (left * w).clamp(0., w - width);
-        let height = (menu.rows.len().min(5) as f32 * 46. + 12.).min(h);
+        let height = (count.min(5) as f32 * 46. + 12.).min(h);
         let y = if bottom * h + 4. + height > h && top > 1. - bottom {
             top * h - height - 4.
         } else {
@@ -149,29 +199,45 @@ impl Shell {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .children(menu.rows.iter().enumerate().map(|(i, item)| {
+                .children((0..count).filter_map(|i| {
                     let ticket = menu.ticket.clone();
-                    let selected = menu.selected == Some(i);
-                    button(("form-suggestion", i), cx, move |s, cx| {
-                        if let Some(menu) = s.suggestions.take_if(|m| m.ticket == ticket) {
-                            s.pick_suggestion(menu, i);
-                            cx.notify();
+                    let selection = Selection { index: i, offer };
+                    let selected = menu.selected == Some(selection);
+                    let (title, detail) = match &menu.rows {
+                        Rows::Form(rows) => (rows[i].title.clone(), rows[i].detail.clone()),
+                        Rows::Passwords => {
+                            let name = &self.logins.accounts.as_ref()?.1[i];
+                            let title = if name.is_empty() {
+                                "Saved password".into()
+                            } else {
+                                name.clone()
+                            };
+                            (title, menu.origin.clone())
                         }
-                    })
-                    .w_full()
-                    .h(px(46.))
-                    .flex_shrink_0()
-                    .px(px(10.))
-                    .when(selected, |b| b.bg(rgb(c.active)).text_color(rgb(c.ink)))
-                    .child(
-                        stack()
-                            .flex_1()
-                            .child(label(item.title.clone()).text_size(px(13.)))
-                            .child(
-                                label(item.detail.clone())
-                                    .text_size(px(11.))
-                                    .text_color(rgb(if selected { c.ink } else { c.muted })),
-                            ),
+                    };
+                    Some(
+                        button(("form-suggestion", i), cx, move |s, cx| {
+                            if let Some(menu) = s.suggestions.take_if(|m| m.ticket == ticket) {
+                                s.pick_suggestion(menu, selection, cx);
+                                cx.notify();
+                            }
+                        })
+                        .w_full()
+                        .h(px(46.))
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .when(selected, |b| b.bg(rgb(c.active)).text_color(rgb(c.ink)))
+                        .when(offer.is_some(), |b| b.child(icon("key", 16., c.muted)))
+                        .child(
+                            stack()
+                                .flex_1()
+                                .child(label(title).text_size(px(13.)))
+                                .child(
+                                    label(detail)
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if selected { c.ink } else { c.muted })),
+                                ),
+                        ),
                     )
                 })),
         )

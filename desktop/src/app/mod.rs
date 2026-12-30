@@ -2484,7 +2484,7 @@ impl Shell {
         if key == "escape" && !ctrl && !alt && self.widget.is_some() {
             return self.page_key(event, window, cx);
         }
-        if self.suggestion_key(event) {
+        if self.suggestion_key(event, cx) {
             return;
         }
         if self.fullscreen_in(window).is_some() {
