@@ -15,8 +15,7 @@ const origin = 'http://localhost:3333';
 const page = {
     origin, isSecureContext:true, location:{origin, protocol:'http:'},
     navigator:{credentials, userActivation:activation}, Document, document:new Document(),
-    DOMException, AbortSignal, EventTarget, PublicKeyCredential:class {},
-    AuthenticatorAttestationResponse:class {}, AuthenticatorAssertionResponse:class {},
+    DOMException, AbortSignal, EventTarget,
     addEventListener() {},
 };
 page.self = page.top = page;
@@ -35,6 +34,12 @@ async function test() {
     const denied = {name:'NotAllowedError'};
     assert.equal(await credentials.get({password:true}), 'native get');
     assert.equal(await credentials.create({password:{}}), 'native create');
+    await assert.rejects(credentials.get(get), denied);
+    await assert.rejects(credentials.create({publicKey:create}), denied);
+    assert.equal(requests.length, 0);
+    page.PublicKeyCredential = class {};
+    page.AuthenticatorAttestationResponse = class {};
+    page.AuthenticatorAssertionResponse = class {};
     for (const extra of [{password:true}, {federated:{}}, {identity:{}}, {digital:{}}, {otp:{}},
                          {mediation:'conditional'}, {mediation:'silent'}, {mediation:'unknown'}]) {
         await assert.rejects(credentials.get({...get, ...extra}), denied);

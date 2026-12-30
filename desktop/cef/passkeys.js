@@ -1,6 +1,6 @@
 ((start, cancel) => {
     if (!isSecureContext || self !== top || self.origin !== location.origin ||
-        !/^https?:$/.test(location.protocol) || !navigator.credentials || !self.PublicKeyCredential) return;
+        !/^https?:$/.test(location.protocol) || !navigator.credentials) return;
 
     const container = navigator.credentials;
     const active = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator.userActivation), 'isActive').get.bind(navigator.userActivation);
@@ -11,8 +11,6 @@
     const min = Math.min, max = Math.max, trunc = Math.trunc;
     const from = Array.from, isView = ArrayBuffer.isView, iterator = Symbol.iterator;
     const assign = Object.assign, setPrototype = Object.setPrototypeOf;
-    const creation = AuthenticatorAttestationResponse.prototype, assertion = AuthenticatorAssertionResponse.prototype;
-    const publicKey = PublicKeyCredential.prototype;
     const Bytes = Uint8Array, Buffer = ArrayBuffer;
     const toBase64 = Function.call.bind(Bytes.prototype.toBase64), fromBase64 = Bytes.fromBase64;
     const apply = Reflect.apply;
@@ -73,17 +71,17 @@
                 getPublicKeyAlgorithm:() => data.publicKeyAlgorithm,
                 getTransports:() => [...data.transports],
             });
-            setPrototype(response, creation);
+            setPrototype(response, self.AuthenticatorAttestationResponse.prototype);
         } else {
             assign(response, {authenticatorData:decode(data.authenticatorData),
                 signature:decode(data.signature), userHandle:data.userHandle ? decode(data.userHandle) : null});
-            setPrototype(response, assertion);
+            setPrototype(response, self.AuthenticatorAssertionResponse.prototype);
         }
         return setPrototype({
             id:json.id, rawId:decode(json.rawId), type:json.type, response,
             authenticatorAttachment:json.authenticatorAttachment,
             getClientExtensionResults:() => parse(raw).clientExtensionResults, toJSON:() => parse(raw),
-        }, publicKey);
+        }, self.PublicKeyCredential.prototype);
     }
 
     const dependent = AbortSignal.any.bind(AbortSignal);
@@ -117,7 +115,9 @@
             if (this !== container || key == null) return apply(native, this, arguments);
             const {signal, mediation = 'optional'} = options;
             if (signal !== undefined) check(signal);
-            if (options.password || options.federated || options.identity || options.otp || options.digital ||
+            if (!self.PublicKeyCredential ||
+                !(op === 'create' ? self.AuthenticatorAttestationResponse : self.AuthenticatorAssertionResponse) ||
+                options.password || options.federated || options.identity || options.otp || options.digital ||
                 (mediation !== 'optional' && mediation !== 'required') ||
                 !active() || !focused() || visible() !== 'visible' || pending) throw denied();
             const payload = serialize(op, key);

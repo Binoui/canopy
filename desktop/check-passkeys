@@ -32,7 +32,7 @@ def fixture_devices():
 
 CtapHidDevice.list_devices = staticmethod(fixture_devices)
 PY
-gpui=(bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs /dev/shm --bind "$RUN" "$RUN"
+gpui=(bwrap --die-with-parent --ro-bind / / --proc /proc --dev /dev --tmpfs /dev/shm --bind "$RUN" "$RUN"
     --bind "$d/target/cef/build.lock" "$d/target/cef/build.lock"
     --ro-bind "$RUN/hid" "$hid" -- "${gpui[@]}")
 
@@ -211,7 +211,7 @@ start_detached() {
     expect "Ready detached"
     "$V" key ctrl+alt+p
     for _ in {1..60}; do
-        if detached=$(xdotool search --onlyvisible --name 'Canopy · Page window' | head -1); then break; fi
+        if detached=$(xdotool search --onlyvisible --name 'Canopy.*Page window' | head -1); then break; fi
         sleep .1
     done
     [[ -n ${detached:-} ]]

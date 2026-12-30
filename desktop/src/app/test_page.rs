@@ -326,11 +326,13 @@ fn composition_and_cut_are_bound_to_the_current_selection() -> anyhow::Result<()
 fn passkey_replies_only_reach_the_live_request() -> anyhow::Result<()> {
     use canopy_desktop::page::PasskeyOperation;
 
-    const SITE: &[u8] = br#"<body style="height:100vh"><script>
+    const SITE: &[u8] = br#"<style>button { width:200px; height:180px }</style>
+        <button id="start">Sign in</button><button id="stop">Abort</button>
+        <script>
         let cancel, turn = 0;
         window.setTimeout = window.clearTimeout = () => { throw Error('page timer'); };
-        document.onclick = async event => {
-            if (event.clientX > 200) return cancel.abort();
+        document.getElementById('stop').onclick = () => cancel.abort();
+        document.getElementById('start').onclick = async () => {
             cancel = new AbortController();
             const attempt = ++turn;
             try {
