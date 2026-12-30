@@ -261,16 +261,18 @@ Switching trees keeps an approved call, location watch or notification active. T
 
 ### Share a screen or window
 
-Choose the website’s share button. Canopy names the site and asks before anything opens. Select **Choose what to share…** to open the system picker, then pick one screen or window. **Don’t share** or **Esc** refuses. Canopy asks every time and does not save the choice.
+On Linux, use the site's share button. Check the site name in Canopy, select **Choose what to share…**, then choose one screen or window in the system picker. Canopy asks every time. **Don’t share** dismisses the first prompt. While the picker is open, use **Cancel** or press **Esc**. A page cannot enter fullscreen while you decide.
 
-While a share runs, the top of every Canopy window names the site and shows **Stop sharing**, including over other trees and fullscreen pages. Sharing also ends when you reload, leave or close the page, when the source closes, when the desktop withdraws access or when the browser helper stops.
+The sharing indicator names the site. Select **Stop sharing** in the main window, a detached page window or fullscreen, even after switching trees. Stopping one track leaves its live clones running. Browser Stop ends them all. Sharing also ends on reload, navigation to another document, page close, helper loss or desktop revocation.
 
-* **Who can ask**. Only the visible top-level page in a normal window, over HTTPS or localhost, within five seconds of a click or key press. Embedded frames, popups and private windows are refused. One share can run at a time.
-* **Picture**. Up to 1920×1080. The default is 15 fps and the limit is 30 fps. Canopy keeps the source’s proportions and sends the newest frame when a page falls behind. On scaled displays the desktop may report a smaller logical size, which makes the picture softer.
-* **Sound**. Canopy shares no audio. A site that asks for audio receives a video track only.
-* **Constraints**. `ideal` and `max` sizes and frame rates are limits. `min`, `exact` and `advanced` are refused.
+* **Access** requires a focused, visible top-level page over HTTPS or loopback, a recent click or key press and permission under the site's display capture policy. Canopy refuses requests from private windows, embedded frames and popups. Only one page can share at a time in a profile.
+* **Video** defaults to 15 fps and supports up to 1920×1080 at 30 fps. Canopy fits the source into the requested size and drops old frames if the page falls behind. A scaled display can report a smaller logical size.
+* **Audio** stays off even if requested. The camera and microphone have separate permissions and stop controls.
+* **Constraints** can include preferred and maximum dimensions and frame rates. Canopy rounds down to a multiple of eight pixels wide and two pixels high. It rejects maxima below 16×4 or 1 fps, and rejects `min`, `exact` and `advanced` video constraints.
 
-Sharing needs PipeWire, a session manager such as WirePlumber, and `xdg-desktop-portal` with a backend that supports ScreenCast. It also needs `gst-launch-1.0`, the GStreamer base plugins and the PipeWire GStreamer plugin. If a part is missing, Canopy says so and the site can ask again. An unanswered picker closes after five minutes. A share without a picture for ten seconds ends.
+Sharing needs PipeWire, a session manager such as WirePlumber and a ScreenCast backend for `xdg-desktop-portal`. The backend must identify the source as a screen or window. Canopy uses `gst-launch-1.0`, the GStreamer base plugins and a PipeWire plugin with `keepalive-time` and serial targeting. Only the reader gets the portal's PipeWire connection. The browser helper receives video frames through a read-only buffer.
+
+An unanswered picker closes after five minutes. A connected, still source can send a frame each second. If no complete frame arrives or the page leaves a frame unacknowledged for ten seconds, the share ends. Start a new request to try again.
 
 ### Clear browsing data
 
@@ -479,17 +481,17 @@ Only `--helper` tests selection printing, using a simulated dialog answer. The G
 
 ### Screen sharing checks
 
-`desktop/check-screen-share` uses local pages, private profiles and disposable video sources. It never opens the desktop’s own picker or captures a real screen. Every mode checks for changing red and green frames. The two PipeWire modes also run a blue source that must never appear.
+`desktop/check-screen-share` uses loopback pages, private profiles and synthetic video. Each mode checks for changing red and green frames. The PipeWire tests also run a blue source that must never appear in the screen track.
 
-| Mode | Real | Simulated |
+| Mode | What the check exercises | What the fixture supplies |
 | --- | --- | --- |
-| `--helper` | Headless Chromium, the page API, a video element, a local WebRTC peer, refusals, navigation and renderer loss | Window commands, picker and frames |
-| `--reader` | Portal client, PipeWire, WirePlumber and the GStreamer reader | Picker |
-| `--window`, the default | Whole browser, keyboard and mouse input, site prompt, Stop sharing across trees and fullscreen, PipeWire and GStreamer | Picker |
+| `--helper` | Headless Chromium, video playback, track and stream clones, a local WebRTC peer, blocked writes, retry, navigation and renderer loss | Window commands, picker replies and frames |
+| `--reader` | The portal client, PipeWire, WirePlumber and GStreamer, including pause, source loss, cancellation and service loss | A private D-Bus service and two video sources |
+| `--window` (default) | The browser on Xvfb, trusted input, private refusal, camera coexistence, Stop across trees, fullscreen and detached windows | A private D-Bus service, two PipeWire sources and an FFmpeg camera |
 
-`--helper` needs a built helper. `--reader` builds the desktop’s unit tests and needs no helper. `--window` needs both programs, the `canopy-verify` tools and Pillow. The two PipeWire modes need `bwrap`, `dbus-daemon`, `pipewire`, `wireplumber`, `pw-dump`, `gst-launch-1.0` with the PipeWire plugin, and Python’s D-Bus and GLib bindings. Their services run without host devices, the network or the system bus. Inspect the `consent` screenshot for the site name.
+`--helper` needs a built helper. `--reader` builds the desktop unit tests. `--window` uses `canopy-verify` and needs Pillow and FFmpeg with lavfi. Inspect the `consent`, `choosing`, `narrow`, `fullscreen` and `detached` screenshots for the origin and controls.
 
-No mode covers a real system picker, Wayland or private windows. Test those by hand with a disposable window.
+Both PipeWire modes need `bwrap`, `dbus-daemon`, `pipewire`, `wireplumber`, `pw-dump`, GStreamer and Python's D-Bus and GLib bindings. The simulated portal gives the reader a connection to the private test graph. These checks cannot establish the permissions of a real portal connection. Verify a real chooser and Wayland separately with disposable windows on an isolated desktop.
 
 ### Wayland drag check
 
