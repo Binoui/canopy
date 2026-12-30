@@ -49,6 +49,12 @@ impl Menu {
 }
 
 impl Shell {
+    pub(in crate::app) fn has_suggestions(&self) -> bool {
+        self.suggestions
+            .as_ref()
+            .is_some_and(|menu| menu.choices(self).is_some())
+    }
+
     fn form_target(&self, document: u32, origin: &str) -> bool {
         self.document == Some(document)
             && self.accepts_suggestions(document)
