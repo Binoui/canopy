@@ -486,7 +486,7 @@ Only `--helper` tests selection printing, using a simulated dialog answer. The G
 | Mode | What the check exercises | What the fixture supplies |
 | --- | --- | --- |
 | `--helper` | Headless Chromium, video playback, track and stream clones, a local WebRTC peer, blocked writes, retry, navigation and renderer loss | Window commands, picker replies and frames |
-| `--reader` | The portal client, PipeWire, WirePlumber and GStreamer, including pause, source loss, cancellation and service loss | A private D-Bus service and two video sources |
+| `--reader` | The portal client, PipeWire, WirePlumber and GStreamer, including padding when the picker omits the size, pause, source loss, cancellation and service loss | A private D-Bus service and two video sources |
 | `--window` (default) | The browser on Xvfb, trusted input, private refusal, camera coexistence, Stop across trees, fullscreen and detached windows | A private D-Bus service, two PipeWire sources and a synthetic FFmpeg camera |
 
 `--helper` needs a built helper. `--reader` builds the desktop unit tests. `--window` uses `canopy-verify` and needs a built desktop and helper, Pillow and FFmpeg with lavfi. Inspect the `consent`, `choosing`, `narrow`, `fullscreen` and `detached` screenshots for the origin and controls.

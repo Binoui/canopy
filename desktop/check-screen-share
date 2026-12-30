@@ -21,6 +21,7 @@ from time import monotonic, sleep
 
 ROOT = Path(__file__).resolve().parent.parent
 COLOURS = {"red": (63, 102, 240), "green": (173, 42, 26), "blue": (32, 240, 118)}
+SOURCE_SIZE = (800, 400)
 SOURCES = {
     "chosen": "pattern=bar horizontal-speed=160 foreground-color=0xffff0000 background-color=0xff00ff00",
     "decoy": "pattern=solid-color foreground-color=0xff0000ff",
@@ -699,8 +700,9 @@ def portal_service(address, choice_path):
             request = Request(sender, options)
             answer = choice()
             if answer["status"] is not None:
-                details = dbus.Dictionary({"source_type": dbus.UInt32(2),
-                                           "size": dbus.Struct((800, 400), signature="ii")}, signature="sv")
+                details = dbus.Dictionary({"source_type": dbus.UInt32(2)}, signature="sv")
+                if size := answer.get("size", SOURCE_SIZE):
+                    details["size"] = dbus.Struct(size, signature="ii")
                 if "serial" in answer:
                     details["pipewire-serial"] = dbus.UInt64(answer["serial"])
                 streams = [dbus.Struct((dbus.UInt32(node), details), signature="ua{sv}") for node in answer["nodes"]]
@@ -763,19 +765,20 @@ class Desktop(Events):
         process.kill()
         process.wait()
 
-    def source(self, name):
+    def source(self, name, size=SOURCE_SIZE):
+        width, height = size
         kind = "Video/Source" if name == "decoy" else "Stream/Output/Video"
         properties = f"p,media.class={kind},node.name={name},node.description={name},node.autoconnect=false"
         self.start(name, "gst-launch-1.0", "-q", "videotestsrc", "is-live=true", *SOURCES[name].split(), "!",
-                   "video/x-raw,format=BGRx,width=800,height=400,framerate=4/1", "!", "pipewiresink", "mode=provide",
+                   f"video/x-raw,format=BGRx,width={width},height={height},framerate=4/1", "!", "pipewiresink", "mode=provide",
                    f"stream-properties={properties}")
         return until(lambda: self.nodes().get(name), f"the {name} source")
 
-    def fresh_source(self):
+    def fresh_source(self, size=SOURCE_SIZE):
         if "chosen" in self.processes:
             self.stop("chosen")
         until(lambda: "chosen" not in self.nodes(), "the previous test source to close")
-        self.chosen = self.source("chosen")
+        self.chosen = self.source("chosen", size)
         return self.chosen
 
     def nodes(self, serial=False):
@@ -855,7 +858,7 @@ def reader_test(binary, desk, frames=10_000):
 
     def read():
         for line in process.stdout:
-            if found := re.search(r"(format|colours|still|end) (.+)", line):
+            if found := re.search(r"(format|colours|padding|still|end) (.+)", line):
                 lines.append(found.groups())
 
     Thread(target=read, daemon=True).start()
@@ -895,6 +898,7 @@ def exercise_reader(binary):
             if shared:
                 same(value("format"), "640x320 Window")
                 same(value("colours"), '{"green", "red"}')
+                same(json.loads(value("padding")), [[0, 0, 0, 0]])
             return value, lambda: finish(value, expected)
 
         desk.answer(0, desk.chosen)
@@ -914,6 +918,20 @@ def exercise_reader(binary):
         desk.expect("closed")
         print("PASS Cancel and denial survive immediate session closure and allow retry")
         print("PASS The reader delivers only the chosen changing source and stopping closes the portal session")
+
+        for size, expected in (((800, 400), [0, 20, 0, 20]), ((360, 220), [25, 0, 25, 0])):
+            node = desk.fresh_source(size)
+            desk.answer(0, node, serial=desk.nodes(serial=True)["chosen"], size=None)
+            value, end = run("Stopped", frames=20)
+            same(value("format"), "640x360 Window")
+            same(value("colours"), '{"green", "red"}')
+            padding = json.loads(value("padding"))
+            end()
+            desk.expect("closed")
+            assert padding, f"No frames for {size}"
+            for edges in padding:
+                assert all(abs(a - b) <= 2 for a, b in zip(edges, expected, strict=True)), (size, edges, expected)
+            print(f"PASS Without picker dimensions, {size} has left, top, right, bottom padding {padding}")
 
         for nodes in ((), (desk.chosen, desk.decoy)):
             desk.answer(0, *nodes)

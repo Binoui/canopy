@@ -106,6 +106,7 @@ pub(super) fn reader(remote: OwnedFd, target: Target, format: Format) -> Command
             Target::Serial(serial) => format!("target-object={serial}"),
         })
         .arg("stream-properties=props,node.dont-reconnect=true,node.dont-fallback=true")
+        .args(["!", "video/x-raw,pixel-aspect-ratio=1/1"])
         .args(["!", "queue", "leaky=downstream", "max-size-buffers=2"])
         .args(["!", "videorate", "drop-only=true", &format!("max-rate={frame_rate}")])
         .args(["!", "videoconvert", "!", "videoscale"])

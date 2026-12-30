@@ -257,21 +257,30 @@ mod tests {
     use std::{collections::BTreeSet, os::unix::fs::FileExt, time::Duration};
     use stream::tests::Peer;
 
-    fn colour(peer: &Peer) -> &'static str {
+    fn sample_frame(peer: &Peer) -> (&'static str, [usize; 4]) {
         let [_, width, height] = [0, 4, 8]
-            .map(|at| u32::from_ne_bytes(peer.header[at..at + 4].try_into().unwrap()) as u64);
-        let sample = |at| {
-            let mut pixel = [0];
-            peer.buffer.read_exact_at(&mut pixel, at).unwrap();
-            pixel[0]
-        };
+            .map(|at| u32::from_ne_bytes(peer.header[at..at + 4].try_into().unwrap()) as usize);
         let luma = width * height;
+        let mut frame = vec![0; luma * 3 / 2];
+        peer.buffer.read_exact_at(&mut frame, 0).unwrap();
+        let (y, chroma) = frame.split_at(luma);
+        let (u, v) = chroma.split_at(luma / 4);
+        let row = y.chunks_exact(width).nth(height / 2).unwrap();
+        let column = y[width / 2..].iter().step_by(width);
+        let black = |&&value: &&u8| value.abs_diff(16) <= 2;
+        let padding = [
+            row.iter().take_while(black).count(),
+            column.clone().take_while(black).count(),
+            row.iter().rev().take_while(black).count(),
+            column.rev().take_while(black).count(),
+        ];
         let middle = width / 2 * (height / 4) + width / 4;
-        pixel_colour([
-            sample(width * (height / 2) + width / 2),
-            sample(luma + middle),
-            sample(luma * 5 / 4 + middle),
-        ])
+        let colour = if u.iter().any(|&value| value > 200) {
+            "blue"
+        } else {
+            pixel_colour([row[width / 2], u[middle], v[middle]])
+        };
+        (colour, padding)
     }
 
     fn pixel_colour(pixel: [u8; 3]) -> &'static str {
@@ -338,12 +347,14 @@ mod tests {
                     let stop = stop.clone();
                     let observer = std::thread::spawn(move || {
                         let mut seen = BTreeSet::new();
+                        let mut padding = BTreeSet::new();
                         for count in 1.. {
                             if peer.signal(Duration::from_secs(12)) != Some(1) {
                                 break;
                             }
-                            let sample = colour(&peer);
+                            let (sample, edges) = sample_frame(&peer);
                             seen.insert(sample);
+                            padding.insert(edges);
                             if !matches!(sample, "red" | "green") {
                                 stop.close();
                                 break;
@@ -353,6 +364,7 @@ mod tests {
                             }
                             if count == 20 {
                                 println!("colours {seen:?}");
+                                println!("padding {}", serde_json::to_string(&padding).unwrap());
                             }
                             if count == 36 {
                                 println!("still {seen:?}");
