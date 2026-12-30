@@ -173,7 +173,8 @@ PAGES = {
     "/frame": "<!doctype html><title>Ready</title><style>body { margin: 0 } iframe { position: fixed; inset: 0; width: 100%;"
               "height: 100%; border: 0 }</style><iframe src=/framed allow=display-capture></iframe><script>"
               "onmessage = event => document.title = event.data</script>",
-    "/framed": "<!doctype html><button style='position:fixed;inset:0;width:100%'>Share</button><script>onclick = () =>"
+    "/framed": "<!doctype html><button style='position:fixed;inset:0;width:100%;height:100%'>Share</button>"
+               "<script>onclick = () =>"
                "navigator.mediaDevices.getDisplayMedia().then(() => 'allowed', e => e.name).then(m => top.postMessage(m, '*'))"
                "</script>",
 }
