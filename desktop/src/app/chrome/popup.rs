@@ -127,8 +127,11 @@ impl Shell {
             .children(self.page_dialog(p.document, cx))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                cx.listener(move |s, e: &MouseDownEvent, window, cx| {
                     s.login_panel = None;
+                    if let Some(popup) = &s.popup {
+                        s.activate_print(popup.document, window);
+                    }
                     let (x, y) = local(e.position);
                     s.popup_input(&format!("down {x} {y} {}", e.click_count));
                     cx.notify();

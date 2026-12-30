@@ -310,6 +310,7 @@ impl Shell {
                 widget: None,
                 ended_widget: 0,
                 dialogs: Default::default(),
+                prints: Default::default(),
                 auth: None,
                 auth_keys: Default::default(),
                 closing: Vec::new(),
@@ -602,6 +603,7 @@ struct Shell {
     widget: Option<Update>,
     ended_widget: u32,
     dialogs: std::collections::HashMap<u32, chrome::dialogs::Dialog>,
+    prints: platform::printing::Prints,
     auth: Option<chrome::auth::SignIn>,
     auth_keys: std::collections::HashSet<String>,
     closing: Vec<closing::Closing>,
@@ -1459,6 +1461,29 @@ impl Shell {
             self.fullscreen_changed(document, fullscreen, window, cx);
             return Ok(());
         }
+        match event {
+            Event::Print {
+                document,
+                id,
+                selection,
+            } => {
+                self.print_started(document, id, selection, cx);
+                return Ok(());
+            }
+            Event::PrintFile { document, id } => {
+                self.print_ready(document, id);
+                return Ok(());
+            }
+            Event::PrintEnd {
+                document,
+                id,
+                failed,
+            } => {
+                self.print_ended(document, id, failed);
+                return Ok(());
+            }
+            _ => {}
+        }
         if let Event::Commit {
             previous: document, ..
         }
@@ -1474,6 +1499,7 @@ impl Shell {
             {
                 self.cancel_web_drag();
             }
+            self.print_document_closed(document);
             self.text_reads.cancel(Some(document));
         }
         if let Event::Crashed { document, request } = event {
@@ -1886,10 +1912,12 @@ impl Shell {
             }
             Event::Popup {
                 document,
+                print_source,
                 url,
                 width,
                 height,
             } => {
+                self.popup_print_input(print_source, document);
                 self.popup_changed(document, &url, width, height, window, cx);
                 return Ok(());
             }
@@ -2449,6 +2477,10 @@ impl Shell {
         if ctrl && shift && !alt && key == "n" {
             return self.open_private(cx);
         }
+        if key == "p" && k.modifiers == gpui::Modifiers::control() && self.print_target().is_none()
+        {
+            return;
+        }
         if key == "escape" && !ctrl && !alt && self.widget.is_some() {
             return self.page_key(event, window, cx);
         }
@@ -2943,6 +2975,7 @@ impl Render for Shell {
         }
         self.sync_colors(cx);
         self.check_auth();
+        self.check_print();
         self.check_web_drag();
         if let Some(view) = self.fullscreen_view(window, cx) {
             return view;

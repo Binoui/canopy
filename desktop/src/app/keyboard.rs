@@ -48,6 +48,7 @@ pub(super) struct Keyboard {
     bounds: Vec<[i32; 4]>,
     copy: Option<CopyRequest>,
     activated: Option<Instant>,
+    print_release: bool,
 }
 
 /// How long a click or key press lets a page copy. Matches Chromium's transient activation.
@@ -96,6 +97,20 @@ impl Shell {
         } else {
             Some(InputTarget::Active(doc))
         }
+    }
+
+    pub(super) fn print_target(&self) -> Option<u32> {
+        if self.widget.is_some()
+            || self.suggestions.is_some()
+            || self.login_panel.is_some()
+            || self.permissions.prompting()
+            || self.form_question().is_some()
+            || self.focused_note().is_some()
+            || self.find_focused()
+        {
+            return None;
+        }
+        self.keyboard_target().map(InputTarget::document)
     }
 
     fn send_input(&mut self, target: InputTarget, input: Input<'_>) {
@@ -196,6 +211,9 @@ impl Shell {
         if !mods.shift {
             self.history_delete_held = false;
         }
+        if !mods.control {
+            self.dialog_keys.remove("p");
+        }
         let Some(target) = self.sync_keyboard() else {
             return;
         };
@@ -222,6 +240,9 @@ impl Shell {
 
     fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, _: &mut Context<Self>) {
         self.dialog_keys.remove(event.keystroke.key.as_str());
+        if event.keystroke.key == "p" && std::mem::take(&mut self.keyboard.print_release) {
+            return;
+        }
         if self.auth_keys.remove(event.keystroke.key.as_str()) {
             return;
         }
@@ -249,6 +270,18 @@ impl Shell {
             layout.clone_into(&mut self.keyboard.layout);
         }
         let Keystroke { key, modifiers, .. } = &event.keystroke;
+        if key == "p" {
+            self.keyboard.print_release = *modifiers == Modifiers::control();
+            if self.keyboard.print_release {
+                if !event.is_held
+                    && self.dialog_keys.insert(key.to_owned())
+                    && self.activate_print(target.document(), window)
+                {
+                    self.page.send(format!("print {}", target.document()));
+                }
+                return;
+            }
+        }
         if (modifiers.control || modifiers.platform)
             && !modifiers.alt
             && matches!(key.as_str(), "a" | "c" | "x" | "v" | "z" | "y")
@@ -261,6 +294,9 @@ impl Shell {
         }
         if !event.is_held {
             self.allow_page_copy(target.document());
+            if !modifiers.control && !modifiers.platform && !modifiers.alt && key != "escape" {
+                self.activate_print(target.document(), window);
+            }
         }
         if key == "enter" {
             match target {

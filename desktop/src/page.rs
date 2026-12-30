@@ -313,6 +313,20 @@ pub enum Event {
         id: u32,
         multiple: bool,
     },
+    Print {
+        document: u32,
+        id: u32,
+        selection: bool,
+    },
+    PrintFile {
+        document: u32,
+        id: u32,
+    },
+    PrintEnd {
+        document: u32,
+        id: u32,
+        failed: bool,
+    },
     Download {
         #[serde(deserialize_with = "decimal")]
         id: u32,
@@ -373,6 +387,7 @@ pub enum Event {
     },
     Popup {
         document: u32,
+        print_source: Option<u32>,
         url: String,
         width: u32,
         height: u32,
@@ -853,6 +868,16 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn print_files_identify_the_document_and_job() {
+        let json = r#"{"event":"printfile","document":7,"id":3}"#;
+        assert_eq!(
+            serde_json::from_str::<Event>(json).unwrap(),
+            Event::PrintFile { document: 7, id: 3 }
+        );
+        assert!(serde_json::from_str::<Event>(r#"{"event":"printfile","id":3}"#).is_err());
     }
 
     #[test]

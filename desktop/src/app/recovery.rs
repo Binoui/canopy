@@ -6,6 +6,7 @@ use canopy_desktop::page::Frames;
 pub(super) struct HelperRun {
     pub page: Page,
     pub transfers: downloads::Transfers,
+    pub print_socket: std::os::unix::net::UnixDatagram,
     pub uploads: Option<platform::uploads::Uploads>,
 }
 
@@ -45,6 +46,7 @@ impl HelperRun {
         let disconnected = platform::filter::attach(&mut command, blocker.clone())?;
         let audio_errors = platform::audio::attach(&mut command)?;
         let capture = capture::Capture::attach(&mut command)?;
+        let print_socket = platform::printing::transport::attach(&mut command)?;
         let (page, frames) = if software {
             Page::spawn(command)
         } else {
@@ -61,6 +63,7 @@ impl HelperRun {
             State::Live(Box::new(Self {
                 page,
                 transfers,
+                print_socket,
                 uploads,
             })),
             capture,
@@ -285,6 +288,7 @@ impl Shell {
         }
         self.ended_widget = 0;
         self.dialogs.clear();
+        self.prints.clear();
         self.auth = None;
         self.closing.clear();
         self.recovery_error(if restart {
