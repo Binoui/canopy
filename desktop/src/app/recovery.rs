@@ -7,6 +7,7 @@ pub(super) struct HelperRun {
     pub page: Page,
     pub transfers: downloads::Transfers,
     pub print_socket: std::os::unix::net::UnixDatagram,
+    pub share_socket: std::os::unix::net::UnixDatagram,
     pub uploads: Option<platform::uploads::Uploads>,
 }
 
@@ -47,6 +48,7 @@ impl HelperRun {
         let audio_errors = platform::audio::attach(&mut command)?;
         let capture = capture::Capture::attach(&mut command)?;
         let print_socket = platform::printing::transport::attach(&mut command)?;
+        let share_socket = platform::screen_share::attach(&mut command)?;
         let (page, frames) = if software {
             Page::spawn(command)
         } else {
@@ -64,6 +66,7 @@ impl HelperRun {
                 page,
                 transfers,
                 print_socket,
+                share_socket,
                 uploads,
             })),
             capture,
@@ -272,6 +275,7 @@ impl Shell {
         };
         self.exit_fullscreen(false, cx);
         self.capture.stop();
+        self.shares.clear();
         self.permissions.shutdown();
         self.clear_active(cx);
         self.clear_reference(cx);

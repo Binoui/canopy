@@ -9,6 +9,7 @@ pub(super) mod notifications;
 mod parent;
 pub(super) mod pointer;
 pub(super) mod printing;
+pub(super) mod screen_share;
 pub(super) mod uploads;
 
 use anyhow::{Context, Result, ensure};

@@ -1,0 +1,351 @@
+use super::state::Surface;
+use async_channel::Receiver;
+use futures_lite::{FutureExt, StreamExt};
+use std::{collections::HashMap, future::Future, os::fd::OwnedFd, time::Duration};
+use zbus::{
+    Connection, Proxy,
+    connection::Builder,
+    fdo::DBusProxy,
+    zvariant::{self, DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value},
+};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PATH: &str = "/org/freedesktop/portal/desktop";
+const SCREEN_CAST: &str = "org.freedesktop.portal.ScreenCast";
+const TOKEN: &str = "canopy_share";
+const PICKER: &str = "canopy_pick";
+const SCREEN: u32 = 1;
+const WINDOW: u32 = 2;
+const EMBEDDED_CURSOR: u32 = 2;
+const PATIENCE: Duration = Duration::from_secs(300);
+const STARTUP: Duration = Duration::from_secs(15);
+
+type Properties = HashMap<String, OwnedValue>;
+type Source = (u32, Option<(i32, i32)>, Surface);
+
+pub(super) struct Choice {
+    pub remote: OwnedFd,
+    pub node: u32,
+    pub size: Option<(i32, i32)>,
+    pub surface: Surface,
+}
+
+pub(super) enum Begin {
+    Stale,
+    Failed(String),
+    Sharing(Receiver<()>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum End {
+    Stopped,
+    Cancelled,
+    Refused,
+    SourceClosed,
+    Unavailable(String),
+}
+
+impl From<zbus::Error> for End {
+    fn from(error: zbus::Error) -> Self {
+        Self::Unavailable(error.to_string())
+    }
+}
+
+impl From<zvariant::Error> for End {
+    fn from(error: zvariant::Error) -> Self {
+        Self::Unavailable(error.to_string())
+    }
+}
+
+fn unavailable<T>(reason: &str) -> Result<T, End> {
+    Err(End::Unavailable(reason.into()))
+}
+
+async fn within<T>(
+    limit: Duration,
+    reason: &str,
+    work: impl Future<Output = Result<T, End>>,
+) -> Result<T, End> {
+    work.or(async {
+        async_io::Timer::after(limit).await;
+        unavailable(reason)
+    })
+    .await
+}
+
+async fn until_stopped<T>(stopped: &Receiver<()>) -> Result<T, End> {
+    let _ = stopped.recv().await;
+    Err(End::Stopped)
+}
+
+struct Portal {
+    bus: Connection,
+    service: Proxy<'static>,
+    owner: String,
+    sender: String,
+}
+
+impl Portal {
+    async fn connect() -> Result<Self, End> {
+        let bus = Builder::session()?
+            .method_timeout(Duration::from_secs(10))
+            .build()
+            .await?;
+        let named = Proxy::new(&bus, PORTAL, PATH, SCREEN_CAST).await?;
+        named.get_property::<u32>("version").await?;
+        let owner = DBusProxy::new(&bus)
+            .await?
+            .get_name_owner(PORTAL.try_into().map_err(zbus::Error::from)?)
+            .await
+            .map_err(zbus::Error::from)?
+            .to_string();
+        let sender = bus
+            .unique_name()
+            .map(|name| name.trim_start_matches(':').replace('.', "_"));
+        let Some(sender) = sender else {
+            return unavailable("No session bus name");
+        };
+        Ok(Self {
+            service: Proxy::new(&bus, owner.clone(), PATH, SCREEN_CAST).await?,
+            bus,
+            owner,
+            sender,
+        })
+    }
+
+    fn request(&self, token: &str) -> String {
+        format!("{PATH}/request/{}/{token}", self.sender)
+    }
+
+    fn session(&self) -> String {
+        format!("{PATH}/session/{}/{TOKEN}", self.sender)
+    }
+
+    async fn object(&self, path: String, interface: &'static str) -> Result<Proxy<'static>, End> {
+        Ok(Proxy::new(&self.bus, self.owner.clone(), path, interface).await?)
+    }
+
+    async fn ask<B: serde::Serialize + DynamicType>(
+        &self,
+        method: &str,
+        token: &str,
+        body: &B,
+    ) -> Result<Properties, End> {
+        let path = self.request(token);
+        let request = self
+            .object(path.clone(), "org.freedesktop.portal.Request")
+            .await?;
+        let mut responses = request.receive_signal("Response").await?;
+        let handle: OwnedObjectPath = self.service.call(method, body).await?;
+        if handle.as_str() != path {
+            return unavailable("Unexpected portal request");
+        }
+        let Some(response) = responses.next().await else {
+            return unavailable("No portal response");
+        };
+        match response.body().deserialize()? {
+            (0, results) => Ok(results),
+            (1u32, _) => Err(End::Cancelled),
+            _ => Err(End::Refused),
+        }
+    }
+
+    async fn pick(&self, parent: &str) -> Result<Choice, End> {
+        let types: u32 = self.service.get_property("AvailableSourceTypes").await?;
+        let types = types & (SCREEN | WINDOW);
+        if types == 0 {
+            return unavailable("This desktop cannot share a screen or window");
+        }
+        let cursors: u32 = self
+            .service
+            .get_property("AvailableCursorModes")
+            .await
+            .unwrap_or(0);
+        let path = self.session();
+        let session = ObjectPath::try_from(path.as_str())?;
+        let mut options = HashMap::from([
+            ("handle_token", Value::from("canopy_sources")),
+            ("types", Value::from(types)),
+            ("multiple", Value::from(false)),
+        ]);
+        if cursors & EMBEDDED_CURSOR != 0 {
+            options.insert("cursor_mode", Value::from(EMBEDDED_CURSOR));
+        }
+        within(
+            STARTUP,
+            "The screen sharing service did not answer",
+            self.ask("SelectSources", "canopy_sources", &(&session, options)),
+        )
+        .await?;
+        let options = HashMap::from([("handle_token", Value::from(PICKER))]);
+        let results = within(
+            PATIENCE,
+            "The system picker timed out",
+            self.ask("Start", PICKER, &(&session, parent, options)),
+        )
+        .await?;
+        let (node, size, surface) = stream(results)?;
+        let remote: zvariant::OwnedFd = self
+            .service
+            .call(
+                "OpenPipeWireRemote",
+                &(&session, HashMap::<&str, Value>::new()),
+            )
+            .await?;
+        Ok(Choice {
+            remote: remote.into(),
+            node,
+            size,
+            surface,
+        })
+    }
+
+    async fn create(&self) -> Result<(), End> {
+        let options = HashMap::from([
+            ("handle_token", Value::from("canopy_session")),
+            ("session_handle_token", Value::from(TOKEN)),
+        ]);
+        let results = self
+            .ask("CreateSession", "canopy_session", &(options,))
+            .await?;
+        let handle = match results.get("session_handle").map(|value| &**value) {
+            Some(Value::Str(path)) => path.as_str(),
+            Some(Value::ObjectPath(path)) => path.as_str(),
+            _ => "",
+        };
+        if handle != self.session() {
+            return unavailable("Unexpected portal session");
+        }
+        Ok(())
+    }
+
+    async fn close(&self) {
+        for (path, interface) in [
+            (self.request(PICKER), "org.freedesktop.portal.Request"),
+            (self.session(), "org.freedesktop.portal.Session"),
+        ] {
+            if let Ok(object) = self.object(path, interface).await {
+                let _ = object.call_noreply("Close", &()).await;
+            }
+        }
+    }
+}
+
+fn stream(results: Properties) -> Result<Source, End> {
+    let Some(Value::Array(streams)) = results.get("streams").map(|value| &**value) else {
+        return unavailable("The system picker returned no source");
+    };
+    let [Value::Structure(stream)] = streams.inner() else {
+        return unavailable("The system picker must return one source");
+    };
+    let [Value::U32(node), Value::Dict(details)] = stream.fields() else {
+        return unavailable("The system picker returned an invalid source");
+    };
+    let surface = match details.get::<&str, u32>(&"source_type")? {
+        None | Some(SCREEN) => Surface::Screen,
+        Some(WINDOW) => Surface::Window,
+        Some(_) => return unavailable("The system picker returned an unsupported source"),
+    };
+    let size = details.get::<&str, (i32, i32)>(&"size").ok().flatten();
+    Ok((*node, size, surface))
+}
+
+pub(super) async fn share(
+    parent: &str,
+    stopped: Receiver<()>,
+    begin: impl FnOnce(Choice) -> Begin,
+) -> End {
+    let portal = match until_stopped(&stopped)
+        .or(within(
+            STARTUP,
+            "The screen sharing service did not start",
+            Portal::connect(),
+        ))
+        .await
+    {
+        Ok(portal) => portal,
+        Err(end) => return end,
+    };
+    let work = async {
+        let mut owners = Proxy::new(&portal.bus, PORTAL, PATH, SCREEN_CAST)
+            .await?
+            .receive_owner_changed()
+            .await?;
+        let session = portal
+            .object(portal.session(), "org.freedesktop.portal.Session")
+            .await?;
+        let mut closed = session.receive_signal("Closed").await?;
+        let current = DBusProxy::new(&portal.bus)
+            .await?
+            .get_name_owner(PORTAL.try_into().map_err(zbus::Error::from)?)
+            .await
+            .map_err(zbus::Error::from)?;
+        if current.as_str() != portal.owner {
+            return unavailable("The screen sharing service changed");
+        }
+        let lost = async {
+            owners.next().await;
+            unavailable("The screen sharing service stopped")
+        };
+        let revoked = async {
+            closed.next().await;
+            Err(End::SourceClosed)
+        };
+        let sharing = async {
+            within(
+                STARTUP,
+                "The screen sharing service did not answer",
+                portal.create(),
+            )
+            .await?;
+            match begin(portal.pick(parent).await?) {
+                Begin::Stale => Err(End::Stopped),
+                Begin::Failed(reason) => Err(End::Unavailable(reason)),
+                Begin::Sharing(ended) => {
+                    let _ = ended.recv().await;
+                    Err(End::SourceClosed)
+                }
+            }
+        };
+        lost.or(revoked).or(sharing).await
+    };
+    let result: Result<(), End> = until_stopped(&stopped).or(work).await;
+    portal.close().await;
+    result.err().unwrap_or(End::Stopped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn results(streams: Vec<(u32, HashMap<&str, Value<'_>>)>) -> Properties {
+        let value = Value::from(streams).try_into_owned().unwrap();
+        HashMap::from([("streams".into(), value)])
+    }
+
+    #[test]
+    fn only_one_screen_or_window_is_accepted() {
+        let details = |kind: u32| {
+            HashMap::from([
+                ("source_type", Value::from(kind)),
+                ("size", Value::from((800, 600))),
+            ])
+        };
+        assert_eq!(
+            stream(results(vec![(42, details(WINDOW))])),
+            Ok((42, Some((800, 600)), Surface::Window))
+        );
+        assert_eq!(
+            stream(results(vec![(7, HashMap::new())])),
+            Ok((7, None, Surface::Screen))
+        );
+        for bad in [
+            results(vec![]),
+            results(vec![(1, details(SCREEN)), (2, details(WINDOW))]),
+            results(vec![(1, details(4))]),
+            Properties::new(),
+        ] {
+            assert!(matches!(stream(bad), Err(End::Unavailable(_))));
+        }
+    }
+}

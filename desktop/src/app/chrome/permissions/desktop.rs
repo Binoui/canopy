@@ -101,6 +101,7 @@ impl Shell {
         }
         self.text_reads.cancel(Some(document));
         self.capture.end_document(document);
+        self.end_document_share(document);
         self.permissions.end_document(document);
         self.live_pages.retain(|p| p.document != document);
     }
@@ -108,6 +109,10 @@ impl Shell {
     pub(crate) fn in_use(&self, document: u32) -> bool {
         self.dialogs.contains_key(&document)
             || self.capture.in_use(document)
+            || self
+                .shares
+                .sharing()
+                .is_some_and(|(job, _)| job.owner.document == document)
             || self
                 .permissions
                 .desktop

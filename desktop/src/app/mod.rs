@@ -311,6 +311,7 @@ impl Shell {
                 ended_widget: 0,
                 dialogs: Default::default(),
                 prints: Default::default(),
+                shares: Default::default(),
                 auth: None,
                 auth_keys: Default::default(),
                 closing: Vec::new(),
@@ -604,6 +605,7 @@ struct Shell {
     ended_widget: u32,
     dialogs: std::collections::HashMap<u32, chrome::dialogs::Dialog>,
     prints: platform::printing::Prints,
+    shares: platform::screen_share::Shares,
     auth: Option<chrome::auth::SignIn>,
     auth_keys: std::collections::HashSet<String>,
     closing: Vec<closing::Closing>,
@@ -872,6 +874,7 @@ impl Shell {
                 self.text_reads.cancel(Some(p.document));
                 self.capture.end_document(p.document);
                 self.permissions.end_document(p.document);
+                self.shares.end(|job| job.owner.document == p.document);
                 self.page.send(format!("discard {}", p.document));
                 self.tree.audible.remove(&p.committed.visit);
                 if self.document == Some(p.document) {
@@ -1482,6 +1485,23 @@ impl Shell {
                 self.print_ended(document, id, failed);
                 return Ok(());
             }
+            Event::Share {
+                document,
+                origin,
+                id,
+                limits,
+            } => {
+                self.share_requested(document, &origin, id, limits, cx);
+                return Ok(());
+            }
+            Event::ShareEnd {
+                document,
+                id,
+                failed,
+            } => {
+                self.share_ended(document, id, failed);
+                return Ok(());
+            }
             _ => {}
         }
         if let Event::Commit {
@@ -1605,6 +1625,7 @@ impl Shell {
                     uploads.end_document(document);
                 }
                 self.capture.end_document(document);
+                self.end_document_share(document);
                 self.permissions.end_document(document);
                 return Ok(());
             }
@@ -2668,6 +2689,9 @@ impl Shell {
         if matches!(self.mode, Mode::Read) && !ctrl && !alt && self.permission_key(event) {
             return;
         }
+        if matches!(self.mode, Mode::Read) && !ctrl && !alt && self.share_key(event, cx) {
+            return;
+        }
         if ctrl && !alt && key == "j" && (self.page_input().is_some() || self.page.downloading()) {
             return self.open_downloads(cx);
         }
@@ -2976,6 +3000,7 @@ impl Render for Shell {
         self.sync_colors(cx);
         self.check_auth();
         self.check_print();
+        self.check_share();
         self.check_web_drag();
         if let Some(view) = self.fullscreen_view(window, cx) {
             return view;
@@ -3131,11 +3156,12 @@ impl Render for Shell {
             .children(self.reading_panel(cx))
             .children(self.popup_view(window, cx))
             .when(!self.detached_focused(), |root| {
-                root.children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
+                root.children(self.site_prompt(cx).or_else(|| self.login_popup(cx)))
                     .children(self.form_dialog(cx))
                     .children(self.quick_open(cx))
             })
             .children(self.context_menu(window, cx))
             .children(self.auth_dialog(window, cx))
+            .children(self.share_indicator(BAR + 6., cx))
     }
 }

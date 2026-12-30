@@ -131,6 +131,7 @@ impl Shell {
             !self.is_private()
                 && self.popup.is_none()
                 && self.permissions.pending.is_none()
+                && self.shares.pending().is_none()
                 && self.loading.is_none()
                 && self.error.is_none()
                 && r.current(self.document, self.tree.location())

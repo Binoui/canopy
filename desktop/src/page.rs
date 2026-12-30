@@ -327,6 +327,17 @@ pub enum Event {
         id: u32,
         failed: bool,
     },
+    Share {
+        document: u32,
+        origin: String,
+        id: u32,
+        limits: String,
+    },
+    ShareEnd {
+        document: u32,
+        id: u32,
+        failed: bool,
+    },
     Download {
         #[serde(deserialize_with = "decimal")]
         id: u32,

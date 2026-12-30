@@ -731,6 +731,7 @@ impl Shell {
             self.blur_keyboard();
             self.dialog_keys.remove("p");
             self.prints.blur(window.window_handle().window_id());
+            self.shares.blur(window.window_handle().window_id());
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();
             let dismissed = self.panes.menu.take().is_some() | self.menu.take().is_some();
@@ -952,13 +953,14 @@ impl Shell {
                 self.pair()
                     .is_some_and(|p| p.slots[1] == self.forest.current()),
                 |root| {
-                    root.children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
+                    root.children(self.site_prompt(cx).or_else(|| self.login_popup(cx)))
                         .children(self.reading_panel(cx))
                         .children(self.form_dialog(cx))
                 },
             )
             .children(self.context_menu(window, cx))
             .children(self.auth_dialog(window, cx))
+            .children(self.share_indicator(BAR + 6., cx))
     }
 
     pub(super) fn auth_window(&self, owner: AuthOwner) -> Option<AnyWindowHandle> {
@@ -1287,6 +1289,7 @@ impl Shell {
                     let clicks = e.click_count;
                     s.input_for(doc, format!("down {x} {y} {clicks} {flags} {doc} {id}"), cx);
                     s.activate_print(doc, window);
+                    s.activate_share(doc, window);
                     cx.notify();
                 }),
             )
@@ -1985,6 +1988,7 @@ impl Shell {
         self.panes.other.view.flush_scroll(&mut self.tree.browser);
         self.tree.flush_scroll();
         self.capture.stop();
+        self.shares.clear();
         self.permissions.shutdown();
         self.replication.begin_stop();
         self.page.begin_close();
