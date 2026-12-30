@@ -524,7 +524,7 @@ function tone() {
             self.page("Popup", """<button onclick="opener.postMessage('Returned', location.origin); close()">Done</button>""")
             return
         if self.path == "/capture-devices":
-            self.page("Devices", Path(__file__).with_name("src").joinpath("capture/devices.html").read_text())
+            self.page("Devices", Path(__file__).with_name("src").joinpath("platform/linux/capture/devices.html").read_text())
             return
         if self.path == "/plain":
             self.page("Sign in", """
