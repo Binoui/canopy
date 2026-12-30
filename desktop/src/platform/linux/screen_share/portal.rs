@@ -1,7 +1,15 @@
 use super::{state::Surface, stream::Target};
 use async_channel::Receiver;
 use futures_lite::{FutureExt, StreamExt};
-use std::{cell::Cell, collections::HashMap, future::Future, os::fd::OwnedFd, time::Duration};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    future::{Future, poll_fn},
+    os::fd::OwnedFd,
+    pin::pin,
+    task::Poll,
+    time::Duration,
+};
 use zbus::{
     Connection, Proxy,
     connection::Builder,
@@ -312,42 +320,136 @@ pub(super) async fn share(
         }
         let lost = async {
             owners.next().await;
-            unavailable("The screen sharing service stopped")
+            End::Unavailable("The screen sharing service stopped".into())
         };
         let revoked = async {
             closed.next().await;
-            Err(End::Interrupted)
+            End::Interrupted
         };
-        let sharing = async {
+        let pick = async {
             within(
                 STARTUP,
                 "The screen sharing service did not answer",
                 portal.create(),
             )
             .await?;
-            let choice = portal.pick(parent).await?;
-            if stopped.is_closed() {
-                return Err(End::Stopped);
-            }
-            match begin(choice) {
-                Begin::Stale => Err(End::Stopped),
-                Begin::Failed(reason) => Err(End::Unavailable(reason)),
-                Begin::Sharing(ended) => match ended.recv().await {
-                    Ok(()) => Err(End::Stopped),
-                    Err(_) => Err(End::Interrupted),
-                },
-            }
+            portal.pick(parent).await
         };
-        lost.or(revoked).or(sharing).await
+        Err(run_session(&stopped, lost, revoked, pick, begin).await)
     };
     let result: Result<(), End> = until_stopped(&stopped).or(work).await;
     portal.close().await;
     result.err().unwrap_or(End::Stopped)
 }
 
+async fn run_session<T>(
+    stopped: &Receiver<()>,
+    lost: impl Future<Output = End>,
+    revoked: impl Future<Output = End>,
+    pick: impl Future<Output = Result<T, End>>,
+    begin: impl FnOnce(T) -> Begin,
+) -> End {
+    let mut lost = pin!(lost);
+    let mut revoked = pin!(revoked);
+    let mut pick = pin!(pick);
+    let selection = poll_fn(|cx| {
+        if let Poll::Ready(end) = lost.as_mut().poll(cx) {
+            return Poll::Ready(Err(end));
+        }
+        let closed = revoked.as_mut().poll(cx);
+        match (pick.as_mut().poll(cx), closed) {
+            (Poll::Ready(Err(end @ (End::Cancelled | End::Refused))), _) => Poll::Ready(Err(end)),
+            (_, Poll::Ready(end)) => Poll::Ready(Err(end)),
+            (result, _) => result,
+        }
+    })
+    .await;
+    let choice = match selection {
+        Ok(choice) => choice,
+        Err(end) => return end,
+    };
+    let sharing = async {
+        if stopped.is_closed() {
+            return End::Stopped;
+        }
+        match begin(choice) {
+            Begin::Stale => End::Stopped,
+            Begin::Failed(reason) => End::Unavailable(reason),
+            Begin::Sharing(ended) => match ended.recv().await {
+                Ok(()) => End::Stopped,
+                Err(_) => End::Interrupted,
+            },
+        }
+    };
+    lost.or(revoked).or(sharing).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_lite::future::{block_on, poll_once};
+    use std::future::{pending, ready};
+
+    fn must_not_start(_: ()) -> Begin {
+        panic!("started a reader without a live selection")
+    }
+
+    fn immediate(session: impl Future<Output = End>) -> End {
+        block_on(poll_once(session)).expect("session still pending")
+    }
+
+    #[test]
+    fn picker_rejections_survive_immediate_session_closure() {
+        let (_stop, stopped) = async_channel::bounded(1);
+        let outcomes = [End::Cancelled, End::Refused].map(|reason| {
+            let closed = ready(End::Interrupted);
+            let pick = ready(Err(reason));
+            immediate(run_session(
+                &stopped,
+                pending(),
+                closed,
+                pick,
+                must_not_start,
+            ))
+        });
+        assert_eq!(outcomes, [End::Cancelled, End::Refused]);
+    }
+
+    #[test]
+    fn withdrawal_without_an_answer_interrupts_the_picker() {
+        let (_stop, stopped) = async_channel::bounded(1);
+        let closed = ready(End::Interrupted);
+        let session = run_session(&stopped, pending(), closed, pending(), must_not_start);
+        assert_eq!(immediate(session), End::Interrupted);
+    }
+
+    #[test]
+    fn a_ready_choice_cannot_start_after_stop_service_loss_or_revocation() {
+        let (stop, stopped) = async_channel::bounded(1);
+        let choice = || ready(Ok(()));
+        let lost = || End::Unavailable("service stopped".into());
+        let closed = || ready(End::Interrupted);
+        let session = run_session(&stopped, pending(), closed(), choice(), must_not_start);
+        assert_eq!(immediate(session), End::Interrupted);
+        let session = run_session(&stopped, ready(lost()), closed(), choice(), must_not_start);
+        assert_eq!(immediate(session), lost());
+        stop.close();
+        let session = run_session(&stopped, pending(), pending(), choice(), must_not_start);
+        assert_eq!(immediate(session), End::Stopped);
+    }
+
+    #[test]
+    fn withdrawal_during_selection_is_checked_before_delivery() {
+        let (_stop, stopped) = async_channel::bounded(1);
+        let (close, closed) = async_channel::bounded(1);
+        let revoked = async { closed.recv().await.unwrap() };
+        let pick = async {
+            close.try_send(End::Interrupted).unwrap();
+            Ok(())
+        };
+        let session = run_session(&stopped, pending(), revoked, pick, must_not_start);
+        assert_eq!(immediate(session), End::Interrupted);
+    }
 
     fn results(streams: Vec<(u32, HashMap<&str, Value<'_>>)>) -> Properties {
         let value = Value::from(streams).try_into_owned().unwrap();
