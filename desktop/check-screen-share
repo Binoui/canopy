@@ -920,10 +920,25 @@ def page(expected, seconds=30):
         raise AssertionError(f"{error}, saw {title()}") from None
 
 
-def windows(pattern="Canopy"):
-    result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", pattern],
+def windows():
+    result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Canopy"],
                             capture_output=True, text=True)
     return set(result.stdout.split())
+
+
+def open_window(main, shortcut, title):
+    before = windows()
+    assert main in before, "The main Canopy window is no longer visible"
+    subprocess.run(["xdotool", "windowraise", main, "windowfocus", "--sync", main,
+                    "key", "--clearmodifiers", shortcut], check=True)
+
+    def opened():
+        for window in windows() - before:
+            result = subprocess.run(["xdotool", "getwindowname", window], capture_output=True, encoding="utf-8")
+            if result.returncode == 0 and result.stdout.rstrip("\n") == title:
+                return window
+
+    return until(opened, title)
 
 
 def click(window, x, y):
@@ -932,8 +947,7 @@ def click(window, x, y):
 
 
 def check_private(main, origin, private, desk):
-    drive("key", "ctrl+shift+n")
-    window, = until(lambda: windows("^Private · Canopy$"), "the private window")
+    window = open_window(main, "ctrl+shift+n", "Private · Canopy")
     subprocess.run(["xdotool", "windowraise", window, "windowfocus", "--sync", window,
                     "key", "--clearmodifiers", "ctrl+n", "sleep", ".3", "type", "--delay", "18",
                     "--", origin + "/private"], check=True)
@@ -960,8 +974,8 @@ def check_detached(run, desk, origin):
     drive("type", origin + "/share")
     drive("key", "Return")
     page("Ready")
-    drive("key", "ctrl+alt+p")
-    window, = until(lambda: windows("Canopy.*Page window"), "the detached page")
+    main, = windows()
+    window = open_window(main, "ctrl+alt+p", "Canopy · Page window")
     subprocess.run(["xdotool", "windowfocus", "--sync", window, "sleep", ".5"], check=True)
     for turn in (1, 2):
         desk.answer(0, desk.fresh_source())
