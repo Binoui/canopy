@@ -51,12 +51,14 @@ impl Prints {
         self.jobs.get(&job.id).is_some_and(|print| print.job == job)
     }
 
-    pub(super) fn activate(&mut self, owner: Owner) -> bool {
-        if self
-            .jobs
+    pub(in crate::app) fn busy(&self) -> bool {
+        self.jobs
             .values()
             .any(|print| print.phase != Phase::Submitting)
-        {
+    }
+
+    pub(super) fn activate(&mut self, owner: Owner) -> bool {
+        if self.busy() {
             return false;
         }
         self.gesture = Some((owner, Instant::now()));
@@ -210,12 +212,14 @@ mod tests {
             assert!(prints.open(Job { owner, ..first }).is_none());
         }
         let files = prints.open(first).unwrap();
+        assert!(prints.busy());
         assert!(prints.contains(first));
         assert!(!prints.contains(job(6, first.id)));
         assert!(!prints.activate(first.owner));
         assert!(prints.open(job(5, 2)).is_none());
         assert_eq!(prints.end(first), Some(false));
         assert!(!prints.watching());
+        assert!(!prints.busy());
         assert!(files.is_closed());
         assert!(prints.open(job(5, 2)).is_none());
     }
@@ -249,6 +253,7 @@ mod tests {
             assert!(prints.approve(current, false));
             prints.deliver(current, Ok(tempfile::tempfile()?))?;
             files.try_recv()?;
+            assert!(!prints.busy());
             assert!(!prints.abort(1, 5, id));
         }
         let next = job(5, 5);

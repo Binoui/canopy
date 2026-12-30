@@ -36,6 +36,7 @@ impl Shell {
             || self.focused_dialog().is_some()
             || self.find_focused()
             || self.permissions.prompting()
+            || self.prints.busy()
             || self
                 .desktop_origin(owner.document, owner.origin.as_str())
                 .is_none()

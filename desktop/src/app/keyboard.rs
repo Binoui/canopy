@@ -104,7 +104,7 @@ impl Shell {
             || self.suggestions.is_some()
             || self.login_panel.is_some()
             || self.permissions.prompting()
-            || self.shares.asking().is_some()
+            || self.shares.pending().is_some()
             || self.form_question().is_some()
             || self.focused_note().is_some()
             || self.find_focused()
