@@ -158,6 +158,14 @@ SHARE = """<!doctype html><title>Ready</title><style>
         document.title = refused.join(' ')
     }
 </script>"""
+HELPER_READY = """<script>
+    addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const target = document.elementFromPoint(450, 100)
+        const button = target instanceof HTMLIFrameElement ? target.contentDocument.elementFromPoint(450, 100) : target
+        if (button?.localName === 'button' && button.textContent === 'Share' && !button.disabled)
+            document.title = 'Ready ' + location.href
+    })))
+</script>"""
 PAGES = {
     **dict.fromkeys(("/private", "/camera", "/clones", "/constraints", "/stall",
                      "/share", "/fullscreen", "/automatic", "/policy"), SHARE),
@@ -181,10 +189,13 @@ class Site(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        page = PAGES.get(self.path)
+        path, _, query = self.path.partition("?")
+        page = PAGES.get(path)
+        if query.startswith("visit=") and path not in ("/automatic", "/framed", "/plain") and page:
+            page += HELPER_READY
         self.send_response(200 if page else 404)
         self.send_header("Content-Type", "text/html")
-        if self.path == "/policy":
+        if path == "/policy":
             self.send_header("Permissions-Policy", "display-capture=()")
         self.end_headers()
         self.wfile.write((page or "").encode())
@@ -309,7 +320,8 @@ class Stream:
 class Helper(Events):
     def __init__(self, folder):
         super().__init__({"share", "shareend", "permission"})
-        self.titles = []
+        self.history = {}
+        self.document = None
         (folder / "web").mkdir(mode=0o700)
         self.log = (folder / "helper.log").open("w+")
         self.socket, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -329,7 +341,7 @@ class Helper(Events):
             if width == 0xffffffff:
                 event = json.loads(self.process.stdout.read(height))
                 if event["event"] == "title":
-                    self.titles.append(event["title"])
+                    self.history.setdefault(event["document"], []).append(event["title"])
                 self.queue.put(event)
             else:
                 self.process.stdout.read(16 + width * height * 4)
@@ -338,13 +350,19 @@ class Helper(Events):
         self.process.stdin.write((command + "\n").encode())
         self.process.stdin.flush()
 
+    @property
+    def titles(self):
+        return self.history.get(self.document, [])
+
     def load(self, url):
         self.request += 1
-        self.titles.clear()
-        self.send(f"load {self.request} {url}")
-        document = self.expect("commit", request=self.request)["document"]
-        self.expect("loaded", document=document)
-        return document
+        visit = f"{url}?visit={self.request}"
+        self.send(f"load {self.request} {visit}")
+        self.document = self.expect("commit", request=self.request, url=visit)["document"]
+        self.expect("loaded", document=self.document)
+        if not url.endswith("/automatic"):
+            self.title("Ready " + visit)
+        return self.document
 
     def click(self, x=450, y=100):
         self.send(f"click {x} {y}")
