@@ -1,5 +1,6 @@
 mod jobs;
 mod layout;
+mod pages;
 mod parent;
 mod portal;
 pub(in crate::app) mod transport;
@@ -108,9 +109,25 @@ impl Shell {
             let live = window
                 .update(cx, |_, window, _| window.is_window_active())
                 .unwrap_or(false);
-            let approve = |layout: Layout| {
-                this.update(cx, |shell, _| shell.print_approved(job, &layout))
-                    .unwrap_or(false)
+            let approve = |approval: portal::Approval<'_>| {
+                this.update(cx, |shell, _| {
+                    if shell.print_owner(document).map(|(owner, _)| owner) != Some(job.owner) {
+                        return false;
+                    }
+                    match approval {
+                        portal::Approval::Render(layout) => shell.print_approved(job, layout),
+                        portal::Approval::SubmitRanges => {
+                            if !shell.prints.filtered(job) {
+                                return false;
+                            }
+                            shell
+                                .page
+                                .send(format!("print-reply {document} {id} release"));
+                            true
+                        }
+                    }
+                })
+                .unwrap_or(false)
             };
             let result = if let Some(parent) = identifier.as_ref().filter(|_| live) {
                 portal::run(&parent.name, selection, files, approve).await
@@ -141,13 +158,15 @@ impl Shell {
         let Ok(settings) = serde_json::to_string(layout) else {
             return false;
         };
-        if self.print_owner(document).map(|(owner, _)| owner) != Some(job.owner)
-            || !self.prints.approve(job)
-        {
+        let ranged = !layout.pages.is_empty();
+        if !self.prints.approve(job, ranged) {
             return false;
         }
-        self.page
-            .send(format!("print-reply {document} {} {settings}", job.id));
+        let filter = if ranged { "filter " } else { "" };
+        self.page.send(format!(
+            "print-reply {document} {} {filter}{settings}",
+            job.id
+        ));
         true
     }
 
@@ -159,6 +178,7 @@ impl Shell {
             && let Err(error) = self.prints.deliver(Job { owner, id }, file)
         {
             self.prints.end(Job { owner, id });
+            self.cancel_print(document, id);
             self.notice(format!("Could not read the printed page. {error}"));
         }
     }

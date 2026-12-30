@@ -1,4 +1,4 @@
-use super::layout::Layout;
+use super::{layout::Layout, pages};
 use async_channel::Receiver;
 use futures_lite::{FutureExt, StreamExt};
 use std::{collections::HashMap, fs::File, time::Duration};
@@ -18,6 +18,11 @@ const UNCONFIRMED: &str = "Print not confirmed. Check the printer first.";
 pub(super) type Properties = HashMap<String, OwnedValue>;
 type Failure<T> = Result<T, String>;
 
+pub(super) enum Approval<'a> {
+    Render(&'a Layout),
+    SubmitRanges,
+}
+
 enum Reply {
     Response(u32, Properties),
     Cancelled,
@@ -34,7 +39,7 @@ async fn ask<B: serde::Serialize + DynamicType>(
     token: &str,
     body: &B,
     files: &Receiver<File>,
-    dispatch: impl FnOnce(),
+    dispatch: impl FnOnce() -> bool,
 ) -> zbus::Result<Reply> {
     let bus = portal.connection();
     let sender = bus
@@ -60,10 +65,9 @@ async fn ask<B: serde::Serialize + DynamicType>(
     if owner.as_str() != portal.destination().as_str() {
         return Err(zbus::Error::Failure("The print service changed".into()));
     }
-    if files.is_closed() {
+    if files.is_closed() || !dispatch() {
         return Ok(Reply::Cancelled);
     }
-    dispatch();
     let started: zbus::Result<OwnedObjectPath> = portal.call(method, body).await;
     let answer = async {
         if started?.as_str() != path {
@@ -101,6 +105,7 @@ async fn submit(
     token: u32,
     file: File,
     files: &Receiver<File>,
+    authorize: impl FnOnce() -> bool,
 ) -> Failure<()> {
     let options = HashMap::from([
         ("handle_token", Value::from("print")),
@@ -109,7 +114,12 @@ async fn submit(
     ]);
     let body = (parent, TITLE, Fd::from(&file), options);
     let mut dispatched = false;
-    match ask(portal, "Print", "print", &body, files, || dispatched = true).await {
+    match ask(portal, "Print", "print", &body, files, || {
+        dispatched = authorize();
+        dispatched
+    })
+    .await
+    {
         Ok(Reply::Response(0 | 1, _) | Reply::Cancelled) => Ok(()),
         Err(error) if !dispatched => Err(format!(
             "Could not send the page to the print service. {error}"
@@ -136,7 +146,7 @@ pub(super) async fn run(
     parent: &str,
     selection: bool,
     files: Receiver<File>,
-    approve: impl FnOnce(Layout) -> bool,
+    mut approve: impl FnMut(Approval<'_>) -> bool,
 ) -> Failure<()> {
     let unavailable = |error| format!("Printing is not available. {error}");
     let startup = async {
@@ -158,7 +168,7 @@ pub(super) async fn run(
     ]);
     let empty = HashMap::<&str, Value>::new;
     let body = (parent, TITLE, empty(), empty(), options);
-    let mut results = match ask(&portal, "PreparePrint", "prepare", &body, &files, || {}).await {
+    let mut results = match ask(&portal, "PreparePrint", "prepare", &body, &files, || true).await {
         Ok(Reply::Response(0, results)) => results,
         Ok(Reply::Response(1, _) | Reply::Cancelled) => return Ok(()),
         Ok(Reply::TimedOut) => {
@@ -178,17 +188,33 @@ pub(super) async fn run(
     };
     let layout = Layout::new(&settings, &page, selection)
         .ok_or("These print settings are not supported.")?;
-    if !approve(layout) {
+    if !approve(Approval::Render(&layout)) {
         return Ok(());
     }
-    let file = async { files.recv().await.ok().map(Some) };
+    let prepare = async {
+        let Ok(file) = files.recv().await else {
+            return Ok(None);
+        };
+        if layout.pages.is_empty() {
+            return Ok(Some(file));
+        }
+        let cancelled = async {
+            let _ = files.recv().await;
+            Ok(None)
+        };
+        cancelled
+            .or(async { pages::select(file, &layout.pages).await.map(Some) })
+            .await
+    };
     let timeout = async {
         async_io::Timer::after(PATIENCE).await;
-        Some(None)
+        Err("The page took too long to print.".to_owned())
     };
-    match file.or(timeout).await {
-        Some(Some(file)) => submit(&portal, parent, token, file, &files).await,
-        Some(None) => Err("The page took too long to print.".into()),
-        None => Ok(()),
-    }
+    let Some(file) = prepare.or(timeout).await? else {
+        return Ok(());
+    };
+    submit(&portal, parent, token, file, &files, || {
+        layout.pages.is_empty() || approve(Approval::SubmitRanges)
+    })
+    .await
 }

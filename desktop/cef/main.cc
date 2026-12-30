@@ -534,10 +534,8 @@ class Page final : public CefClient,
     }
 
     void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool loading, bool, bool) override {
-        if (!loading) {
+        if (!loading)
             SchedulePicture(400, true);
-            printing_->resume(browser);
-        }
         if (blocker_ && !loading)
             CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
     }
@@ -1061,7 +1059,7 @@ class Page final : public CefClient,
             if (sscanf(line.c_str(), "load %d %n", &request, &offset) == 1 && request > 0) {
                 InvalidateAuth();
                 CancelPointer();
-                printing_->cancel(browser_);
+                printing_->cancel();
                 navigation_.load(browser_, request, line.substr(offset));
             }
         } else if (mode_ == Mode::Browser && line.starts_with("desktop ")) {
@@ -1092,7 +1090,7 @@ class Page final : public CefClient,
             CancelPointer();
             InvalidateAuth();
             dialogs_.cancel();
-            printing_->cancel(browser_);
+            printing_->cancel();
             EndWidget();
             files_.cancel();
             LeaveFullscreen();
@@ -1921,7 +1919,7 @@ void Session::Dispatch(const std::string &line) {
         if (document > 0 && page && page->browser_ && page->PrintDocument() == document) {
             page->CancelPointer();
             page->LeaveFullscreen();
-            page->printing_->request(page->browser_, document);
+            page->printing_->request(page->browser_->GetHost());
         }
         return;
     }
@@ -1934,7 +1932,7 @@ void Session::Dispatch(const std::string &line) {
         else if (auto it = parked.find(document); it != parked.end())
             page = it->second;
         if (page->browser_)
-            page->printing_->reply(page->browser_, document, request, std::string_view(line).substr(offset));
+            page->printing_->reply(document, request, std::string_view(line).substr(offset));
         return;
     }
     if (sscanf(line.c_str(), "ask-close %d %d", &request, &document) == 2) {
@@ -1943,7 +1941,7 @@ void Session::Dispatch(const std::string &line) {
         // A dialog stops the page's scripts, so it could not answer.
         if (!page->browser_ || page->closing_ || page->navigation_.document() != document || page->dialogs_.pending())
             return Navigation::closable(request);
-        page->printing_->cancel(page->browser_);
+        page->printing_->cancel();
         page->Freeze(false);
         page->navigation_.ask_close(page->browser_, request);
         return;
@@ -2116,7 +2114,7 @@ void Session::Dispatch(const std::string &line) {
         page->Freeze(false);
         page->InvalidateAuth();
         page->CancelPointer();
-        page->printing_->cancel(page->browser_);
+        page->printing_->cancel();
         page->navigation_.traverse(page->browser_, request, entry, consent == 1);
         return;
     }
@@ -2157,7 +2155,7 @@ void Session::Dispatch(const std::string &line) {
         page->restore_y_ = scroll;
         page->CancelPointer();
         page->InvalidateAuth();
-        page->printing_->cancel(page->browser_);
+        page->printing_->cancel();
         page->navigation_.load(page->browser_, request, line.substr(offset),
                                hard ? Navigation::LoadMode::HardReload : Navigation::LoadMode::Reload);
         return;

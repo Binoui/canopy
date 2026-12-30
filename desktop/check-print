@@ -59,7 +59,7 @@ PAGES["/next"] = PAGES["/other"] + """<script>
     onload = () => requestAnimationFrame(() => requestAnimationFrame(() => navigator.sendBeacon('/next-painted')))
 </script>"""
 PAGES["/redirect-opener"] = PAGES["/opener"].replace("/receipt", "/redirect")
-WHOLE = {"dpi": 300, "paper": [2480, 3508], "area": [118, 118, 2244, 3272], "landscape": False, "pages": [], "selection": False}
+WHOLE = {"dpi": 300, "paper": [2480, 3508], "area": [118, 118, 2244, 3272], "landscape": False, "selection": False}
 
 
 class Site(BaseHTTPRequestHandler):
@@ -190,8 +190,9 @@ class Helper(Events):
         self.send(f"print {document}")
         return self.expect("print", document=document)
 
-    def reply(self, dialog, layout=WHOLE):
-        self.send(f"print-reply {dialog['document']} {dialog['id']} {json.dumps(layout)}")
+    def reply(self, dialog, layout=WHOLE, *, filtering=False):
+        mode = "filter " if filtering else ""
+        self.send(f"print-reply {dialog['document']} {dialog['id']} {mode}{json.dumps(layout)}")
 
     def file(self, dialog):
         self.expect("printfile", document=dialog["document"], id=dialog["id"])
@@ -280,12 +281,14 @@ def check_jobs(helper, origin):
     print("PASS Repeated requests share one dialog and the PDF has the print-only pages")
 
     dialog = helper.print(sheet)
-    helper.reply(dialog, {**WHOLE, "paper": [3508, 2480], "area": [118, 118, 3272, 2244], "landscape": True,
-                          "pages": [[1, 1]]})
-    same(helper.file(dialog), (1, True, "Paper 2"))
-    print("PASS Page ranges and landscape paper follow the dialog")
+    helper.reply(dialog, {**WHOLE, "paper": [3508, 2480], "area": [118, 118, 3272, 2244], "landscape": True},
+                 filtering=True)
+    same(helper.file(dialog), (3, True, ALL[2]))
+    helper.send(f"print-reply {sheet} {dialog['id']} release")
+    print("PASS The helper gives the range filter the full landscape print layout")
 
     for bad in ("cancel", "[]", json.dumps({**WHOLE, "dpi": 0}), json.dumps({**WHOLE, "selection": True}), json.dumps({**WHOLE, "paper": [0, 0]}), json.dumps({**WHOLE, "pages": [[2, 1]]}),
+                json.dumps({**WHOLE, "pages": [[1, 1]]}),
                 json.dumps({**WHOLE, "area": [118, 118, 2480, 3508]}),
                 json.dumps({**WHOLE, "pages": [[0, 0]], "selection": True})):
         dialog = helper.print(sheet)
@@ -294,15 +297,16 @@ def check_jobs(helper, origin):
     print("PASS Cancel and unusable settings end the dialog and allow another print")
 
     dialog = helper.print(sheet)
-    helper.reply(dialog, {**WHOLE, "pages": [[40, 50]]})
-    helper.expect("printend", id=dialog["id"], failed=True)
+    helper.reply(dialog, filtering=True)
+    same(helper.file(dialog), ALL)
+    helper.send(f"print-reply {sheet} {dialog['id']} cancel")
     dialog = helper.print(sheet)
     helper.reply(dialog)
     same(helper.file(dialog), ALL)
-    print("PASS A page range outside the document fails and the next print succeeds")
+    print("PASS Cancelling after the range handoff allows a fresh print")
 
     dialog = helper.print(sheet)
-    helper.reply(dialog, {**WHOLE, "pages": [[40, 50]]})
+    helper.reply(dialog, filtering=True)
     helper.send(f"load 89 {origin}/other")
     helper.expect("printend", document=sheet, id=dialog["id"], failed=False)
     other = helper.expect("commit", request=89)["document"]
@@ -336,7 +340,7 @@ def check_jobs(helper, origin):
 
     for blur in (False, True):
         dialog = helper.print(other)
-        helper.reply(dialog, {**WHOLE, "pages": [[40, 50]]})
+        helper.reply(dialog, filtering=True)
         helper.send("native 0" if blur else f"print-reply {other} {dialog['id']} cancel")
         helper.expect("printend", document=other, id=dialog["id"], failed=False)
         helper.quiet()

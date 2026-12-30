@@ -11,14 +11,13 @@
 #include <unistd.h>
 
 class Printing final : public CefBaseRefCounted {
-    static constexpr int settle_ms = 10000;
     static constexpr auto request_lifetime = std::chrono::seconds(5);
 
     static constexpr int socket = 7;
     static inline bool connected = false;
 
-    class Job final : public CefPrintHandler, public CefDevToolsMessageObserver {
-        enum class State { Preparing, Choosing, Rendering, Ended };
+    class Job final : public CefPrintHandler {
+        enum class State { Preparing, Choosing, Rendering, Filtering, Ended };
 
       public:
         explicit Job(CefRefPtr<Printing> owner)
@@ -29,10 +28,8 @@ class Printing final : public CefBaseRefCounted {
         }
 
         void OnPrintStart(CefRefPtr<CefBrowser>) override {
-            if (Current()) {
-                owner_->waiting_document_ = 0;
+            if (Current())
                 owner_->requested_ = std::chrono::steady_clock::now();
-            }
         }
 
         void OnPrintSettings(CefRefPtr<CefBrowser>, CefRefPtr<CefPrintSettings> settings, bool defaults) override {
@@ -45,7 +42,6 @@ class Printing final : public CefBaseRefCounted {
         bool OnPrintDialog(CefRefPtr<CefBrowser>, bool selection, CefRefPtr<CefPrintDialogCallback> callback) override {
             if (state_ != State::Preparing || !connected || owner_->active() || !Current())
                 return false;
-            owner_->reset_before_print_ = false;
             owner_->requested_ = {};
             static int next_id = 0;
             id_ = ++next_id;
@@ -73,9 +69,9 @@ class Printing final : public CefBaseRefCounted {
             } else if (!transfer(pdf)) {
                 End(true);
             } else {
-                state_ = State::Ended;
-                registration_ = nullptr;
-                owner_->finished(this);
+                state_ = filter_ ? State::Filtering : State::Ended;
+                if (!filter_)
+                    owner_->finished(this);
                 auto event = CefDictionaryValue::Create();
                 event->SetString("event", "printfile");
                 event->SetInt("document", document_);
@@ -89,24 +85,19 @@ class Printing final : public CefBaseRefCounted {
         void OnPrintReset(CefRefPtr<CefBrowser>) override {
             if (state_ == State::Preparing && revision_ == owner_->revision_)
                 owner_->requested_ = {};
-            Cancel(state_ == State::Rendering);
+            if (state_ != State::Filtering)
+                Cancel(state_ == State::Rendering);
         }
 
         bool choosing() const { return state_ == State::Choosing; }
 
-        void Cancel(bool failed = false, CefRefPtr<CefBrowser> original = nullptr) {
-            if (!choosing() && state_ != State::Rendering)
+        void Cancel(bool failed = false) {
+            if (!choosing() && state_ != State::Rendering && state_ != State::Filtering)
                 return;
             CefRefPtr<Job> keep(this);
-            const bool stop = state_ == State::Rendering && original && Current() && original->IsValid() &&
-                              !original->IsLoading();
-            if (state_ == State::Rendering)
-                owner_->reset_before_print_ = !stop || !settling_;
             End(failed);
             if (auto callback = std::exchange(callback_, nullptr))
                 callback->Cancel();
-            else if (stop)
-                original->StopLoad();
         }
 
         void Timeout(int id) {
@@ -114,45 +105,27 @@ class Printing final : public CefBaseRefCounted {
                 Cancel(true);
         }
 
-        void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser, int method, bool, const void *, size_t) override {
-            if (state_ == State::Rendering && method == method_)
-                Settle(browser);
-        }
-
-        void Settle(CefRefPtr<CefBrowser> browser) {
-            if (std::exchange(settling_, true))
-                return;
-            registration_ = nullptr;
-            CefPostDelayedTask(TID_UI, base::BindOnce(&Job::Expire, CefRefPtr<Job>(this), browser), settle_ms);
-        }
-
-        void Expire(CefRefPtr<CefBrowser> browser) {
-            if (state_ == State::Rendering)
-                Cancel(true, browser);
-        }
-
-        void Reply(CefRefPtr<CefBrowser> browser, int document, int id, std::string_view input) {
+        void Reply(int document, int id, std::string_view input) {
             if (document != document_ || id != id_)
                 return;
+            if (state_ == State::Filtering && (input == "release" || input == "cancel")) {
+                state_ = State::Ended;
+                return owner_->finished(this);
+            }
             if (input == "cancel" || !Current())
-                return Cancel(false, browser);
+                return Cancel();
             if (!choosing())
                 return;
+            constexpr std::string_view filter = "filter ";
+            filter_ = input.starts_with(filter);
+            if (filter_)
+                input.remove_prefix(filter.size());
             auto settings = Settings(input);
             if (!settings)
                 return Cancel();
             CefRefPtr<Job> keep(this);
             state_ = State::Rendering;
             std::exchange(callback_, nullptr)->Continue(settings);
-            if (state_ != State::Rendering || !browser->IsValid())
-                return;
-            auto host = browser->GetHost();
-            registration_ = host->AddDevToolsMessageObserver(this);
-            auto params = CefDictionaryValue::Create();
-            params->SetString("expression", "0");
-            method_ = host->ExecuteDevToolsMethod(0, "Runtime.evaluate", params);
-            if (!method_)
-                Settle(browser);
         }
 
       private:
@@ -161,11 +134,10 @@ class Printing final : public CefBaseRefCounted {
             const auto reply = value ? value->GetDictionary() : nullptr;
             const auto paper = reply ? reply->GetList("paper") : nullptr;
             const auto area = reply ? reply->GetList("area") : nullptr;
-            const auto pages = reply ? reply->GetList("pages") : nullptr;
             int box[6];
-            if (!paper || !area || !pages || paper->GetSize() != 2 || area->GetSize() != 4 ||
-                pages->GetSize() > 1024 || reply->GetType("dpi") != VTYPE_INT ||
-                reply->GetType("selection") != VTYPE_BOOL || reply->GetType("landscape") != VTYPE_BOOL)
+            if (!paper || !area || reply->HasKey("pages") || paper->GetSize() != 2 || area->GetSize() != 4 ||
+                reply->GetType("dpi") != VTYPE_INT || reply->GetType("selection") != VTYPE_BOOL ||
+                reply->GetType("landscape") != VTYPE_BOOL)
                 return nullptr;
             const auto dpi = reply->GetInt("dpi");
             if (dpi < 72 || dpi > 9600)
@@ -182,23 +154,13 @@ class Printing final : public CefBaseRefCounted {
             if (width <= 0 || width > max_edge || height <= 0 || height > max_edge || x < 0 || y < 0 || w <= 0 ||
                 h <= 0 || x > width - w || y > height - h)
                 return nullptr;
-            std::vector<CefRange> ranges;
-            for (size_t i = 0; i < pages->GetSize(); ++i) {
-                const auto range = pages->GetList(i);
-                if (!range || range->GetSize() != 2 || range->GetType(0) != VTYPE_INT ||
-                    range->GetType(1) != VTYPE_INT || range->GetInt(0) < 0 || range->GetInt(1) < range->GetInt(0) ||
-                    range->GetInt(1) >= 100000)
-                    return nullptr;
-                ranges.emplace_back(range->GetInt(0), range->GetInt(1));
-            }
             const bool selection = reply->GetBool("selection");
-            if (selection && (!has_selection_ || !ranges.empty()))
+            if (selection && (!has_selection_ || filter_))
                 return nullptr;
             auto settings = CefPrintSettings::Create();
             settings->SetDPI(dpi);
             settings->SetOrientation(reply->GetBool("landscape"));
             settings->SetPrinterPrintableArea({width, height}, {x, y, w, h}, false);
-            settings->SetPageRanges(ranges);
             settings->SetSelectionOnly(selection);
             settings->SetColorModel(COLOR_MODEL_COLOR);
             settings->SetCopies(1);
@@ -235,7 +197,6 @@ class Printing final : public CefBaseRefCounted {
 
         void End(bool failed) {
             state_ = State::Ended;
-            registration_ = nullptr;
             owner_->finished(this);
             auto event = CefDictionaryValue::Create();
             event->SetString("event", "printend");
@@ -247,12 +208,11 @@ class Printing final : public CefBaseRefCounted {
 
         const CefRefPtr<Printing> owner_;
         CefRefPtr<CefPrintDialogCallback> callback_;
-        CefRefPtr<CefRegistration> registration_;
         State state_ = State::Preparing;
         const uint64_t revision_;
         const int document_;
-        int id_ = 0, method_ = 0;
-        bool has_selection_ = false, settling_ = false;
+        int id_ = 0;
+        bool has_selection_ = false, filter_ = false;
         IMPLEMENT_REFCOUNTING(Job);
     };
 
@@ -278,8 +238,6 @@ class Printing final : public CefBaseRefCounted {
     CefRefPtr<CefBrowser> closing_popup_;
     uint64_t revision_ = 0;
     std::optional<std::chrono::steady_clock::time_point> requested_;
-    bool reset_before_print_ = false;
-    int waiting_document_ = 0;
     IMPLEMENT_REFCOUNTING(Printing);
 
   public:
@@ -302,48 +260,26 @@ class Printing final : public CefBaseRefCounted {
         if (!active() || choosing())
             return false;
         closing_popup_ = browser;
-        job_->Settle(browser);
         return true;
     }
 
-    void request(CefRefPtr<CefBrowser> browser, int target) {
+    void request(CefRefPtr<CefBrowserHost> host) {
         const auto now = std::chrono::steady_clock::now();
         if (active() || (requested_ && now - *requested_ < request_lifetime))
             return;
         requested_ = now;
-        if (!reset_before_print_)
-            return browser->GetHost()->Print();
-        waiting_document_ = target;
-        if (!browser->IsLoading())
-            resume(browser);
+        host->Print();
     }
 
-    void resume(CefRefPtr<CefBrowser> browser) {
-        const int target = std::exchange(waiting_document_, 0);
-        if (!target || !requested_ || std::chrono::steady_clock::now() - *requested_ >= request_lifetime)
-            return;
-        const auto revision = revision_;
-        auto ready = [&] {
-            return revision == revision_ && !active() && browser->IsValid() && !browser->IsLoading() &&
-                   document() == target;
-        };
-        if (!ready())
-            return;
-        browser->StopLoad();
-        if (ready())
-            browser->GetHost()->Print();
-    }
-
-    void cancel(CefRefPtr<CefBrowser> original = nullptr) {
+    void cancel() {
         if (auto job = job_)
-            job->Cancel(false, original);
+            job->Cancel();
         ++revision_;
-        waiting_document_ = 0;
         requested_ = {};
     }
 
-    void reply(CefRefPtr<CefBrowser> browser, int document, int id, std::string_view input) {
+    void reply(int document, int id, std::string_view input) {
         if (auto job = job_)
-            job->Reply(browser, document, id, input);
+            job->Reply(document, id, input);
     }
 };

@@ -6,7 +6,8 @@ pub(super) struct Layout {
     paper: [i32; 2],
     area: [i32; 4],
     landscape: bool,
-    pages: Vec<[i32; 2]>,
+    #[serde(skip_serializing)]
+    pub(super) pages: Vec<[i32; 2]>,
     selection: bool,
 }
 
@@ -154,6 +155,18 @@ mod tests {
             ]);
             Layout::new(&settings, &page("portrait"), true).map(|l| (l.pages, l.selection))
         };
+        let ranges = properties([
+            ("print-pages", "ranges".into()),
+            ("page-ranges", "0,2".into()),
+        ]);
+        let approved = Layout::new(&ranges, &page("portrait"), false).unwrap();
+        assert_eq!(approved.pages, [[0, 0], [2, 2]]);
+        assert!(
+            serde_json::to_value(approved)
+                .unwrap()
+                .get("pages")
+                .is_none()
+        );
         assert_eq!(choose("all", "0-1"), Some((vec![], false)));
         assert_eq!(choose("selection", "0-1"), Some((vec![], true)));
         assert_eq!(

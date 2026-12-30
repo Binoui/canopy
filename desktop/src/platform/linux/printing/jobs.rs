@@ -24,7 +24,8 @@ pub(super) struct Job {
 #[derive(PartialEq)]
 enum Phase {
     Choosing,
-    Rendering,
+    Rendering { ranged: bool },
+    Filtering,
     Submitting,
 }
 
@@ -86,7 +87,7 @@ impl Prints {
         Some(files)
     }
 
-    pub(super) fn approve(&mut self, job: Job) -> bool {
+    pub(super) fn approve(&mut self, job: Job, ranged: bool) -> bool {
         let Some(print) = self
             .jobs
             .get_mut(&job.id)
@@ -94,20 +95,34 @@ impl Prints {
         else {
             return false;
         };
-        print.phase = Phase::Rendering;
+        print.phase = Phase::Rendering { ranged };
         true
     }
 
     pub(super) fn deliver(&mut self, job: Job, file: anyhow::Result<File>) -> anyhow::Result<()> {
-        if let Some(print) = self
-            .jobs
-            .get_mut(&job.id)
-            .filter(|p| p.job == job && p.phase == Phase::Rendering)
+        if let Some(print) = self.jobs.get_mut(&job.id).filter(|p| p.job == job)
+            && let Phase::Rendering { ranged } = print.phase
         {
             print.file.try_send(file?)?;
-            print.phase = Phase::Submitting;
+            print.phase = if ranged {
+                Phase::Filtering
+            } else {
+                Phase::Submitting
+            };
         }
         Ok(())
+    }
+
+    pub(super) fn filtered(&mut self, job: Job) -> bool {
+        let Some(print) = self
+            .jobs
+            .get_mut(&job.id)
+            .filter(|p| p.job == job && p.phase == Phase::Filtering)
+        else {
+            return false;
+        };
+        print.phase = Phase::Submitting;
+        true
     }
 
     pub(super) fn abort(&mut self, generation: u64, document: u32, id: u32) -> bool {
@@ -216,10 +231,10 @@ mod tests {
         prints.activate(opener);
         prints.transfer(opener, receipt.owner);
         assert!(prints.open(receipt).is_some());
-        assert!(prints.approve(receipt));
-        assert!(!prints.approve(receipt));
+        assert!(prints.approve(receipt, false));
+        assert!(!prints.approve(receipt, false));
         prints.invalidate(|_| true);
-        assert!(!prints.approve(receipt));
+        assert!(!prints.approve(receipt, false));
     }
 
     #[test]
@@ -231,7 +246,7 @@ mod tests {
             let files = prints.open(current).unwrap();
             assert!(!prints.abort(2, 5, id));
             assert!(!prints.abort(1, 6, id));
-            assert!(prints.approve(current));
+            assert!(prints.approve(current, false));
             prints.deliver(current, Ok(tempfile::tempfile()?))?;
             files.try_recv()?;
             assert!(!prints.abort(1, 5, id));
@@ -246,19 +261,43 @@ mod tests {
     }
 
     #[test]
+    fn only_a_live_range_job_can_submit_once_after_filtering() -> anyhow::Result<()> {
+        let mut prints = Prints::default();
+        for id in [1, 2] {
+            let current = job(5, id);
+            assert!(prints.activate(current.owner));
+            let files = prints.open(current).unwrap();
+            assert!(prints.approve(current, true));
+            assert!(!prints.filtered(current));
+            prints.deliver(current, Ok(tempfile::tempfile()?))?;
+            files.try_recv()?;
+            assert!(!prints.filtered(job(6, id)));
+            if id == 1 {
+                assert_eq!(prints.invalidate(|_| true), [current]);
+                assert!(files.is_closed());
+            } else {
+                assert!(prints.filtered(current));
+                assert!(prints.invalidate(|_| true).is_empty());
+            }
+            assert!(!prints.filtered(current));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cancelling_and_retrying_never_reuses_an_approval_or_a_file() -> anyhow::Result<()> {
         let mut prints = Prints::default();
         let first = job(5, 1);
         prints.activate(first.owner);
         let files = prints.open(first).unwrap();
-        assert!(prints.approve(first));
+        assert!(prints.approve(first, false));
         assert_eq!(prints.invalidate(|owner| owner == first.owner), vec![first]);
         assert!(files.is_closed());
         let next = job(6, 2);
         prints.activate(next.owner);
         let retry = prints.open(next).unwrap();
-        assert!(!prints.approve(first));
-        assert!(prints.approve(next));
+        assert!(!prints.approve(first, false));
+        assert!(prints.approve(next, false));
         prints.deliver(first, Err(anyhow::anyhow!("stale file")))?;
         assert!(retry.is_empty());
         prints.deliver(next, Ok(tempfile::tempfile()?))?;
