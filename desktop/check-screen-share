@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import cycle
 import fcntl
 import json
 import os
@@ -167,9 +168,21 @@ SHARE = """<!doctype html><title>Loading</title><style>
         }
     }
     if (!location.search && location.pathname !== '/automatic') {
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (location.pathname === '/private') fetch('/private-ready')
-            else document.title = 'Ready ' + location.pathname
+        requestAnimationFrame(() => requestAnimationFrame(async () => {
+            if (location.pathname !== '/private') {
+                document.title = 'Ready ' + location.pathname
+                return
+            }
+            await fetch('/private-ready')
+            let previous
+            share.onmousemove = event => {
+                if (!event.isTrusted) return
+                if (previous && event.clientY === previous.clientY && event.clientX > previous.clientX) {
+                    share.onmousemove = null
+                    fetch('/private-targeted')
+                }
+                previous = event
+            }
         }))
     }
     if (location.pathname === '/stall') {
@@ -409,8 +422,14 @@ class Helper(Events):
         self.expect("loaded", document=self.document)
         if not url.endswith("/automatic"):
             self.title("Ready " + visit)
-            self.send("move 449 100")
-            self.title("Targeted " + visit)
+            moves = cycle(("move 449 100", "move 448 100"))
+
+            def target():
+                if "Targeted " + visit in self.titles:
+                    return True
+                self.send(next(moves))
+
+            until(target, "Targeted " + visit)
         return self.document
 
     def click(self, x=450, y=100):
@@ -1022,6 +1041,17 @@ def check_private(main, origin, private, desk):
                     "--", origin + "/private"], check=True)
     subprocess.run(["xdotool", "key", "Return"], check=True)
     same(private.get(timeout=12), "/private-ready")
+    assert private.empty(), "Unexpected private page response before pointer input"
+    positions = cycle(("499", "500"))
+
+    def target():
+        try:
+            same(private.get_nowait(), "/private-targeted")
+            return True
+        except Empty:
+            subprocess.run(["xdotool", "mousemove", "--window", window, next(positions), "210"], check=True)
+
+    until(target, "the private Share button to receive pointer movement")
     click(window, 500, 210)
     same(private.get(timeout=12), "/private-NotAllowedError")
     desk.quiet()
