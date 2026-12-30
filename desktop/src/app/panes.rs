@@ -734,6 +734,14 @@ impl Shell {
             let id = window.window_handle().window_id();
             self.shares.blur(id);
             if self
+                .passkey
+                .as_ref()
+                .is_some_and(|r| r.job.owner.window == id)
+            {
+                self.cancel_passkey();
+                cx.notify();
+            }
+            if self
                 .shares
                 .asking()
                 .is_some_and(|(job, _)| job.owner.window == id)
@@ -1298,7 +1306,7 @@ impl Shell {
                     let clicks = e.click_count;
                     s.input_for(doc, format!("down {x} {y} {clicks} {flags} {doc} {id}"), cx);
                     s.activate_print(doc, window);
-                    s.activate_share(doc, window);
+                    s.activate_site_prompt(doc, window);
                     cx.notify();
                 }),
             )
@@ -1998,6 +2006,7 @@ impl Shell {
         self.tree.flush_scroll();
         self.capture.stop();
         self.shares.clear();
+        self.passkey = None;
         self.permissions.shutdown();
         self.replication.begin_stop();
         self.page.begin_close();

@@ -297,7 +297,7 @@ impl Shell {
             self.allow_page_copy(target.document());
             if !modifiers.control && !modifiers.platform && !modifiers.alt && key != "escape" {
                 self.activate_print(target.document(), window);
-                self.activate_share(target.document(), window);
+                self.activate_site_prompt(target.document(), window);
             }
         }
         if key == "enter" {

@@ -83,11 +83,14 @@ impl<S> Shares<S> {
             .take_if(|gesture| gesture.owner.window == window);
     }
 
+    pub fn consume_activation(&mut self, owner: &Owner) -> bool {
+        self.gesture
+            .take_if(|gesture| &gesture.owner == owner)
+            .is_some_and(|gesture| gesture.at.elapsed() < ACTIVATION && self.current.is_none())
+    }
+
     pub fn ask(&mut self, job: Job, limits: String) -> bool {
-        let Some(gesture) = self.gesture.take_if(|gesture| gesture.owner == job.owner) else {
-            return false;
-        };
-        if gesture.at.elapsed() >= ACTIVATION || self.current.is_some() {
+        if !self.consume_activation(&job.owner) {
             return false;
         }
         self.current = Some(Share {

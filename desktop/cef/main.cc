@@ -485,6 +485,7 @@ class Page final : public CefClient,
                 return EndDrag(DRAG_OPERATION_COPY);
             return EndDrag();
         }
+        passkeys_->inspect(browser, PasskeyDocument(), id, ok, data, size);
         if (page_text_.result(browser, navigation_, id, ok, data, size))
             return;
         if (id != picture_method_ && !links_.contains(id))
@@ -615,6 +616,7 @@ class Page final : public CefClient,
                 return true;
             CancelPointer();
             files_.cancel();
+            passkeys_->cancel();
             printing_->cancel();
             permissions_->cancel();
             // The initial about:blank can arrive after the foreground challenge.
@@ -739,6 +741,10 @@ class Page final : public CefClient,
                                   CefProcessId source, CefRefPtr<CefProcessMessage> message) override {
         if (closing_ || source != PID_RENDERER)
             return false;
+        if (message->GetName() == "passkey") {
+            passkeys_->request(browser, PasskeyDocument(), frame, message->GetArgumentList());
+            return true;
+        }
         if (message->GetName() == "editor-bounds" && frame && frame->IsMain()) {
             const int doc = popup_document_ ? popup_document_ : navigation_.document();
             if (!doc)
@@ -887,6 +893,7 @@ class Page final : public CefClient,
         InvalidateAuth();
         dialogs_.cancel();
         files_.cancel();
+        passkeys_->cancel();
         printing_->cancel();
         printing_->allow = nullptr;
         if (blocker_)
@@ -928,6 +935,7 @@ class Page final : public CefClient,
         InvalidateAuth();
         LeaveFullscreen();
         dialogs_.cancel();
+        passkeys_->cancel();
         printing_->cancel();
         fprintf(stderr, "CEF renderer terminated (%d) %s\n", code, reason.ToString().c_str());
         if (mode_ != Mode::Browser) {
@@ -961,6 +969,7 @@ class Page final : public CefClient,
     void Retire() {
         InvalidateAuth();
         dialogs_.cancel();
+        passkeys_->cancel();
         printing_->cancel();
         LeaveFullscreen();
         if (closing_ || !browser_ || !downloads_->finish_before_close())
@@ -986,6 +995,7 @@ class Page final : public CefClient,
             CancelPointer();
             InvalidateAuth();
             dialogs_.cancel();
+            passkeys_->cancel();
             printing_->cancel();
             EndWidget();
             files_.cancel();
@@ -1097,6 +1107,7 @@ class Page final : public CefClient,
             CancelPointer();
             InvalidateAuth();
             dialogs_.cancel();
+            passkeys_->cancel();
             printing_->cancel();
             EndWidget();
             files_.cancel();
@@ -1364,6 +1375,15 @@ class Page final : public CefClient,
             navigation_.title(entry->GetTitle());
     }
 
+    int PasskeyDocument() const {
+        const int document = navigation_.document();
+        return mode_ == Mode::Browser && !session_.private_session && session_.active == this &&
+                       AcceptsInput() && !navigation_.pending_request() && !navigation_.closing() &&
+                       !dialogs_.pending() && navigation_.can_read(document)
+                   ? document
+                   : 0;
+    }
+
     bool AcceptsInput() const {
         if (closing_)
             return false;
@@ -1573,6 +1593,7 @@ class Page final : public CefClient,
         CancelPointer();
         EndWidget();
         files_.cancel();
+        passkeys_->cancel();
         printing_->cancel();
         auto host = browser_->GetHost();
         ReleaseAuxiliaryButtons(*host);
@@ -1630,6 +1651,7 @@ class Page final : public CefClient,
         CancelPointer();
         InvalidateAuth();
         dialogs_.cancel();
+        passkeys_->cancel();
         printing_->cancel();
         EndWidget();
         files_.cancel();
@@ -1669,6 +1691,7 @@ class Page final : public CefClient,
     FileChooser files_;
     const CefRefPtr<Printing> printing_ = new Printing;
     Keyboard keyboard_;
+    CefRefPtr<Passkeys> passkeys_ = new Passkeys;
     CefRefPtr<Permissions> permissions_ = new Permissions;
     const CefRefPtr<Downloads> downloads_ =
         mode_ == Mode::Browser || mode_ == Mode::Popup ? new Downloads(session_.downloads) : nullptr;
@@ -1948,6 +1971,11 @@ void Session::Dispatch(const std::string &line) {
             page = it->second;
         if (page->browser_)
             page->printing_->reply(document, request, std::string_view(line).substr(offset));
+        return;
+    }
+    if (sscanf(line.c_str(), "passkey-reply %d %d %n", &document, &request, &offset) == 2 && offset > 0) {
+        active->passkeys_->reply(active->browser_, active->PasskeyDocument(), document, request,
+                                 std::string_view(line).substr(offset));
         return;
     }
     if (sscanf(line.c_str(), "share-reply %d %d %n", &document, &request, &offset) == 2 && offset > 0) {

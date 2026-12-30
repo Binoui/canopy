@@ -7,6 +7,7 @@ pub(super) mod location;
 mod migration;
 pub(super) mod notifications;
 mod parent;
+pub(super) mod passkeys;
 pub(super) mod pointer;
 pub(super) mod printing;
 pub(super) mod screen_share;

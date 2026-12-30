@@ -6,6 +6,7 @@
 #include "capture_renderer.h"
 #include "navigation.h"
 #include "screen_share.h"
+#include "passkeys.h"
 #include <algorithm>
 #include <functional>
 #include <vector>
@@ -306,6 +307,7 @@ class Permissions final : public CefPermissionHandler {
 // Ask before invoking the native API so Chromium can check the approved site setting.
 class PageBindings final : public CefV8Handler {
     Desktop desktop_;
+    CefRefPtr<PasskeyRenderer> passkeys_ = new PasskeyRenderer;
     CefRefPtr<CaptureRenderer> capture_ = new CaptureRenderer;
     int serial_ = 0;
     CefRefPtr<CefV8Context> context_;
@@ -313,6 +315,7 @@ class PageBindings final : public CefV8Handler {
 
   public:
     void install(CefRefPtr<CefV8Context> context) {
+        passkeys_->install(context);
         capture_->install(context);
         desktop_.install(context, this);
         CefRefPtr<CefV8Value> install;
@@ -359,6 +362,7 @@ class PageBindings final : public CefV8Handler {
     }
 
     void release(CefRefPtr<CefV8Context> context) {
+        passkeys_->release(context);
         capture_->release(context);
         desktop_.release(context);
         if (context_ && context->IsSame(context_)) {
@@ -370,6 +374,10 @@ class PageBindings final : public CefV8Handler {
     bool receive(CefRefPtr<CefFrame> frame, CefRefPtr<CefProcessMessage> message) {
         if (message->GetName() == "desktop")
             return desktop_.receive(frame, message->GetArgumentList());
+        if (message->GetName() == "passkey") {
+            passkeys_->receive(frame, message->GetArgumentList());
+            return true;
+        }
         if (message->GetName() == "capture")
             return capture_->receive(frame, message->GetArgumentList());
         if (message->GetName() != "permission")

@@ -12,6 +12,7 @@ mod fields;
 mod launcher_view;
 pub(crate) mod menu;
 pub(super) mod native;
+mod passkeys;
 pub(crate) mod passwords;
 pub(crate) mod permissions;
 mod pins;

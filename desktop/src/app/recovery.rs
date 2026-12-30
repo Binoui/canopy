@@ -276,6 +276,7 @@ impl Shell {
         self.exit_fullscreen(false, cx);
         self.capture.stop();
         self.shares.clear();
+        self.passkey = None;
         self.permissions.shutdown();
         self.clear_active(cx);
         self.clear_reference(cx);

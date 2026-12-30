@@ -312,6 +312,7 @@ impl Shell {
                 dialogs: Default::default(),
                 prints: Default::default(),
                 shares: Default::default(),
+                passkey: None,
                 auth: None,
                 auth_keys: Default::default(),
                 closing: Vec::new(),
@@ -606,6 +607,7 @@ struct Shell {
     dialogs: std::collections::HashMap<u32, chrome::dialogs::Dialog>,
     prints: platform::printing::Prints,
     shares: platform::screen_share::Shares,
+    passkey: Option<platform::passkeys::Request>,
     auth: Option<chrome::auth::SignIn>,
     auth_keys: std::collections::HashSet<String>,
     closing: Vec<closing::Closing>,
@@ -1485,6 +1487,22 @@ impl Shell {
                 self.print_ended(document, id, failed);
                 return Ok(());
             }
+            Event::Passkey {
+                document,
+                id,
+                origin,
+                operation,
+                options,
+            } => {
+                self.request_passkey(document, id, &origin, operation, &options, cx);
+                return Ok(());
+            }
+            Event::PasskeyEnd { document, id } => {
+                self.passkey
+                    .take_if(|r| r.job.owner.document == document && r.job.id == id);
+                cx.notify();
+                return Ok(());
+            }
             Event::Share {
                 document,
                 origin,
@@ -1518,6 +1536,13 @@ impl Shell {
                 .is_some_and(|d| d.document == document)
             {
                 self.cancel_web_drag();
+            }
+            if self
+                .passkey
+                .as_ref()
+                .is_some_and(|r| r.job.owner.document == document)
+            {
+                self.cancel_passkey();
             }
             self.print_document_closed(document);
             self.text_reads.cancel(Some(document));
@@ -2452,6 +2477,9 @@ impl Shell {
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
         cx.notify();
+        if !ctrl && !alt && self.passkey_key(event, cx) {
+            return;
+        }
         if key == "escape" && self.shares.pending().is_some() {
             return self.cancel_share();
         }
@@ -3004,6 +3032,7 @@ impl Render for Shell {
         self.check_auth();
         self.check_print();
         self.check_share();
+        self.check_passkey(cx);
         self.check_web_drag();
         if let Some(view) = self.fullscreen_view(window, cx) {
             return view;

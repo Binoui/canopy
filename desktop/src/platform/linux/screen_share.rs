@@ -7,8 +7,8 @@ use crate::app::{Mode, Shell};
 use canopy_desktop::page::AuthOwner;
 use gpui::{AnyWindowHandle, Context, Window};
 use portal::{Begin, Choice, End};
-pub(crate) use state::{Answer, Surface};
-use state::{Job, Owner};
+use state::Job;
+pub(crate) use state::{Answer, Owner, Surface};
 use std::{io, os::unix::net::UnixDatagram, process::Command};
 use stream::{Format, Stream};
 
@@ -24,7 +24,7 @@ pub(in crate::app) fn attach(command: &mut Command) -> io::Result<UnixDatagram> 
 }
 
 impl Shell {
-    fn share_window(&self, owner: &Owner) -> Option<AnyWindowHandle> {
+    pub(super) fn site_prompt_window(&self, owner: &Owner) -> Option<AnyWindowHandle> {
         if self.is_private()
             || self.auth.is_some()
             || self.popup.is_some()
@@ -48,10 +48,11 @@ impl Shell {
             .filter(|window| window.window_id() == owner.window)
     }
 
-    pub(in crate::app) fn activate_share(&mut self, document: u32, window: &Window) {
+    pub(in crate::app) fn activate_site_prompt(&mut self, document: u32, window: &Window) {
         let handle = window.window_handle();
         if window.is_window_active()
             && self.shares.pending().is_none()
+            && self.passkey.is_none()
             && let Some(origin) = self.tree.location().and_then(Self::trusted_site)
         {
             let owner = Owner {
@@ -60,7 +61,7 @@ impl Shell {
                 window: handle.window_id(),
                 origin,
             };
-            if self.share_window(&owner).is_some() {
+            if self.site_prompt_window(&owner).is_some() {
                 self.shares.activate(owner);
             }
         }
@@ -82,15 +83,17 @@ impl Shell {
         let Some(window) = cx.active_window() else {
             return self.reply_share(document, id, DENIED);
         };
-        let accepted = self.desktop_origin(document, origin).is_some_and(|origin| {
-            let owner = Owner {
-                generation: self.page.generation,
-                document,
-                window: window.window_id(),
-                origin,
-            };
-            self.share_window(&owner).is_some() && self.shares.ask(Job { owner, id }, limits)
-        });
+        let accepted = self.passkey.is_none()
+            && self.desktop_origin(document, origin).is_some_and(|origin| {
+                let owner = Owner {
+                    generation: self.page.generation,
+                    document,
+                    window: window.window_id(),
+                    origin,
+                };
+                self.site_prompt_window(&owner).is_some()
+                    && self.shares.ask(Job { owner, id }, limits)
+            });
         if !accepted {
             return self.reply_share(document, id, DENIED);
         }
@@ -113,7 +116,7 @@ impl Shell {
             return;
         }
         let window = self
-            .share_window(&job.owner)
+            .site_prompt_window(&job.owner)
             .filter(|window| answer == Answer::Choose && Some(*window) == cx.active_window());
         let Some(window) = window else {
             return self.cancel_share();
@@ -132,7 +135,7 @@ impl Shell {
             let current = this
                 .update(cx, |shell, _| {
                     shell.shares.choosing() == Some(&job)
-                        && shell.share_window(&job.owner) == Some(window)
+                        && shell.site_prompt_window(&job.owner) == Some(window)
                 })
                 .unwrap_or(false);
             let end = match &identifier {
@@ -152,7 +155,7 @@ impl Shell {
     }
 
     fn share_started(&mut self, job: &Job, choice: Choice, cx: &mut Context<Self>) -> Begin {
-        if self.shares.choosing() != Some(job) || self.share_window(&job.owner).is_none() {
+        if self.shares.choosing() != Some(job) || self.site_prompt_window(&job.owner).is_none() {
             return Begin::Stale;
         }
         let Some(run) = self.page.run() else {
@@ -244,7 +247,7 @@ impl Shell {
         if self
             .shares
             .pending()
-            .is_some_and(|job| self.share_window(&job.owner).is_none())
+            .is_some_and(|job| self.site_prompt_window(&job.owner).is_none())
         {
             self.cancel_share();
         }
