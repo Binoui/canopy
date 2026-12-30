@@ -819,7 +819,8 @@ navigator.credentials.get({publicKey: {challenge: crypto.getRandomValues(new Uin
                 if not hasattr(self.server, "passkeys"):
                     fixture = runpy.run_path(str(Path(__file__).parent / "cef/tests/passkeys.py"))
                     self.server.passkeys = fixture["RelyingParty"](f"http://localhost:{self.server.server_port}")
-                prompt = self.server.passkeys.page(self.path.partition("?")[0].split("/")[-1])
+                path, _, visit = self.path.partition("?")
+                prompt = self.server.passkeys.page(path.split("/")[-1], visit)
             return self.page("Password", """
 <style>
 button { position:fixed; left:60px; top:240px }
@@ -919,7 +920,8 @@ form.oninput = () => {
         if self.path.startswith("/passkey/"):
             try:
                 result = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                self.server.passkeys.complete(self.path.split("/")[-1], result)
+                path, _, visit = self.path.partition("?")
+                self.server.passkeys.complete(path.split("/")[-1], result, visit)
             except Exception:
                 self.send_error(400)
                 return

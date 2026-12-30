@@ -4,9 +4,10 @@ umask 077
 cd "$(dirname "$0")/.."
 fixture=$PWD/desktop/cef/tests/passkeys.py
 case "${1:---window}" in
-    --provider) exec /usr/bin/python3 -I "$fixture" --self-test ;;
+    --provider) exec /usr/bin/python3 -I -B "$fixture" --self-test ;;
+    --renderer) exec node desktop/cef/tests/passkeys.cjs ;;
     --window) ;;
-    *) echo "Usage: desktop/check-passkeys [--provider|--window]" >&2; exit 2 ;;
+    *) echo "Usage: desktop/check-passkeys [--provider|--renderer|--window]" >&2; exit 2 ;;
 esac
 export CANOPY_BLOCKLISTS="" CANOPY_GPU=0
 source desktop/check-profile.sh
@@ -15,11 +16,14 @@ export HOME="$RUN/home" TMPDIR="$RUN/tmp" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RU
 mkdir -p "$HOME" "$RUN/ctap" "$TMPDIR"
 url="http://localhost:$port"
 
-# Change only HID discovery inside a mount namespace without host devices.
 hid=$(/usr/bin/python3 -I -c 'import fido2.hid, pathlib; print(pathlib.Path(fido2.hid.__file__).parent)')
 mkdir "$RUN/hid"
 cp "$hid"/*.py "$RUN/hid/"
 cat >>"$RUN/hid/__init__.py" <<PY
+
+from pathlib import Path
+if Path("$RUN/ctap/unavailable").exists():
+    raise ImportError()
 
 def fixture_devices():
     import os, runpy
@@ -41,19 +45,46 @@ wait_marker() {
     "$V" shot failed window
     exit 1
 }
+panel() {
+    local shot="$EVIDENCE/$1.png"
+    for _ in {1..25}; do
+        import -window "${3:-$id}" "$shot"
+        if python3 -I - "$shot" "$2" <<'PYTHON'
+from PIL import Image
+import sys
+image = Image.open(sys.argv[1]).convert("L")
+w, h = image.size
+def text(left, top, right, bottom):
+    area = image.crop((left, top, right, bottom))
+    pixels = area.load()
+    return sum(max(pixels[x, y] for y in range(area.height)) -
+               min(pixels[x, y] for y in range(area.height)) > 95 for x in range(area.width)) > 55
+if sys.argv[2] == "notice":
+    visible = text(w - 300, h - 55, w - 60, h - 29)
+else:
+    visible = all(text(w - 380, y, w - 155, y + 22) for y in (64, 92, 120, 148))
+sys.exit(0 if visible else 1)
+PYTHON
+        then return; fi
+        sleep .08
+    done
+    echo "Missing visible $2 in $shot" >&2
+    exit 1
+}
 visit=0
 start_request() {
-    rm -f "$RUN/ctap/"{opened,info,requested,waiting,cancelled}
+    rm -f "$RUN/ctap/"{opened,info,requested,waiting,cancelled,unavailable,token-used}
     echo "${2:-normal}" >"$RUN/ctap/mode"
+    if [[ ${2:-normal} == unavailable ]]; then touch "$RUN/ctap/unavailable"; fi
     visit=$((visit + 1))
-    load "$url/passkey/$1?visit=$visit" Password
+    load "$url/passkey/$1?visit=$visit" "Ready $visit"
     "$V" click 760 195
-    case "$1-${2:-normal}" in
-        invalid-*|policy-*|*-missing) return ;;
+    case "$1" in
+        invalid|policy|conditional|mixed|timeout) return ;;
     esac
-    wait_marker info
     expect Pending
-    [[ ! -e $RUN/ctap/requested ]]
+    panel "consent-$visit-$1" consent
+    [[ ! -e $RUN/ctap/opened && ! -e $RUN/ctap/info ]]
 }
 approve() {
     "$V" key Tab Tab Return
@@ -61,6 +92,7 @@ approve() {
 }
 fallback() {
     expect NotAllowedError
+    if [[ $1 != cancel ]]; then panel "notice-$1" notice; fi
     "$V" click 415 197
     "$V" key Escape
     "$V" type sample-test-login
@@ -69,6 +101,7 @@ fallback() {
     expect Typed
     "$V" click 415 197
     "$V" shot "picker-$1" window
+    [[ $(state) == Typed ]]
     "$V" key Down Return
     expect Filled
     "$V" click 330 373
@@ -87,6 +120,7 @@ fallback() {
     echo "PASS password entry, saved login selection without submission and checkbox after $1"
 }
 
+echo on > "$profile/experimental-page-windows"
 open_window "$url/login"
 expect Login
 "$V" type tester
@@ -104,28 +138,50 @@ done
 [[ $count == 1 ]]
 
 for operation in create get discover; do
-    start_request "$operation"
-    "$V" shot "consent-$operation" window
-    approve
+    start_request "$operation" token
+    if [[ $operation == create ]]; then
+        "$V" click 1200 192
+        wait_marker requested
+    else
+        approve
+    fi
     expect Verified
+    wait_marker token-used
     echo "PASS localhost verified $operation with Yubico Fido2Client and simulated CTAP2"
 done
 start_request invalid
 expect SecurityError
 [[ ! -e $RUN/ctap/opened ]]
-start_request policy
-expect NotAllowedError
-[[ ! -e $RUN/ctap/opened ]]
+for case in policy conditional mixed timeout; do
+    start_request "$case"
+    expect NotAllowedError
+    [[ ! -e $RUN/ctap/opened ]]
+done
 start_request get
+"$V" key ctrl+p
+"$V" click 760 435
+expect "Returned from print"
+panel after-print consent
 "$V" key Escape
 fallback cancel
-[[ ! -e $RUN/ctap/requested ]]
+[[ ! -e $RUN/ctap/opened ]]
+start_request get unavailable
+"$V" key Tab Tab Return
+fallback unavailable
+[[ ! -e $RUN/ctap/opened ]]
 start_request get missing
+"$V" key Tab Tab Return
 wait_marker opened
 fallback missing
 start_request get failure
 approve
 fallback failure
+start_request get wait
+approve
+wait_marker waiting
+"$V" key Escape
+expect NotAllowedError
+wait_marker cancelled
 start_request get wait
 approve
 wait_marker waiting
@@ -146,9 +202,44 @@ wait_marker cancelled
 start_request get
 approve
 expect Verified
+start_detached() {
+    rm -f "$RUN/ctap/opened"
+    "$V" key ctrl+alt+s
+    "$V" key ctrl+l
+    "$V" type "$url/passkey/get?visit=detached"
+    "$V" key Return
+    expect "Ready detached"
+    "$V" key ctrl+alt+p
+    for _ in {1..60}; do
+        if detached=$(xdotool search --onlyvisible --name 'Canopy · Page window' | head -1); then break; fi
+        sleep .1
+    done
+    [[ -n ${detached:-} ]]
+    xdotool windowsize --sync "$detached" 690 600 windowraise "$detached" windowfocus --sync "$detached"
+    xdotool mousemove --window "$detached" 500 190 sleep .35 click 1
+    expect Pending
+    xdotool windowsize --sync "$detached" 440 600
+    panel detached consent "$detached"
+    [[ ! -e $RUN/ctap/opened ]]
+    xdotool key Tab Tab Return
+    expect Verified
+    xdotool key ctrl+q
+    for _ in {1..50}; do
+        if ! xdotool getwindowname "$detached" >/dev/null 2>&1; then break; fi
+        sleep .1
+    done
+    ! xdotool getwindowname "$detached" >/dev/null 2>&1 || exit 1
+    xdotool windowraise "$id" windowfocus --sync "$id"
+    "$V" key ctrl+alt+shift+s
+}
+start_detached
+start_request get wait
+approve
+wait_marker waiting
 if grep -qE 'sample-test-login|clientDataJSON|attestationObject|BEGIN PRIVATE KEY' "$EVIDENCE/gpui.log"; then
     echo "Unexpected credential data in application output" >&2
     exit 1
 fi
 close_window
+wait_marker cancelled
 echo 'PASS AbortSignal, navigation, background cancellation, retry and shutdown'
