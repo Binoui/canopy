@@ -259,6 +259,19 @@ Only the visible top-level page can request new permissions. Use HTTPS or localh
 
 Switching trees keeps an approved call, location watch or notification active. The toolbar identifies background capture. Reloading or closing the owning page ends its services and clears its temporary grants. Revoking a saved choice in Settings affects all live pages at that origin.
 
+### Share a screen or window
+
+Choose the website’s share button. Canopy names the site and asks before anything opens. Select **Choose what to share…** to open the system picker, then pick one screen or window. **Don’t share** or **Esc** refuses. Canopy asks every time and does not save the choice.
+
+While a share runs, the top of every Canopy window names the site and shows **Stop sharing**, including over other trees and fullscreen pages. Sharing also ends when you reload, leave or close the page, when the source closes, when the desktop withdraws access or when the browser helper stops.
+
+* **Who can ask**. Only the visible top-level page in a normal window, over HTTPS or localhost, within five seconds of a click or key press. Embedded frames, popups and private windows are refused. One share can run at a time.
+* **Picture**. Up to 1920×1080. The default is 15 fps and the limit is 30 fps. Canopy keeps the source’s proportions and sends the newest frame when a page falls behind. On scaled displays the desktop may report a smaller logical size, which makes the picture softer.
+* **Sound**. Canopy shares no audio. A site that asks for audio receives a video track only.
+* **Constraints**. `ideal` and `max` sizes and frame rates are limits. `min`, `exact` and `advanced` are refused.
+
+Sharing needs PipeWire, a session manager such as WirePlumber, and `xdg-desktop-portal` with a backend that supports ScreenCast. It also needs `gst-launch-1.0`, the GStreamer base plugins and the PipeWire GStreamer plugin. If a part is missing, Canopy says so and the site can ask again. An unanswered picker closes after five minutes. A share without a picture for ten seconds ends.
+
 ### Clear browsing data
 
 Open **Settings and privacy → Browsing data → Clear browsing data…**. Choose **This site** or **All sites**. Choose cookies, cache, site storage, or any combination. **Clear…** shows what you selected. Choose **Clear data** to confirm or **Cancel** to go back.
@@ -464,6 +477,20 @@ The helper never sees the requested page numbers. Use `--window` to check the fi
 
 Only `--helper` tests selection printing, using a simulated dialog answer. The GTK dialog check prints the whole document. These modes do not exercise Wayland dialogs, KDE’s backend or physical printers.
 
+### Screen sharing checks
+
+`desktop/check-screen-share` uses local pages, private profiles and disposable video sources. It never opens the desktop’s own picker or captures a real screen. Every mode checks for changing red and green frames. The two PipeWire modes also run a blue source that must never appear.
+
+| Mode | Real | Simulated |
+| --- | --- | --- |
+| `--helper` | Headless Chromium, the page API, a video element, a local WebRTC peer, refusals, navigation and renderer loss | Window commands, picker and frames |
+| `--reader` | Portal client, PipeWire, WirePlumber and the GStreamer reader | Picker |
+| `--window`, the default | Whole browser, keyboard and mouse input, site prompt, Stop sharing across trees and fullscreen, PipeWire and GStreamer | Picker |
+
+`--helper` needs a built helper. `--reader` builds the desktop’s unit tests and needs no helper. `--window` needs both programs, the `canopy-verify` tools and Pillow. The two PipeWire modes need `bwrap`, `dbus-daemon`, `pipewire`, `wireplumber`, `pw-dump`, `gst-launch-1.0` with the PipeWire plugin, and Python’s D-Bus and GLib bindings. Their services run without host devices, the network or the system bus. Inspect the `consent` screenshot for the site name.
+
+No mode covers a real system picker, Wayland or private windows. Test those by hand with a disposable window.
+
 ### Wayland drag check
 
 Run `desktop/check-wayland-drag` with KWin 6, libei, `dbus-daemon`, GTK 3 and PyGObject. The initial `canopy-verify` run also needs Xvfb, `xdotool` and `sqlite3`. The drag check starts a private virtual KWin compositor and sends input through libei. The pointer starts over the GTK file source before typing and stays there until the button press. The drag enters the orange area and ends in the blue area.
@@ -490,6 +517,10 @@ The helper opens Chromium’s PDF read-only and unlinks it inside the sandbox. I
 CEF exposes no page count before rendering. For ranges the shell sends `print-reply <document> <id> filter <settings>` and Chromium renders the whole document with the chosen paper, margins and orientation. Chromium’s callback completes at transfer. The helper keeps the job ID while filtering so a receipt popup can finish printing before it closes. The shell replies with `release` just before submission or `cancel` on failure.
 
 A separate networkless Bubblewrap sandbox reads the PDF on standard input. It counts pages, draws only the matching spans with `pdftocairo` and joins disjoint spans with `pdfunite`. Scratch space and the output PDF each have a 512 MiB limit. Each worker process has a 1 GiB address space limit and 60 seconds of CPU time. After approval the shell waits up to five minutes for rendering and filtering. The helper also cancels an unfinished job 330 seconds after it requests the dialog, so time spent choosing settings can shorten that wait. Cancellation stops the worker. Before submission the shell seals the output, reopens it read-only and checks the file, portal owner, job, window and document again. Only the filtered descriptor goes to the portal.
+
+For `getDisplayMedia()` the helper sends `share` with the document, origin, share ID and size limits. The shell checks the input, helper generation, document and window, asks the user and opens the ScreenCast portal. It replies with `share-reply <document> <id> start <details>`, `NotAllowedError` or `NotReadableError`. It never requests a restore token. The helper sends `shareend` when the page, a missing picture or a lost stream ends the share.
+
+The portal returns a PipeWire connection limited to the chosen source. The shell gives that connection to `gst-launch-1.0` as standard input and names the one node to read. The reader has no display, session bus or default PipeWire connection, and CEF never receives the connection. Just before a `start` reply the shell passes two descriptors over a private Unix datagram socket, fd 8 in the helper. They are a sequenced-packet channel and shared memory for one I420 frame. The payload is the share ID, width and height as native-endian 32-bit integers. The shell writes byte 1 after each frame. The helper returns byte 1 when the page has consumed it, and only then does the shell write the next one. Closing the channel from either side ends the share.
 
 GPUI keeps the most recent paint for each visible document and up to three more for recent switches or paints that arrived before their navigation events. When a link replaces a document in the same pane and origin, its last image can remain visible for up to 150 ms. It accepts no input. The first paint for the destination replaces it.
 
