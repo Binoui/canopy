@@ -849,7 +849,7 @@ class Page final : public CefClient,
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         browser_ = browser;
         ++session_.live;
-        printing_->allow = [this] { return InteractiveDocument(); };
+        printing_->allow = [this] { return passkeys_->prompting() ? 0 : InteractiveDocument(); };
         if (mode_ == Mode::Browser || mode_ == Mode::Popup) {
             logins_ = new Logins;
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
@@ -1376,7 +1376,7 @@ class Page final : public CefClient,
     }
 
     int PasskeyDocument() const {
-        if (mode_ != Mode::Browser || session_.private_session || session_.active != this)
+        if (mode_ != Mode::Browser || session_.private_session || session_.active != this || printing_->active())
             return 0;
         return InteractiveDocument();
     }
@@ -1951,7 +1951,8 @@ void Session::Dispatch(const std::string &line) {
         auto page = Focused();
         if (page == active.get() && page && page->popup_)
             page = page->popup_.get();
-        if (document > 0 && page && page->browser_ && page->InteractiveDocument() == document) {
+        if (document > 0 && page && page->browser_ && !page->passkeys_->prompting() &&
+            page->InteractiveDocument() == document) {
             page->CancelPointer();
             page->LeaveFullscreen();
             page->printing_->request(page->browser_->GetHost());

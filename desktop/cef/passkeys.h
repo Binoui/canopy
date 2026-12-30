@@ -2,10 +2,11 @@
 
 #include "navigation.h"
 #include "passkeys_script.h"
+#include <chrono>
 #include <limits>
 
 class PasskeyRenderer final : public CefV8Handler {
-    int serial_ = 0;
+    inline static int serial_ = 0;
     int receiver_ = 0;
     CefRefPtr<CefV8Context> context_;
     CefRefPtr<CefV8Value> finish_;
@@ -21,10 +22,13 @@ class PasskeyRenderer final : public CefV8Handler {
     }
 
   public:
-    void install(CefRefPtr<CefV8Context> context) {
+    void reset() {
         cancel();
         context_ = nullptr;
         finish_ = nullptr;
+    }
+
+    void install(CefRefPtr<CefV8Context> context) {
         CefRefPtr<CefV8Value> install;
         CefRefPtr<CefV8Exception> error;
         if (!context->Eval(passkeysScript, {}, 1, install, error) || !install->IsFunction())
@@ -38,27 +42,26 @@ class PasskeyRenderer final : public CefV8Handler {
     }
 
     void release(CefRefPtr<CefV8Context> context) {
-        if (context_ && context->IsSame(context_)) {
-            cancel();
-            context_ = nullptr;
-            finish_ = nullptr;
-        }
+        if (context_ && context->IsSame(context_))
+            reset();
     }
 
     bool Execute(const CefString &name, CefRefPtr<CefV8Value>, const CefV8ValueList &args,
                  CefRefPtr<CefV8Value> &result, CefString &) override {
         auto context = CefV8Context::GetCurrentContext();
-        if (!context_ || !context_->IsSame(context) || !context->GetFrame() || !context->GetFrame()->IsMain())
+        if (!context_ || !context_->IsValid() || !context_->IsSame(context) || !context->GetFrame() ||
+            !context->GetFrame()->IsMain() || !context_->IsSame(context->GetFrame()->GetV8Context()))
             return true;
         if (name == "cancel" && args.size() == 1 && args[0]->GetIntValue() == receiver_) {
             cancel();
-        } else if (name == "start" && !receiver_ && args.size() == 2 && args[0]->IsString() &&
-                   args[1]->IsString() && serial_ < std::numeric_limits<int>::max()) {
+        } else if (name == "start" && !receiver_ && args.size() == 3 && args[0]->IsString() &&
+                   args[1]->IsString() && args[2]->IsInt() && serial_ < std::numeric_limits<int>::max()) {
             auto message = CefProcessMessage::Create("passkey");
             auto data = message->GetArgumentList();
             data->SetInt(0, receiver_ = ++serial_);
             data->SetString(1, args[0]->GetStringValue());
             data->SetString(2, args[1]->GetStringValue());
+            data->SetInt(3, args[2]->GetIntValue());
             context->GetFrame()->SendProcessMessage(PID_BROWSER, message);
             result = CefV8Value::CreateInt(receiver_);
         }
@@ -67,7 +70,7 @@ class PasskeyRenderer final : public CefV8Handler {
 
     void receive(CefRefPtr<CefFrame> frame, CefRefPtr<CefListValue> data) {
         if (!receiver_ || receiver_ != data->GetInt(0) || !frame || !frame->IsMain() || !context_->IsValid() ||
-            !context_->GetFrame() ||
+            !context_->GetFrame() || !context_->IsSame(frame->GetV8Context()) ||
             frame->GetIdentifier() != context_->GetFrame()->GetIdentifier() || !context_->Enter())
             return;
         auto context = context_;
@@ -80,12 +83,13 @@ class PasskeyRenderer final : public CefV8Handler {
 };
 
 class Passkeys final : public CefBaseRefCounted {
-    enum class Phase { Frame, Policy, Provider };
+    enum class Phase { Frame, Policy, Consent, Provider };
     struct Request {
         int document, id, receiver;
         CefRefPtr<CefFrame> frame;
         std::string origin, operation;
         CefString options;
+        std::chrono::steady_clock::time_point deadline;
         Phase phase = Phase::Frame;
         int method = 0;
     };
@@ -119,7 +123,7 @@ class Passkeys final : public CefBaseRefCounted {
         if (!request)
             return;
         send(request->frame, request->receiver, response);
-        if (request->phase == Phase::Provider) {
+        if (request->phase == Phase::Consent || request->phase == Phase::Provider) {
             auto event = CefDictionaryValue::Create();
             event->SetString("event", "passkeyend");
             event->SetInt("document", request->document);
@@ -134,10 +138,15 @@ class Passkeys final : public CefBaseRefCounted {
     }
 
     bool current(CefRefPtr<CefBrowser> browser, int document) const {
-        return pending_->document == document && pending_->origin == site(browser, pending_->frame);
+        return pending_->document == document && std::chrono::steady_clock::now() < pending_->deadline &&
+               pending_->origin == site(browser, pending_->frame);
     }
 
   public:
+    bool prompting() const {
+        return pending_ && (pending_->phase == Phase::Consent || pending_->phase == Phase::Provider);
+    }
+
     void cancel() { finish(); }
 
     void request(CefRefPtr<CefBrowser> browser, int document, CefRefPtr<CefFrame> frame,
@@ -151,7 +160,8 @@ class Passkeys final : public CefBaseRefCounted {
                 cancel();
             return;
         }
-        if (data->GetSize() != 3 || data->GetType(1) != VTYPE_STRING || data->GetType(2) != VTYPE_STRING)
+        if (data->GetSize() != 4 || data->GetType(1) != VTYPE_STRING ||
+            data->GetType(2) != VTYPE_STRING || data->GetType(3) != VTYPE_INT)
             return send(frame, receiver);
         static int next = 0;
         auto origin = site(browser, frame);
@@ -160,15 +170,33 @@ class Passkeys final : public CefBaseRefCounted {
         if (!document || origin.empty() || pending_ || options.empty() ||
             options.length() > 65536 || (op != "get" && op != "create") || next == std::numeric_limits<int>::max())
             return send(frame, receiver);
-        pending_ = Request{document, ++next, receiver, frame, origin, op, options};
-        pending_->method = browser->GetHost()->ExecuteDevToolsMethod(0, "Page.getFrameTree", nullptr);
-        if (!pending_->method)
-            return cancel();
-        CefPostDelayedTask(TID_UI, base::BindOnce(&Passkeys::expire, CefRefPtr<Passkeys>(this), next), 122000);
+        const int timeout = std::clamp(data->GetInt(3), 1000, 120000);
+        pending_ = Request{document, ++next, receiver, frame, origin, op, options,
+                           std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout)};
+        CefPostDelayedTask(TID_UI, base::BindOnce(&Passkeys::expire, CefRefPtr<Passkeys>(this), next), timeout);
+        query(browser, "Page.getFrameTree", nullptr);
+    }
+
+    void query(CefRefPtr<CefBrowser> browser, const char *name, CefRefPtr<CefDictionaryValue> params) {
+        const auto id = pending_->id;
+        pending_->method = 0;
+        int method = browser->GetHost()->ExecuteDevToolsMethod(0, name, params);
+        if (!pending_ || pending_->id != id)
+            return;
+        pending_->method = method;
+        if (!method)
+            cancel();
     }
 
     void inspect(CefRefPtr<CefBrowser> browser, int document, int id, bool ok, const void *data, size_t size) {
-        if (!pending_ || !id || pending_->method != id)
+        if (!pending_ || !id || prompting())
+            return;
+        if (!pending_->method) {
+            CefPostTask(TID_UI, base::BindOnce(&Passkeys::deferred, CefRefPtr<Passkeys>(this), browser, document,
+                                               id, ok, ok ? std::string(static_cast<const char *>(data), size) : ""));
+            return;
+        }
+        if (pending_->method != id)
             return;
         auto value = ok ? CefParseJSON(data, size, JSON_PARSER_RFC) : nullptr;
         auto reply = value ? value->GetDictionary() : nullptr;
@@ -184,9 +212,7 @@ class Passkeys final : public CefBaseRefCounted {
             auto params = CefDictionaryValue::Create();
             params->SetString("frameId", frame->GetString("id"));
             request.phase = Phase::Policy;
-            request.method = browser->GetHost()->ExecuteDevToolsMethod(0, "Page.getPermissionsPolicyState", params);
-            if (!request.method)
-                cancel();
+            query(browser, "Page.getPermissionsPolicyState", params);
             return;
         }
         auto states = reply->GetList("states");
@@ -196,7 +222,7 @@ class Passkeys final : public CefBaseRefCounted {
                 continue;
             if (!state->GetBool("allowed"))
                 break;
-            request.phase = Phase::Provider;
+            request.phase = Phase::Consent;
             request.method = 0;
             auto event = CefDictionaryValue::Create();
             event->SetString("event", "passkey");
@@ -210,12 +236,29 @@ class Passkeys final : public CefBaseRefCounted {
         cancel();
     }
 
+    void deferred(CefRefPtr<CefBrowser> browser, int document, int id, bool ok, const std::string &data) {
+        inspect(browser, document, id, ok, data.data(), data.size());
+    }
+
     void reply(CefRefPtr<CefBrowser> browser, int current_document, int document, int id, std::string_view input) {
-        if (!pending_ || pending_->phase != Phase::Provider || pending_->id != id || pending_->document != document)
+        if (!prompting() || pending_->id != id || pending_->document != document)
             return;
         if (!current(browser, current_document) || input.size() > 65536 || input == "cancel")
             return cancel();
-        finish(std::string(input));
+        if (pending_->phase == Phase::Consent) {
+            if (input == "security")
+                return finish("security");
+            if (input != "approve")
+                return cancel();
+            pending_->phase = Phase::Provider;
+            auto event = CefDictionaryValue::Create();
+            event->SetString("event", "passkeyapproved");
+            event->SetInt("document", document);
+            event->SetInt("id", id);
+            return SendEvent(event);
+        }
+        if (input.starts_with("{"))
+            finish(std::string(input));
     }
 
     IMPLEMENT_REFCOUNTING(Passkeys);

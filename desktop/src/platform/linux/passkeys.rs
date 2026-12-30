@@ -1,12 +1,15 @@
 use super::screen_share::Owner;
 use crate::app::Shell;
-use anyhow::{Result, ensure};
+use anyhow::ensure;
 use async_channel::{Receiver, Sender, bounded};
 use canopy_desktop::page::PasskeyOperation;
 use futures_lite::{AsyncReadExt, AsyncWriteExt, future};
 use gpui::{App, Context};
 use serde_json::{Value, json};
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::Stdio,
+    time::{Duration, Instant},
+};
 use url::Url;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -18,18 +21,16 @@ pub(crate) struct Job {
 }
 
 pub(crate) enum Phase {
-    Checking,
-    Asking {
-        approve: Sender<()>,
-        focus: Option<bool>,
-    },
-    Verifying,
+    Asking { input: String, focus: Option<bool> },
+    Confirming(String),
+    Verifying { _stop: Sender<()> },
 }
 
 pub(crate) struct Request {
     pub job: Job,
     pub phase: Phase,
-    _stop: Sender<()>,
+    deadline: Instant,
+    _expiry: gpui::Task<()>,
 }
 
 fn relying_party(origin: &str, requested: Option<&Value>) -> Option<String> {
@@ -43,6 +44,7 @@ fn relying_party(origin: &str, requested: Option<&Value>) -> Option<String> {
         return Some(host.to_owned());
     }
     if url.scheme() != "https"
+        || host.len() > 253
         || !host
             .strip_suffix(rp)
             .is_some_and(|part| part.is_empty() || part.ends_with('.'))
@@ -64,8 +66,13 @@ fn relying_party(origin: &str, requested: Option<&Value>) -> Option<String> {
 async fn ceremony(
     input: String,
     stopped: Receiver<()>,
-    ready: impl FnOnce(Sender<()>),
-) -> Result<String> {
+    current: impl FnOnce() -> bool,
+) -> Result<String, &'static str> {
+    const UNAVAILABLE: &str = "Passkey provider unavailable. Use a password.";
+    const FAILED: &str = "Security key failed. Try again or use a password.";
+    if stopped.is_closed() {
+        return Err(FAILED);
+    }
     let mut child = async_process::Command::new("/usr/bin/python3")
         .args(["-I", "-B", "-c", include_str!("passkeys.py")])
         .env_clear()
@@ -73,52 +80,52 @@ async fn ceremony(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .spawn()?;
+        .spawn()
+        .map_err(|_| UNAVAILABLE)?;
     let mut writer = child.stdin.take().unwrap();
     let mut reader = child.stdout.take().unwrap();
     let exchange = async move {
         let mut line = [0; 6];
         let start = async {
             writer.write_all(input.as_bytes()).await?;
-            reader.read_exact(&mut line).await
+            reader.read_exact(&mut line).await?;
+            ensure!(&line == b"ready\n" && current());
+            writer.write_all(b"ok\n").await?;
+            reader.read_exact(&mut line).await?;
+            ensure!(&line == b"touch\n");
+            Ok::<_, anyhow::Error>(())
         };
         future::or(start, async {
             async_io::Timer::after(Duration::from_secs(5)).await;
-            Err(std::io::ErrorKind::TimedOut.into())
+            anyhow::bail!("Passkey startup timed out")
         })
         .await?;
-        ensure!(&line == b"ready\n");
-        let (approve, answer) = bounded(1);
-        ready(approve);
-        future::or(
-            async { answer.recv().await.map_err(anyhow::Error::from) },
-            async {
-                reader.read_exact(&mut [0]).await?;
-                anyhow::bail!("Unexpected provider output")
-            },
-        )
-        .await?;
-        writer.write_all(b"ok\n").await?;
         let mut result = String::new();
         reader.take(65537).read_to_string(&mut result).await?;
         ensure!(result.len() <= 65536 && !result.is_empty());
         let value: Value = serde_json::from_str(&result)?;
         ensure!(value["type"] == "public-key" && value["response"].is_object());
-        Ok(value.to_string())
+        Ok::<_, anyhow::Error>(value.to_string())
     };
     let stopped = async {
         let _ = stopped.recv().await;
         anyhow::bail!("Passkey cancelled")
     };
     let result = future::or(stopped, exchange).await;
-    // Closing stdin lets Fido2Client cancel the CTAP request before the kill deadline.
     let status = future::or(child.status(), async {
         async_io::Timer::after(Duration::from_secs(3)).await;
         Err(std::io::ErrorKind::TimedOut.into())
     })
-    .await?;
-    ensure!(status.success());
-    result
+    .await
+    .map_err(|_| FAILED)?;
+    match status.code() {
+        Some(0) => result.map_err(|_| FAILED),
+        Some(1) => Err(UNAVAILABLE),
+        Some(2) => Err("Unsupported passkey request. Use a password."),
+        Some(3) => Err("Passkeys unavailable. Connect one security key or use a password."),
+        Some(4) => Err("This key needs built-in verification and passkey storage."),
+        _ => Err(FAILED),
+    }
 }
 
 impl Shell {
@@ -128,6 +135,7 @@ impl Shell {
             && self.menu.is_none()
             && self.login_panel.is_none()
             && self.widget.is_none()
+            && !self.has_suggestions()
             && self.shares.pending().is_none()
     }
 
@@ -181,48 +189,27 @@ impl Shell {
             return self.reply_passkey(document, id, "cancel");
         }
         self.exit_fullscreen(true, cx);
-        let (stop, stopped) = bounded(1);
-        self.passkey = Some(Request {
-            job: job.clone(),
-            phase: Phase::Checking,
-            _stop: stop,
-        });
-        cx.spawn(async move |this, cx| {
-            let result = ceremony(input, stopped, |approve| {
+        self.prints.blur(job.owner.window);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let expiry = cx.spawn({
+            let job = job.clone();
+            async move |this, cx| {
+                async_io::Timer::at(deadline).await;
                 let _ = this.update(cx, |shell, cx| {
-                    if shell.eligible_passkey(&job, cx)
-                        && let Some(request) = shell.passkey.as_mut().filter(|r| r.job == job)
-                    {
-                        request.phase = Phase::Asking { approve, focus: None };
+                    if shell.passkey.as_ref().is_some_and(|r| r.job == job) {
+                        shell.cancel_passkey();
                         cx.notify();
                     }
                 });
-            })
-            .await;
-            let _ = this.update(cx, |shell, cx| {
-                let Some(request) = shell.passkey.take_if(|r| r.job == job) else {
-                    return;
-                };
-                if job.owner.generation != shell.page.generation {
-                    return;
-                }
-                let mut reply = "cancel";
-                if shell.eligible_passkey(&job, cx) {
-                    match (&request.phase, &result) {
-                        (Phase::Verifying, Ok(response)) => reply = response,
-                        (Phase::Checking, _) => shell.notice(
-                            "Passkeys unavailable. Connect one fingerprint security key or use a password.".into(),
-                        ),
-                        _ => shell.notice(
-                            "Security key failed. Try again or use a password.".into(),
-                        ),
-                    }
-                }
-                shell.reply_passkey(document, id, reply);
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+        });
+        self.passkey = Some(Request {
+            job,
+            phase: Phase::Asking { input, focus: None },
+            deadline,
+            _expiry: expiry,
+        });
+        cx.notify();
     }
 
     pub(in crate::app) fn answer_passkey(
@@ -234,24 +221,71 @@ impl Shell {
         if self.passkey.as_ref().is_none_or(|r| &r.job != job) {
             return;
         }
-        if allow
-            && self.eligible_passkey(job, cx)
-            && let Some(request) = &mut self.passkey
-            && let Phase::Asking { approve, .. } = &request.phase
-            && approve.try_send(()).is_ok()
-        {
-            request.phase = Phase::Verifying;
-        } else {
+        if !allow || !self.eligible_passkey(job, cx) {
             self.cancel_passkey();
+        } else if let Some(request) = &mut self.passkey
+            && let Phase::Asking { input, .. } = &mut request.phase
+            && Instant::now() < request.deadline
+        {
+            request.phase = Phase::Confirming(std::mem::take(input));
+            self.reply_passkey(job.owner.document, job.id, "approve");
         }
         cx.notify();
+    }
+
+    pub(in crate::app) fn passkey_approved(
+        &mut self,
+        document: u32,
+        id: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.check_passkey(cx);
+        let Some(request) = &mut self.passkey else {
+            return;
+        };
+        let Phase::Confirming(input) = &mut request.phase else {
+            return;
+        };
+        let job = request.job.clone();
+        if job.owner.document != document || job.id != id {
+            return;
+        }
+        let input = std::mem::take(input);
+        let (stop, stopped) = bounded(1);
+        request.phase = Phase::Verifying { _stop: stop };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = ceremony(input, stopped, || {
+                this.update(cx, |shell, cx| {
+                    shell.check_passkey(cx);
+                    shell.passkey.as_ref().is_some_and(|r| r.job == job)
+                })
+                .unwrap_or(false)
+            })
+            .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.check_passkey(cx);
+                if shell.passkey.take_if(|r| r.job == job).is_none() {
+                    return;
+                }
+                match result {
+                    Ok(response) => shell.reply_passkey(document, id, &response),
+                    Err(message) => {
+                        shell.reply_passkey(document, id, "cancel");
+                        shell.passkey_notice(message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(in crate::app) fn check_passkey(&mut self, cx: &App) {
         if self
             .passkey
             .as_ref()
-            .is_some_and(|r| !self.eligible_passkey(&r.job, cx))
+            .is_some_and(|r| Instant::now() >= r.deadline || !self.eligible_passkey(&r.job, cx))
         {
             self.cancel_passkey();
         }

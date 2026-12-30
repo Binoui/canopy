@@ -314,7 +314,7 @@ impl Shell {
                 shares: Default::default(),
                 passkey: None,
                 auth: None,
-                auth_keys: Default::default(),
+                prompt_keys: Default::default(),
                 closing: Vec::new(),
                 popup: None,
                 main_page_bounds: Bounds::default(),
@@ -609,7 +609,7 @@ struct Shell {
     shares: platform::screen_share::Shares,
     passkey: Option<platform::passkeys::Request>,
     auth: Option<chrome::auth::SignIn>,
-    auth_keys: std::collections::HashSet<String>,
+    prompt_keys: std::collections::HashSet<String>,
     closing: Vec<closing::Closing>,
     popup: Option<chrome::popup::Popup>,
     main_page_bounds: Bounds<Pixels>,
@@ -1495,6 +1495,10 @@ impl Shell {
                 options,
             } => {
                 self.request_passkey(document, id, &origin, operation, &options, cx);
+                return Ok(());
+            }
+            Event::PasskeyApproved { document, id } => {
+                self.passkey_approved(document, id, cx);
                 return Ok(());
             }
             Event::PasskeyEnd { document, id } => {
@@ -2477,7 +2481,8 @@ impl Shell {
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
         cx.notify();
-        if !ctrl && !alt && self.passkey_key(event, cx) {
+        if !ctrl && !alt && self.passkey_key(event, window, cx) {
+            self.prompt_keys.insert(key.to_owned());
             return;
         }
         if key == "escape" && self.shares.pending().is_some() {
@@ -2516,7 +2521,7 @@ impl Shell {
                     return self.dismiss(cx);
                 }
             } else {
-                self.auth_keys.insert(key.to_owned());
+                self.prompt_keys.insert(key.to_owned());
                 if !event.is_held || !matches!(key, "enter" | "escape") {
                     self.auth_key(event, cx);
                 }

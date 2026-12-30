@@ -315,6 +315,8 @@ class PageBindings final : public CefV8Handler {
 
   public:
     void install(CefRefPtr<CefV8Context> context) {
+        passkeys_->reset();
+        passkeys_ = new PasskeyRenderer;
         passkeys_->install(context);
         capture_->install(context);
         desktop_.install(context, this);

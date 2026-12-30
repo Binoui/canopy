@@ -103,6 +103,7 @@ impl Shell {
         if self.widget.is_some()
             || self.has_suggestions()
             || self.login_panel.is_some()
+            || self.passkey.is_some()
             || self.permissions.prompting()
             || self.shares.pending().is_some()
             || self.form_question().is_some()
@@ -244,7 +245,7 @@ impl Shell {
         if event.keystroke.key == "p" && std::mem::take(&mut self.keyboard.print_release) {
             return;
         }
-        if self.auth_keys.remove(event.keystroke.key.as_str()) {
+        if self.prompt_keys.remove(event.keystroke.key.as_str()) {
             return;
         }
         if let Some(target) = self.sync_keyboard() {

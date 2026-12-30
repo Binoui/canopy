@@ -7,24 +7,58 @@
     const focused = document.hasFocus.bind(document);
     const visible = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState').get.bind(document);
     const parse = JSON.parse, stringify = JSON.stringify;
-    const encode = value => {
-        if (ArrayBuffer.isView(value)) value = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-        else if (value instanceof ArrayBuffer) value = new Uint8Array(value);
+    const PromiseType = Promise, Exception = DOMException;
+    const min = Math.min, max = Math.max, trunc = Math.trunc;
+    const from = Array.from, isView = ArrayBuffer.isView, iterator = Symbol.iterator;
+    const assign = Object.assign, setPrototype = Object.setPrototypeOf;
+    const creation = AuthenticatorAttestationResponse.prototype, assertion = AuthenticatorAssertionResponse.prototype;
+    const publicKey = PublicKeyCredential.prototype;
+    const Bytes = Uint8Array, Buffer = ArrayBuffer;
+    const toBase64 = Function.call.bind(Bytes.prototype.toBase64), fromBase64 = Bytes.fromBase64;
+    const apply = Reflect.apply;
+    const denied = () => new Exception('Passkey request not completed.', 'NotAllowedError');
+    const encode = (value, limit) => {
+        if (isView(value)) value = new Bytes(value.buffer, value.byteOffset, value.byteLength);
+        else if (value instanceof Buffer) value = new Bytes(value);
         else throw new TypeError('Expected a BufferSource');
-        if (value.length > 4096) throw new TypeError('Buffer too large');
-        return value.toBase64({alphabet:'base64url', omitPadding:true});
+        if (!value.length || value.length > limit) throw denied();
+        return toBase64(value, {alphabet:'base64url', omitPadding:true});
     };
-    const decode = value => Uint8Array.fromBase64(value, {alphabet:'base64url'}).buffer;
-    const descriptors = list => Array.from(list ?? [], item => ({type:item.type, id:encode(item.id)}));
+    const decode = value => fromBase64(value, {alphabet:'base64url'}).buffer;
+    function sequence(list, convert) {
+        if (typeof list?.[iterator] !== 'function') throw new TypeError('Expected a sequence');
+        return from(list, convert);
+    }
+    const descriptors = (list = []) => sequence(list, ({type, id}, index) => {
+        if (index >= 64 || type !== 'public-key') throw denied();
+        return {type, id:encode(id, 1023)};
+    });
     function serialize(op, key) {
-        const common = {challenge:encode(key.challenge), extensions:key.extensions};
-        if (op === 'get') return stringify({...common, rpId:key.rpId,
-            userVerification:key.userVerification, allowCredentials:descriptors(key.allowCredentials)});
-        return stringify({...common, rp:{name:key.rp.name, id:key.rp.id},
-            user:{name:key.user.name, displayName:key.user.displayName, id:encode(key.user.id)},
-            pubKeyCredParams:Array.from(key.pubKeyCredParams, ({type,alg}) => ({type,alg})),
-            authenticatorSelection:key.authenticatorSelection, attestation:key.attestation,
-            excludeCredentials:descriptors(key.excludeCredentials)});
+        const ext = key.extensions;
+        if (ext?.enforceCredentialProtectionPolicy || ext?.largeBlob?.support === 'required' ||
+            ext?.appid !== undefined || ext?.appidExclude !== undefined || ext?.payment?.isPayment)
+            throw denied();
+        const common = {challenge:encode(key.challenge, 1024)};
+        const rpId = op === 'get' ? key.rpId : key.rp?.id;
+        if (rpId !== undefined && typeof rpId !== 'string') throw denied();
+        if (op === 'get') return stringify({...common, rpId,
+            allowCredentials:descriptors(key.allowCredentials)});
+        const {rp, user, attestation = 'none', authenticatorSelection:selection} = key;
+        const attachment = selection?.authenticatorAttachment;
+        if ((attachment !== undefined && attachment !== 'cross-platform') ||
+            (attestation !== 'none' && attestation !== 'direct' && attestation !== 'indirect')) throw denied();
+        if (typeof rp?.name !== 'string' || typeof user?.name !== 'string' ||
+            typeof user.displayName !== 'string' || key.pubKeyCredParams == null)
+            throw new TypeError('Missing passkey information');
+        const params = sequence(key.pubKeyCredParams, ({type, alg}) => {
+            if (typeof type !== 'string' || typeof alg !== 'number') throw denied();
+            return {type, alg};
+        });
+        if (params.length && !params.some(p => p.type === 'public-key' && p.alg === -7)) throw denied();
+        return stringify({...common, rp:{name:rp.name, id:rpId},
+            user:{name:user.name, displayName:user.displayName, id:encode(user.id, 64)},
+            pubKeyCredParams:params, attestation, authenticatorSelection:{authenticatorAttachment:attachment},
+            extensions:{credProps:ext?.credProps === true}, excludeCredentials:descriptors(key.excludeCredentials)});
     }
 
     function credential(op, raw) {
@@ -32,28 +66,27 @@
         const data = json.response;
         const response = {clientDataJSON:decode(data.clientDataJSON)};
         if (op === 'create') {
-            Object.assign(response, {
+            assign(response, {
                 attestationObject:decode(data.attestationObject),
                 getAuthenticatorData:() => decode(data.authenticatorData),
                 getPublicKey:() => decode(data.publicKey),
                 getPublicKeyAlgorithm:() => data.publicKeyAlgorithm,
                 getTransports:() => [...data.transports],
             });
-            Object.setPrototypeOf(response, AuthenticatorAttestationResponse.prototype);
+            setPrototype(response, creation);
         } else {
-            Object.assign(response, {authenticatorData:decode(data.authenticatorData),
+            assign(response, {authenticatorData:decode(data.authenticatorData),
                 signature:decode(data.signature), userHandle:data.userHandle ? decode(data.userHandle) : null});
-            Object.setPrototypeOf(response, AuthenticatorAssertionResponse.prototype);
+            setPrototype(response, assertion);
         }
-        return Object.setPrototypeOf({
+        return setPrototype({
             id:json.id, rawId:decode(json.rawId), type:json.type, response,
             authenticatorAttachment:json.authenticatorAttachment,
             getClientExtensionResults:() => parse(raw).clientExtensionResults, toJSON:() => parse(raw),
-        }, PublicKeyCredential.prototype);
+        }, publicKey);
     }
 
-    const denied = () => new DOMException('Passkey request not completed.', 'NotAllowedError');
-    const schedule = setTimeout.bind(self), clear = clearTimeout.bind(self);
+    const dependent = AbortSignal.any.bind(AbortSignal);
     const check = Function.call.bind(AbortSignal.prototype.throwIfAborted);
     const reason = Function.call.bind(Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason').get);
     const listen = Function.call.bind(EventTarget.prototype.addEventListener);
@@ -63,9 +96,8 @@
         if (!pending || pending.id !== id) return;
         const request = pending;
         pending = undefined;
-        clear(request.timer);
         if (request.signal) remove(request.signal, 'abort', request.abort);
-        if (raw === 'security') return request.reject(new DOMException('Invalid relying party.', 'SecurityError'));
+        if (raw === 'security') return request.reject(new Exception('Invalid relying party.', 'SecurityError'));
         if (!raw) return request.reject(error ?? denied());
         try {
             if (!focused() || visible() !== 'visible') throw denied();
@@ -81,22 +113,24 @@
     for (const op of ['create', 'get']) {
         const native = container[op];
         container[op] = async function(options) {
-            if (this !== container || !options?.publicKey || options.password || options.federated ||
-                options.identity || options.otp || options.digital || options.mediation === 'conditional' ||
-                options.mediation === 'silent') return native.apply(this, arguments);
-            const {publicKey:key, signal} = options;
+            const key = options?.publicKey;
+            if (this !== container || key == null) return apply(native, this, arguments);
+            const {signal, mediation = 'optional'} = options;
             if (signal !== undefined) check(signal);
-            if (!active() || !focused() || visible() !== 'visible' || pending) throw denied();
+            if (options.password || options.federated || options.identity || options.otp || options.digital ||
+                (mediation !== 'optional' && mediation !== 'required') ||
+                !active() || !focused() || visible() !== 'visible' || pending) throw denied();
             const payload = serialize(op, key);
-            const timeout = Math.min(120000, Math.max(1000, Number(key.timeout) || 60000));
-            if (signal) check(signal);
+            const timeout = trunc(min(120000, max(1000, +key.timeout || 60000)));
+            const watch = signal && dependent([signal]);
+            if (watch) check(watch);
             if (pending || payload.length > 65536) throw denied();
-            return new Promise((resolve, reject) => {
-                const id = start(op, payload);
+            return new PromiseType((resolve, reject) => {
+                const id = start(op, payload, timeout);
                 if (!id) return reject(denied());
-                const abort = () => stop(id, reason(signal));
-                pending = {id, op, resolve, reject, signal, abort, timer:schedule(() => stop(id), timeout)};
-                if (signal) listen(signal, 'abort', abort, {once:true});
+                const abort = () => stop(id, reason(watch));
+                pending = {id, op, resolve, reject, signal:watch, abort};
+                if (watch) listen(watch, 'abort', abort);
             });
         };
     }

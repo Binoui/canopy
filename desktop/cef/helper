@@ -45,7 +45,7 @@ fi
 # Windowless Chromium exposes PaymentRequest but rejects show() as a background tab.
 disabled=WebPayments,EnableOopPrintDrivers
 # The native passkey dialog blocks all page input but cannot be shown in a windowless browser.
-# Block native WebAuthn, including requests outside the host provider's supported subset.
+# Reject WebAuthn requests so sites can fall back to their password forms.
 # Chromium takes a URL-encoded {"filters":[{"rp_id":"*","action":"block"}]} parameter.
 enabled='WebAuthenticationFilter:json/%7B%22filters%22%3A%5B%7B%22rp_id%22%3A%22*%22%2C%22action%22%3A%22block%22%7D%5D%7D'
 if (( ${#display[@]} )); then

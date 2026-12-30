@@ -345,6 +345,10 @@ pub enum Event {
         operation: PasskeyOperation,
         options: String,
     },
+    PasskeyApproved {
+        document: u32,
+        id: u32,
+    },
     PasskeyEnd {
         document: u32,
         id: u32,
