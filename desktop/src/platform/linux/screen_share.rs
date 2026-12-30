@@ -267,11 +267,44 @@ mod tests {
         };
         let luma = width * height;
         let middle = width / 2 * (height / 4) + width / 4;
-        match (sample(luma + middle), sample(luma * 5 / 4 + middle)) {
-            (0..110, 200..) => "red",
-            (0..110, 0..110) => "green",
-            (200.., _) => "blue",
-            _ => "other",
+        pixel_colour([
+            sample(width * (height / 2) + width / 2),
+            sample(luma + middle),
+            sample(luma * 5 / 4 + middle),
+        ])
+    }
+
+    fn pixel_colour(pixel: [u8; 3]) -> &'static str {
+        for (name, expected) in [
+            ("red", [63, 102, 240]),
+            ("green", [173, 42, 26]),
+            ("blue", [32, 240, 118]),
+        ] {
+            if pixel
+                .into_iter()
+                .zip(expected)
+                .all(|(value, target)| value.abs_diff(target) <= 8)
+            {
+                return name;
+            }
+        }
+        "other"
+    }
+
+    #[test]
+    fn only_the_expected_i420_colours_match() {
+        assert_eq!(pixel_colour([62, 102, 239]), "red");
+        assert_eq!(pixel_colour([172, 41, 26]), "green");
+        assert_eq!(pixel_colour([32, 240, 118]), "blue");
+        for pixel in [
+            [0; 3],
+            [16, 128, 128],
+            [128; 3],
+            [0, 41, 26],
+            [235, 102, 239],
+            [172, 90, 90],
+        ] {
+            assert_eq!(pixel_colour(pixel), "other", "{pixel:?}");
         }
     }
 
@@ -303,14 +336,21 @@ mod tests {
                         format.width, format.height, choice.source.surface
                     );
                     let stop = stop.clone();
-                    std::thread::spawn(move || {
+                    let observer = std::thread::spawn(move || {
                         let mut seen = BTreeSet::new();
                         for count in 1.. {
                             if peer.signal(Duration::from_secs(12)) != Some(1) {
                                 break;
                             }
-                            seen.insert(colour(&peer));
-                            peer.acknowledge();
+                            let sample = colour(&peer);
+                            seen.insert(sample);
+                            if !matches!(sample, "red" | "green") {
+                                stop.close();
+                                break;
+                            }
+                            if peer.acknowledge().is_err() {
+                                break;
+                            }
                             if count == 20 {
                                 println!("colours {seen:?}");
                             }
@@ -319,10 +359,12 @@ mod tests {
                             }
                             if count == limit {
                                 stop.close();
+                                break;
                             }
                         }
+                        seen
                     });
-                    open = Some(stream);
+                    open = Some((stream, observer));
                     Begin::Sharing(ended)
                 }
                 Err(error) => Begin::Failed(error.to_string()),
@@ -330,5 +372,9 @@ mod tests {
         };
         let end = futures_lite::future::block_on(portal::share("", stopped, begin));
         println!("end {end:?}");
+        if let Some((stream, observer)) = open {
+            drop(stream);
+            assert_eq!(observer.join().unwrap(), BTreeSet::from(["green", "red"]));
+        }
     }
 }

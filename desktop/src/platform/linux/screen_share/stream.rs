@@ -302,6 +302,7 @@ pub(super) mod tests {
     fn output_keeps_the_source_shape_within_the_limits() {
         for (limits, source, expected) in [
             ("{}", None, (1920, 1080, 15)),
+            (r#"{"width":640}"#, Some((800, 400)), (640, 320, 15)),
             ("{}", Some((3840, 2160)), (1920, 1080, 15)),
             ("{}", Some((1001, 701)), (1000, 700, 15)),
             ("{}", Some((1080, 1920)), (600, 1080, 15)),
@@ -428,8 +429,8 @@ pub(super) mod tests {
             pixels[0]
         }
 
-        pub fn acknowledge(&self) {
-            send(&self.channel, &[1], SendFlags::NOSIGNAL).unwrap();
+        pub fn acknowledge(&self) -> rustix::io::Result<usize> {
+            send(&self.channel, &[1], SendFlags::NOSIGNAL)
         }
     }
 
@@ -456,7 +457,7 @@ pub(super) mod tests {
         assert!(peer.buffer.write_all_at(b"x", 0).is_err());
         assert_eq!(peer.frame(), b'a');
         assert_eq!(peer.signal(Duration::from_millis(400)), None);
-        peer.acknowledge();
+        peer.acknowledge().unwrap();
         assert_eq!(peer.frame(), b'h');
         assert_eq!(peer.signal(Duration::from_millis(200)), None);
         assert!(!ended.is_closed());
@@ -473,7 +474,7 @@ pub(super) mod tests {
             if let Some(acknowledge) = acknowledge {
                 assert_eq!(peer.frame(), b'a');
                 if acknowledge {
-                    peer.acknowledge();
+                    peer.acknowledge().unwrap();
                 }
             }
             assert_eq!(peer.signal(Duration::from_secs(4)), Some(0), "{script}");
