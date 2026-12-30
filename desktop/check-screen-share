@@ -1129,7 +1129,7 @@ def check_window(run):
             raise
         finally:
             bus.terminate()
-    print("The picker was simulated. Chromium, PipeWire, WirePlumber and the GStreamer reader were real and private.")
+    print("The picker was simulated and the camera was synthetic. Chromium, PipeWire, WirePlumber and the GStreamer reader were real and private.")
 
 
 def synthetic_camera(folder):
