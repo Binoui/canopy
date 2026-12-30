@@ -220,7 +220,7 @@ Canopy plays sound through `pacat` on a PulseAudio or PipeWire Pulse server. If 
 
 ### Print pages
 
-Press **Ctrl+P** while a web page has keyboard focus, including in a split pane, separate window or popup. A website’s Print button opens the same system dialog. Choose a destination, paper and pages. Canopy can print selected text if the dialog offers **Selection**. The current GTK and KDE portal dialogs omit that option.
+Press **Ctrl+P** while a web page has keyboard focus, including in a split pane, separate window or popup. A website’s Print button opens the same system dialog. Choose a destination, paper and pages. Canopy can print selected text if the dialog offers **Selection**. The current GTK and KDE portal dialogs omit that option. Canopy does not support a custom **Scale**. If you choose one, it tells you that the settings are not supported and sends nothing.
 
 A site can request one dialog within five seconds of a click or key press on that page. A receipt popup opened from the main window can use that click on its initial page. Redirects do not inherit the click. Canopy dismisses a pending dialog if the page navigates, closes or moves to another window, or if you open a browser overlay. A receipt that closes itself can finish sending an approved PDF.
 
@@ -228,7 +228,7 @@ A site can request one dialog within five seconds of a click or key press on tha
 
 Page ranges use the printed layout. Canopy prints each matching page once in document order. If no pages match, it tells you and sends nothing. Choosing a range requires Bubblewrap, Python 3 and the Poppler tools `pdfinfo`, `pdftocairo` and `pdfunite` in `/usr/bin`. Canopy draws the selected pages into a new PDF. Range printing does not support interactive links or attachments.
 
-Printing needs `xdg-desktop-portal` and a backend with print support. Canopy interprets margins using GTK’s paper orientation rules. KDE margins are unverified. On Wayland the compositor must support exporting the parent window via xdg-foreign. The job name is “Canopy page” to keep the page title and address out of the queue name.
+Printing needs `xdg-desktop-portal` and a backend with print support. Canopy interprets margins using GTK’s paper orientation rules. KDE margins are unverified. On Wayland the compositor must support exporting the parent window via xdg-foreign. Canopy gives the print service the title “Canopy page” instead of the page title or address. The service can choose its own name for the job.
 
 ### Settings and privacy
 
@@ -487,7 +487,7 @@ The helper opens Chromium’s PDF read-only and unlinks it inside the sandbox. I
 
 CEF exposes no page count before rendering. For ranges the shell sends `print-reply <document> <id> filter <settings>` and Chromium renders the whole document with the chosen paper, margins and orientation. Chromium’s callback completes at transfer. The helper keeps the job ID while filtering so a receipt popup can finish printing before it closes. The shell replies with `release` just before submission or `cancel` on failure.
 
-A separate networkless Bubblewrap sandbox reads the PDF on standard input. It counts pages, draws only the matching spans with `pdftocairo` and joins disjoint spans with `pdfunite`. Scratch space and the output PDF each have a 512 MiB limit. Each worker process has a 1 GiB address space limit and 60 seconds of CPU time. The shell allows five minutes for rendering and filtering together. Cancellation stops the worker. Before submission the shell seals the output, reopens it read-only and checks the file, portal owner, job, window and document again. Only the filtered descriptor goes to the portal.
+A separate networkless Bubblewrap sandbox reads the PDF on standard input. It counts pages, draws only the matching spans with `pdftocairo` and joins disjoint spans with `pdfunite`. Scratch space and the output PDF each have a 512 MiB limit. Each worker process has a 1 GiB address space limit and 60 seconds of CPU time. After approval the shell waits up to five minutes for rendering and filtering. The helper also cancels an unfinished job 330 seconds after it requests the dialog, so time spent choosing settings can shorten that wait. Cancellation stops the worker. Before submission the shell seals the output, reopens it read-only and checks the file, portal owner, job, window and document again. Only the filtered descriptor goes to the portal.
 
 GPUI keeps the most recent paint for each visible document and up to three more for recent switches or paints that arrived before their navigation events. When a link replaces a document in the same pane and origin, its last image can remain visible for up to 150 ms. It accepts no input. The first paint for the destination replaces it.
 

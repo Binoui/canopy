@@ -56,6 +56,10 @@ impl Layout {
         if !(72..=9600).contains(&dpi) {
             return None;
         }
+        let scale = text(settings, "scale")?.unwrap_or("100");
+        if scale.parse::<f64>().ok()? != 100. {
+            return None;
+        }
         let length = |name: &str| {
             let mm = page.get(name)?.downcast_ref::<f64>().ok()?;
             (0. ..=5080.)
@@ -188,7 +192,12 @@ mod tests {
             let settings = properties([("resolution", dpi.into())]);
             assert!(Layout::new(&settings, &setup, false).is_none());
         }
+        for scale in ["50", "unknown"] {
+            let settings = properties([("scale", scale.into())]);
+            assert!(Layout::new(&settings, &setup, false).is_none());
+        }
         let settings = properties([
+            ("scale", "100".into()),
             ("resolution-x", "600".into()),
             ("orientation", "landscape".into()),
         ]);
