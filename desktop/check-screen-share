@@ -1239,6 +1239,7 @@ def check_window(run):
                 expect_fullscreen(fullscreen, 3, True)
                 page(f"Fullscreen {turn}")
                 button = until(lambda: stop_button("fullscreen"), "the indicator in fullscreen")
+                assert "/fullscreen-state/3/false" not in fullscreen, "The page left fullscreen before Stop"
                 click(main, *button)
                 ended("Ended")
                 drive("key", "Escape")
