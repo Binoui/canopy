@@ -525,9 +525,11 @@ def portal_service(address, choice_path):
             say("dismissed")
             self.remove_from_connection()
 
-        def answer(self, status, results):
+        def answer(self, status, results, session=None):
             if self.locations and any(True for _ in self.locations):
                 self.Response(status, results)
+                if status and session is not None:
+                    session.Closed({})
                 self.remove_from_connection()
 
     class Session(dbus.service.Object):
@@ -581,7 +583,8 @@ def portal_service(address, choice_path):
                     details["pipewire-serial"] = dbus.UInt64(answer["serial"])
                 streams = [dbus.Struct((dbus.UInt32(node), details), signature="ua{sv}") for node in answer["nodes"]]
                 results = {"streams": dbus.Array(streams, signature="(ua{sv})")} if streams else {}
-                GLib.timeout_add(int(answer.get("delay", .2) * 1000), request.answer, answer["status"], results)
+                GLib.timeout_add(int(answer.get("delay", .2) * 1000), request.answer, answer["status"], results,
+                                 self.sessions[session])
             if answer.get("revoke"):
                 GLib.timeout_add(int(answer["revoke"] * 1000), self.sessions[session].Closed, {})
             return request.path
@@ -765,8 +768,6 @@ def exercise_reader(binary):
             until(lambda: not running(value.process.pid, "pipewiresrc"), "the reader to exit")
 
         def run(expected, frames=10_000, shared=False):
-            sleep(.1)
-            desk.queue = Queue()
             value = reader_test(binary, desk, frames)
             desk.picked()
             if shared:
@@ -780,22 +781,24 @@ def exercise_reader(binary):
         print("PASS A missing portal reports an unavailable service")
         desk.open_portal(desk.address)
 
-        _, end = run("Stopped", frames=24, shared=True)
-        end()
-        desk.expect("closed")
-        print("PASS The reader delivers only the chosen changing source and stopping closes the portal session")
-
         for status, expected in ((1, "Cancelled"), (2, "Refused")):
             desk.answer(status)
             _, end = run(expected)
             end()
             desk.expect("closed")
+        desk.answer(0, desk.chosen)
+        _, end = run("Stopped", frames=24, shared=True)
+        end()
+        desk.expect("closed")
+        print("PASS Cancel and denial survive immediate session closure and allow retry")
+        print("PASS The reader delivers only the chosen changing source and stopping closes the portal session")
+
         for nodes in ((), (desk.chosen, desk.decoy)):
             desk.answer(0, *nodes)
             value, _ = run("")
             assert value("end").startswith('Unavailable("The system picker'), value("end")
             desk.expect("closed")
-        print("PASS Cancel, denial and anything but one source end without reading a frame")
+        print("PASS An empty or multiple selection fails without reading a frame")
 
         for stage in ("create", "select"):
             desk.answer(None, hold=stage)
@@ -821,9 +824,11 @@ def exercise_reader(binary):
         _, end = run("Interrupted")
         end()
         desk.expect("dismissed")
+        desk.expect("closed")
         desk.answer(0, desk.fresh_source(), revoke=12)
         _, end = run("Interrupted", shared=True)
         end()
+        desk.expect("closed")
         print("PASS The desktop can withdraw a pending or live share")
 
         desk.answer(0, desk.fresh_source(), serial=desk.nodes(serial=True)["chosen"])
