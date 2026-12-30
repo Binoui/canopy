@@ -54,13 +54,17 @@
 
     const denied = () => new DOMException('Passkey request not completed.', 'NotAllowedError');
     const schedule = setTimeout.bind(self), clear = clearTimeout.bind(self);
+    const check = Function.call.bind(AbortSignal.prototype.throwIfAborted);
+    const reason = Function.call.bind(Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason').get);
+    const listen = Function.call.bind(EventTarget.prototype.addEventListener);
+    const remove = Function.call.bind(EventTarget.prototype.removeEventListener);
     let pending;
     function finish(id, raw, error) {
         if (!pending || pending.id !== id) return;
         const request = pending;
         pending = undefined;
         clear(request.timer);
-        request.signal?.removeEventListener('abort', request.abort);
+        if (request.signal) remove(request.signal, 'abort', request.abort);
         if (raw === 'security') return request.reject(new DOMException('Invalid relying party.', 'SecurityError'));
         if (!raw) return request.reject(error ?? denied());
         try {
@@ -76,24 +80,23 @@
     addEventListener('pagehide', () => { if (pending) stop(pending.id); }, true);
     for (const op of ['create', 'get']) {
         const native = container[op];
-        const allowed = document.featurePolicy.allowsFeature('publickey-credentials-' + op);
         container[op] = async function(options) {
             if (this !== container || !options?.publicKey || options.password || options.federated ||
                 options.identity || options.otp || options.digital || options.mediation === 'conditional' ||
                 options.mediation === 'silent') return native.apply(this, arguments);
             const {publicKey:key, signal} = options;
-            signal?.throwIfAborted();
-            if (!allowed || !active() || !focused() || visible() !== 'visible' || pending) throw denied();
+            if (signal !== undefined) check(signal);
+            if (!active() || !focused() || visible() !== 'visible' || pending) throw denied();
             const payload = serialize(op, key);
             const timeout = Math.min(120000, Math.max(1000, Number(key.timeout) || 60000));
-            signal?.throwIfAborted();
+            if (signal) check(signal);
             if (pending || payload.length > 65536) throw denied();
             return new Promise((resolve, reject) => {
                 const id = start(op, payload);
                 if (!id) return reject(denied());
-                const abort = () => stop(id, signal.reason);
+                const abort = () => stop(id, reason(signal));
                 pending = {id, op, resolve, reject, signal, abort, timer:schedule(() => stop(id), timeout)};
-                signal?.addEventListener('abort', abort, {once:true});
+                if (signal) listen(signal, 'abort', abort, {once:true});
             });
         };
     }

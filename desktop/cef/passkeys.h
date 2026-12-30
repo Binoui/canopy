@@ -15,8 +15,9 @@ class PasskeyRenderer final : public CefV8Handler {
             return;
         auto message = CefProcessMessage::Create("passkey");
         message->GetArgumentList()->SetInt(0, std::exchange(receiver_, 0));
-        if (context_->IsValid() && context_->GetFrame()->IsValid())
-            context_->GetFrame()->SendProcessMessage(PID_BROWSER, message);
+        auto frame = context_->IsValid() ? context_->GetFrame() : nullptr;
+        if (frame && frame->IsValid())
+            frame->SendProcessMessage(PID_BROWSER, message);
     }
 
   public:
@@ -47,11 +48,12 @@ class PasskeyRenderer final : public CefV8Handler {
     bool Execute(const CefString &name, CefRefPtr<CefV8Value>, const CefV8ValueList &args,
                  CefRefPtr<CefV8Value> &result, CefString &) override {
         auto context = CefV8Context::GetCurrentContext();
-        if (!context_ || !context_->IsSame(context) || !context->GetFrame()->IsMain())
+        if (!context_ || !context_->IsSame(context) || !context->GetFrame() || !context->GetFrame()->IsMain())
             return true;
         if (name == "cancel" && args.size() == 1 && args[0]->GetIntValue() == receiver_) {
             cancel();
-        } else if (name == "start" && !receiver_ && args.size() == 2 && serial_ < std::numeric_limits<int>::max()) {
+        } else if (name == "start" && !receiver_ && args.size() == 2 && args[0]->IsString() &&
+                   args[1]->IsString() && serial_ < std::numeric_limits<int>::max()) {
             auto message = CefProcessMessage::Create("passkey");
             auto data = message->GetArgumentList();
             data->SetInt(0, receiver_ = ++serial_);
@@ -64,7 +66,8 @@ class PasskeyRenderer final : public CefV8Handler {
     }
 
     void receive(CefRefPtr<CefFrame> frame, CefRefPtr<CefListValue> data) {
-        if (!receiver_ || receiver_ != data->GetInt(0) || !frame->IsMain() || !context_->IsValid() ||
+        if (!receiver_ || receiver_ != data->GetInt(0) || !frame || !frame->IsMain() || !context_->IsValid() ||
+            !context_->GetFrame() ||
             frame->GetIdentifier() != context_->GetFrame()->GetIdentifier() || !context_->Enter())
             return;
         auto context = context_;
@@ -139,7 +142,7 @@ class Passkeys final : public CefBaseRefCounted {
 
     void request(CefRefPtr<CefBrowser> browser, int document, CefRefPtr<CefFrame> frame,
                  CefRefPtr<CefListValue> data) {
-        if (!frame || !frame->IsMain() || !data->GetSize() || data->GetInt(0) <= 0)
+        if (!frame || !frame->IsMain() || !data->GetSize() || data->GetType(0) != VTYPE_INT || data->GetInt(0) <= 0)
             return;
         const int receiver = data->GetInt(0);
         if (data->GetSize() == 1) {
@@ -148,11 +151,13 @@ class Passkeys final : public CefBaseRefCounted {
                 cancel();
             return;
         }
+        if (data->GetSize() != 3 || data->GetType(1) != VTYPE_STRING || data->GetType(2) != VTYPE_STRING)
+            return send(frame, receiver);
         static int next = 0;
         auto origin = site(browser, frame);
         auto op = data->GetString(1).ToString();
         auto options = data->GetString(2);
-        if (!document || origin.empty() || pending_ || data->GetSize() != 3 || options.empty() ||
+        if (!document || origin.empty() || pending_ || options.empty() ||
             options.length() > 65536 || (op != "get" && op != "create") || next == std::numeric_limits<int>::max())
             return send(frame, receiver);
         pending_ = Request{document, ++next, receiver, frame, origin, op, options};

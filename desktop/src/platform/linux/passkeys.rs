@@ -77,9 +77,12 @@ async fn ceremony(
     let mut writer = child.stdin.take().unwrap();
     let mut reader = child.stdout.take().unwrap();
     let exchange = async move {
-        writer.write_all(input.as_bytes()).await?;
         let mut line = [0; 6];
-        future::or(reader.read_exact(&mut line), async {
+        let start = async {
+            writer.write_all(input.as_bytes()).await?;
+            reader.read_exact(&mut line).await
+        };
+        future::or(start, async {
             async_io::Timer::after(Duration::from_secs(5)).await;
             Err(std::io::ErrorKind::TimedOut.into())
         })

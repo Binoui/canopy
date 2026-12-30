@@ -248,7 +248,7 @@ class Page final : public CefClient,
 
     CefRefPtr<CefPrintHandler> GetPrintHandler() override { return printing_->handler(); }
 
-    int PrintDocument() const {
+    int InteractiveDocument() const {
         if (unseen_ || !AcceptsInput() || dialogs_.pending() || widget_id_)
             return 0;
         if (mode_ == Mode::Popup)
@@ -849,7 +849,7 @@ class Page final : public CefClient,
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         browser_ = browser;
         ++session_.live;
-        printing_->allow = [this] { return PrintDocument(); };
+        printing_->allow = [this] { return InteractiveDocument(); };
         if (mode_ == Mode::Browser || mode_ == Mode::Popup) {
             logins_ = new Logins;
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
@@ -1376,12 +1376,9 @@ class Page final : public CefClient,
     }
 
     int PasskeyDocument() const {
-        const int document = navigation_.document();
-        return mode_ == Mode::Browser && !session_.private_session && session_.active == this &&
-                       AcceptsInput() && !navigation_.pending_request() && !navigation_.closing() &&
-                       !dialogs_.pending() && navigation_.can_read(document)
-                   ? document
-                   : 0;
+        if (mode_ != Mode::Browser || session_.private_session || session_.active != this)
+            return 0;
+        return InteractiveDocument();
     }
 
     bool AcceptsInput() const {
@@ -1954,7 +1951,7 @@ void Session::Dispatch(const std::string &line) {
         auto page = Focused();
         if (page == active.get() && page && page->popup_)
             page = page->popup_.get();
-        if (document > 0 && page && page->browser_ && page->PrintDocument() == document) {
+        if (document > 0 && page && page->browser_ && page->InteractiveDocument() == document) {
             page->CancelPointer();
             page->LeaveFullscreen();
             page->printing_->request(page->browser_->GetHost());
