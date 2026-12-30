@@ -70,11 +70,25 @@ SHARE = """<!doctype html><title>Ready</title><style>
         try {
             stream = await navigator.mediaDevices.getDisplayMedia(options)
             const [track] = stream.getTracks()
-            track.onended = () => document.title = 'Ended ' + mine
+            let sender = track
+            if (location.pathname === '/clones') {
+                sender = track.clone()
+                stream = stream.clone().clone()
+                const [copy] = stream.getTracks()
+                track.stop()
+                if (track.readyState !== 'ended') throw Error('Track stayed live')
+                const ended = () => {
+                    if ([sender, copy].every(t => t.readyState === 'ended'))
+                        document.title = 'Clones ended ' + mine
+                }
+                sender.onended = copy.onended = ended
+            } else {
+                track.onended = () => document.title = 'Ended ' + mine
+            }
             local.srcObject = stream
-            await loopback(track)
+            await loopback(sender)
             const seen = [await colours(local), await colours(remote)]
-            if (track.readyState === 'live')
+            if (sender.readyState === 'live' && stream.active)
                 document.title = ['Live', mine, stream.getTracks().map(t => t.kind).join('+'),
                     track.getSettings().displaySurface, ...seen].join(' ')
         } catch (error) { document.title = error.name + ' ' + mine }
@@ -95,10 +109,22 @@ SHARE = """<!doctype html><title>Ready</title><style>
             return new Promise(resolve => setTimeout(resolve, 14000))
         }
     }
-    if (location.pathname === '/automatic') start()
+    if (location.pathname === '/automatic') {
+        Object.defineProperty(navigator.userActivation, 'isActive', {value: true})
+        start()
+    }
+    if (location.pathname === '/constraints') share.onclick = async () => {
+        const refused = []
+        for (const video of [{displaySurface: {exact: 'window'}}, {frameRate: {min: 1}},
+                             {height: {max: 3}}, {width: {max: 15}}, {frameRate: {max: 0.9}}]) {
+            try { await navigator.mediaDevices.getDisplayMedia({video}) }
+            catch (e) { refused.push(e.name) }
+        }
+        document.title = refused.join(' ')
+    }
 </script>"""
 PAGES = {
-    "/stall": SHARE, "/share": SHARE, "/fullscreen": SHARE, "/automatic": SHARE, "/policy": SHARE,
+    "/clones": SHARE, "/constraints": SHARE, "/stall": SHARE, "/share": SHARE, "/fullscreen": SHARE, "/automatic": SHARE, "/policy": SHARE,
     "/plain": "<!doctype html><title>Plain</title>Plain",
     "/frame": "<!doctype html><title>Ready</title><style>body { margin: 0 } iframe { position: fixed; inset: 0; width: 100%;"
               "height: 100%; border: 0 }</style><iframe src=/framed allow=display-capture></iframe><script>"
@@ -320,6 +346,9 @@ def check_helper():
             if path != "/automatic":
                 page.click()
             page.title(expected)
+        page.load(origin + "/constraints")
+        page.click()
+        page.title("TypeError TypeError OverconstrainedError OverconstrainedError OverconstrainedError")
         page.quiet()
         print("PASS A script without a click, a blocked policy and an embedded frame cannot ask")
 
@@ -385,6 +414,23 @@ def check_helper():
         page.title("NotReadableError 2")
         stream.ended()
         print("PASS A missing stream and a stream without pictures both fail and release the request")
+
+        document = page.load(origin + "/clones")
+        page.click()
+        share = page.expect("share", document=document)
+        invalid = Stream(page, share, width=17)
+        page.expect("shareend", id=share["id"], failed=True)
+        page.title("NotReadableError 1")
+        invalid.ended()
+        page.click()
+        share = page.expect("share", document=document)
+        stream = Stream(page, share)
+        stream.play(page, live.format(2))
+        page.reply(share, "NotAllowedError")
+        page.expect("shareend", id=share["id"])
+        page.title("Clones ended 2")
+        stream.ended()
+        print("PASS Track and stream clones play after the original stops and browser Stop ends both")
 
         document = page.load(origin + "/stall")
         page.click()

@@ -48,6 +48,17 @@ pub(super) struct Format {
 impl Format {
     pub fn fit(limits: &str, source: Option<(i32, i32)>) -> io::Result<Self> {
         let limits: Limits = serde_json::from_str(limits)?;
+        if limits
+            .width
+            .is_some_and(|width| width < 2 * UNPADDED_ROW_STEP)
+            || limits.height.is_some_and(|height| height < 4)
+            || limits.frame_rate == Some(0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported screen sharing limits",
+            ));
+        }
         let (width, height) = source
             .and_then(|(w, h)| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)))
             .filter(|&(w, h)| w > 0 && h > 0)
@@ -62,7 +73,7 @@ impl Format {
         Ok(Self {
             width: edge(width, UNPADDED_ROW_STEP),
             height: edge(height, 2),
-            frame_rate: limits.frame_rate.unwrap_or(DEFAULT_RATE).clamp(1, MAX_RATE),
+            frame_rate: limits.frame_rate.unwrap_or(DEFAULT_RATE).min(MAX_RATE),
         })
     }
 
@@ -295,7 +306,7 @@ pub(super) mod tests {
                 (960, 540, 30),
             ),
             (
-                r#"{"height":360,"frameRate":0}"#,
+                r#"{"height":360,"frameRate":1}"#,
                 Some((1920, 1080)),
                 (640, 360, 1),
             ),
@@ -304,12 +315,19 @@ pub(super) mod tests {
                 Some((800, 600)),
                 (800, 600, 15),
             ),
-            (r#"{"width":0}"#, Some((800, 600)), (16, 4, 15)),
         ] {
             let format = Format::fit(limits, source).unwrap();
             assert_eq!((format.width, format.height, format.frame_rate), expected);
         }
-        for limits in ["", "4", r#"{"width":"800,x"}"#, r#"{"width":-1}"#] {
+        for limits in [
+            "",
+            "4",
+            r#"{"width":"800,x"}"#,
+            r#"{"width":-1}"#,
+            r#"{"width":15}"#,
+            r#"{"height":3}"#,
+            r#"{"frameRate":0}"#,
+        ] {
             assert!(Format::fit(limits, None).is_err(), "{limits}");
         }
     }
