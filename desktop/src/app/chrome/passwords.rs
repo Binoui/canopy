@@ -328,7 +328,7 @@ impl Shell {
             .flex()
             .flex_col()
             .absolute()
-            .top(px(BAR + 6.))
+            .top(self.site_prompt_top())
             .right(px(HANG))
             .w(px(332.))
             .p(px(14.))

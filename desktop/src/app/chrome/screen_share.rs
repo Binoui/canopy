@@ -1,7 +1,18 @@
 use super::*;
 use platform::screen_share::{Answer, Surface};
 
+const INDICATOR_HEIGHT: f32 = 42.;
+
 impl Shell {
+    pub(super) fn site_prompt_top(&self) -> Pixels {
+        let top = BAR + 6.;
+        if self.shares.sharing().is_some() || self.shares.choosing().is_some() {
+            px(top + INDICATOR_HEIGHT + 6.)
+        } else {
+            px(top)
+        }
+    }
+
     pub(in crate::app) fn site_prompt(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.permission_popup(cx).or_else(|| self.share_prompt(cx))
     }
@@ -103,6 +114,7 @@ impl Shell {
                     c.panel(10.)
                         .flex()
                         .items_center()
+                        .h(px(INDICATOR_HEIGHT))
                         .max_w(gpui::relative(0.94))
                         .gap(px(8.))
                         .p(px(4.))

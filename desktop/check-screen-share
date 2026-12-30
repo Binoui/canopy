@@ -153,7 +153,8 @@ SHARE = """<!doctype html><title>Loading</title><style>
                 document.title = 'Camera stopped ' + (await colours(local))
             } else {
                 document.title = 'Requesting camera'
-                camera.srcObject = await navigator.mediaDevices.getUserMedia({video: true})
+                try { camera.srcObject = await navigator.mediaDevices.getUserMedia({video: true}) }
+                catch (error) { document.title = 'Camera ' + error.name; return }
                 document.title = 'Camera ' + await cameraColour()
             }
             return
@@ -1004,20 +1005,21 @@ def drive(*args):
     subprocess.run([os.environ["V"], *args], check=True, stdout=subprocess.DEVNULL)
 
 
-def capture(name):
+def capture(name, window=None):
     from PIL import Image
-    shot = subprocess.check_output([os.environ["V"], "shot", name, "window"], text=True)
-    return Image.open(shot.strip()).convert("RGB")
+    if window:
+        shot = Path(os.environ["CANOPY_RUN"]) / (name + ".png")
+        subprocess.run(["import", "-window", window, shot], check=True)
+    else:
+        shot = subprocess.check_output([os.environ["V"], "shot", name, "window"], text=True).strip()
+    return Image.open(shot).convert("RGB")
 
 
 def stop_button(name="stop", window=None):
-    if window:
-        from PIL import Image
-        shot = Path(os.environ["CANOPY_RUN"]) / (name + ".png")
-        subprocess.run(["import", "-window", window, shot], check=True)
-        image = Image.open(shot).convert("RGB")
-    else:
-        image = capture(name)
+    return find_stop_button(capture(name, window))
+
+
+def find_stop_button(image):
     width, _ = image.size
     top = image.crop((0, 0, width, 120))
     found = [(at % width, at // width) for at, pixel in enumerate(top.getdata())
@@ -1027,6 +1029,37 @@ def stop_button(name="stop", window=None):
     columns = sorted(x for x, _ in found)
     rows = sorted(y for _, y in found)
     return columns[len(columns) // 2], rows[len(rows) // 2]
+
+
+def visible_origins(image):
+    button = find_stop_button(image)
+    if not button or image.width != 740:
+        return False
+    x, y = button
+    gray = image.convert("L")
+    background = gray.getpixel((x, 54))
+    bottom = max((row for row in range(54, 120) if gray.getpixel((x - 130, row)) == background), default=None)
+    top = next((row for row in range(45, 150) if gray.getpixel((image.width - 35, row)) == background), None)
+    if bottom is None or top is None or top <= bottom + 1:
+        return False
+
+    def has_text(box):
+        ink = gray.crop(box).point(lambda value: 255 if abs(value - background) > 100 else 0)
+        return 75 < sum(ink.getprojection()[0]) < ink.width
+
+    return has_text((x - 185, y - 15, x - 55, y)) and has_text((390, top + 14, 550, top + 34))
+
+
+def check_camera_prompt(window, name):
+    click(window, 325, 410)
+    page("Requesting camera")
+    try:
+        until(lambda: visible_origins(capture(name, window)), f"both origins above the camera controls in {name}")
+    finally:
+        drive("shot", name)
+    subprocess.run(["xdotool", "key", "Escape"], check=True)
+    page("Camera NotAllowedError")
+    return until(lambda: stop_button(name + "-dismissed", window), "the share to remain live after dismissing the camera")
 
 
 def title():
@@ -1095,22 +1128,21 @@ def check_private(main, origin, private, desk):
     print("PASS A private page cannot open the picker")
 
 
-def check_detached(run, desk, origin):
-    drive("quit")
-    (run / "data/experimental-page-windows").write_text("on\n")
-    drive("start")
-    drive("doctor")
-    app = int((run / "canopy.pid").read_text())
+def detach_page(main, origin, path):
     drive("open", origin + "/plain")
     page("Plain")
     drive("key", "ctrl+alt+s")
     drive("key", "ctrl+l")
-    drive("type", origin + "/detached")
+    drive("type", origin + path)
     drive("key", "Return")
-    page("Ready /detached")
-    main, = windows()
+    page("Ready " + path)
     window = open_window(main, "ctrl+alt+p", "Canopy · Page window")
     subprocess.run(["xdotool", "windowfocus", "--sync", window, "sleep", ".5"], check=True)
+    return window
+
+
+def check_detached(main, app, desk, origin):
+    window = detach_page(main, origin, "/detached")
     for turn in (1, 2):
         desk.answer(0, desk.fresh_source())
         click(window, 340, 180)
@@ -1314,7 +1346,27 @@ def check_window(run):
                 click(main, *share("/clones"))
                 ended("Clones ended")
                 print("PASS Losing the source or the browser helper ends the share and allows retry")
-                check_detached(run, desk, origin)
+
+                drive("quit")
+                (run / "data/experimental-page-windows").write_text("on\n")
+                drive("start")
+                drive("doctor")
+                app = int((run / "canopy.pid").read_text())
+                main, = windows()
+                check_detached(main, app, desk, origin)
+
+                with serve() as camera_origin:
+                    share("/share")
+                    drive("open", camera_origin + "/camera")
+                    page("Ready /camera")
+                    drive("resize", "740", "540")
+                    check_camera_prompt(main, "narrow-camera")
+                    drive("resize", "1190", "780")
+                    window = detach_page(main, camera_origin, "/camera")
+                    click(window, *check_camera_prompt(window, "detached-camera"))
+                    desk.expect("closed")
+                    until(lambda: not running(app, "pipewiresrc"), "the reader to exit after Stop")
+                    print(f"PASS Both 740px windows show {origin} sharing and {camera_origin} requesting the camera")
         except AssertionError:
             drive("shot", "failed", "window")
             raise
