@@ -1,0 +1,192 @@
+#pragma once
+
+#include "navigation.h"
+#include <chrono>
+#include <cstring>
+#include <fcntl.h>
+#include <memory>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+class ScreenShare final : public CefBaseRefCounted {
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto patience = std::chrono::seconds(10);
+    static constexpr int socket = 8;
+    static inline bool connected = false;
+
+    struct Stream {
+        int channel;
+        void *pixels;
+        size_t size;
+        bool held = false;
+        Clock::time_point deadline = Clock::now() + patience;
+
+        Stream(int channel, void *pixels, size_t size) : channel(channel), pixels(pixels), size(size) {}
+        Stream(const Stream &) = delete;
+        Stream &operator=(const Stream &) = delete;
+        ~Stream() {
+            munmap(pixels, size);
+            close(channel);
+        }
+    };
+
+    struct Share {
+        int id;
+        int document;
+        int receiver;
+        CefRefPtr<CefFrame> frame;
+        std::unique_ptr<Stream> stream;
+    };
+    std::unique_ptr<Share> share_;
+    uint64_t reads_ = 0;
+
+    static void send(const Share &share, const char *kind, const CefString &detail,
+                     CefRefPtr<CefBinaryValue> bytes = nullptr) {
+        if (!share.frame->IsValid())
+            return;
+        auto message = CefProcessMessage::Create("capture");
+        auto data = message->GetArgumentList();
+        data->SetInt(0, share.receiver);
+        data->SetString(1, kind);
+        data->SetString(2, detail);
+        if (bytes)
+            data->SetBinary(3, bytes);
+        share.frame->SendProcessMessage(PID_RENDERER, message);
+    }
+
+    static std::unique_ptr<Stream> receive(int id) {
+        for (;;) {
+            uint32_t packet[3];
+            iovec data{packet, sizeof packet};
+            alignas(cmsghdr) char control[CMSG_SPACE(2 * sizeof(int))]{};
+            msghdr message{};
+            message.msg_iov = &data;
+            message.msg_iovlen = 1;
+            message.msg_control = control;
+            message.msg_controllen = sizeof control;
+            const auto size = recvmsg(socket, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+            if (size < 0)
+                return nullptr;
+            auto rights = CMSG_FIRSTHDR(&message);
+            if (size != sizeof packet || !rights || rights->cmsg_len != CMSG_LEN(2 * sizeof(int)))
+                return nullptr;
+            int files[2];
+            memcpy(files, CMSG_DATA(rights), sizeof files);
+            const auto [owner, width, height] = packet;
+            const size_t bytes = size_t(width) * height * 3 / 2;
+            struct stat info{};
+            void *pixels = MAP_FAILED;
+            if (owner == uint32_t(id) && width && width <= 1920 && height && height <= 1080 &&
+                fstat(files[1], &info) == 0 && size_t(info.st_size) == bytes)
+                pixels = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, files[1], 0);
+            close(files[1]);
+            if (pixels != MAP_FAILED)
+                return std::make_unique<Stream>(files[0], pixels, bytes);
+            close(files[0]);
+            if (owner == uint32_t(id))
+                return nullptr;
+        }
+    }
+
+    void schedule() {
+        CefPostDelayedTask(TID_UI, base::BindOnce(&ScreenShare::read, CefRefPtr<ScreenShare>(this), reads_), 8);
+    }
+
+    void read(uint64_t turn) {
+        if (turn != reads_ || !share_ || !share_->stream)
+            return;
+        auto &stream = *share_->stream;
+        char signal;
+        const auto size = recv(stream.channel, &signal, sizeof signal, MSG_DONTWAIT);
+        if (size == 0 || (size < 0 && errno != EAGAIN && errno != EINTR))
+            return end("NotReadableError");
+        if (size > 0 && !stream.held) {
+            stream.held = true;
+            send(*share_, "screen", "", CefBinaryValue::Create(stream.pixels, stream.size));
+        } else if (!stream.held && Clock::now() > stream.deadline) {
+            return end("NotReadableError", true);
+        }
+        schedule();
+    }
+
+    void end(const CefString &error, bool failed = false) {
+        auto share = std::exchange(share_, nullptr);
+        if (!share)
+            return;
+        ++reads_;
+        send(*share, "screen", error);
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "shareend");
+        event->SetInt("document", share->document);
+        event->SetInt("id", share->id);
+        event->SetBool("failed", failed);
+        SendEvent(event);
+    }
+
+  public:
+    static void inherit() {
+        int type, domain;
+        socklen_t size = sizeof type;
+        connected = fcntl(socket, F_GETFD) == 0 && fcntl(socket, F_SETFD, FD_CLOEXEC) == 0 &&
+                    getsockopt(socket, SOL_SOCKET, SO_DOMAIN, &domain, &size) == 0 && domain == AF_UNIX &&
+                    getsockopt(socket, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type == SOCK_DGRAM;
+    }
+
+    void request(CefRefPtr<CefFrame> frame, int document, const std::string &site, int receiver,
+                 const CefString &limits, bool allowed) {
+        if (!allowed || !connected || share_ || limits.length() > 1024)
+            return send({0, document, receiver, frame, nullptr}, "screen", "NotAllowedError");
+        static int next_id = 0;
+        share_ = std::make_unique<Share>(++next_id, document, receiver, frame, nullptr);
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "share");
+        event->SetInt("document", document);
+        event->SetString("origin", site);
+        event->SetInt("id", share_->id);
+        event->SetString("limits", limits);
+        SendEvent(event);
+    }
+
+    void reply(int document, int id, std::string_view input) {
+        if (!share_ || share_->id != id || share_->document != document)
+            return;
+        constexpr std::string_view start = "start ";
+        if (!input.starts_with(start))
+            return end(input == "NotReadableError" ? "NotReadableError" : "NotAllowedError");
+        if (share_->stream)
+            return;
+        share_->stream = receive(id);
+        if (!share_->stream)
+            return end("NotReadableError", true);
+        input.remove_prefix(start.size());
+        send(*share_, "format", std::string(input));
+        schedule();
+    }
+
+    void control(CefRefPtr<CefFrame> frame, int receiver, bool stop) {
+        if (!share_ || share_->receiver != receiver ||
+            share_->frame->GetIdentifier() != frame->GetIdentifier())
+            return;
+        if (stop)
+            return end("AbortError");
+        auto stream = share_->stream.get();
+        if (!stream || !stream->held)
+            return;
+        stream->held = false;
+        stream->deadline = Clock::now() + patience;
+        const char ready = 1;
+        if (::send(stream->channel, &ready, sizeof ready, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof ready)
+            end("NotReadableError");
+    }
+
+    void cancel() {
+        if (share_ && !share_->stream)
+            end("NotAllowedError");
+    }
+
+    void stop() { end("AbortError"); }
+
+    IMPLEMENT_REFCOUNTING(ScreenShare);
+};

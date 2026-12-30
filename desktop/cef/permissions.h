@@ -5,6 +5,7 @@
 #include "capture.h"
 #include "capture_renderer.h"
 #include "navigation.h"
+#include "screen_share.h"
 #include <algorithm>
 #include <functional>
 #include <vector>
@@ -38,6 +39,7 @@ class Permissions final : public CefPermissionHandler {
     };
     std::optional<Request> pending_;
     CefRefPtr<Capture> capture_ = new Capture;
+    CefRefPtr<ScreenShare> share_ = new ScreenShare;
     int request_id_ = 0;
     CefRefPtr<CefFrame> desktop_frame_;
     int document_ = 0;
@@ -135,6 +137,15 @@ class Permissions final : public CefPermissionHandler {
             capture_->control(frame, id, data->GetBool(3), name == "capture-stop");
             return true;
         }
+        if (name == "display-ack" || name == "display-stop") {
+            share_->control(frame, id, name == "display-stop");
+            return true;
+        }
+        if (name == "display") {
+            const bool allowed = foreground_ && document_ && !pending_ && !site.empty() && site == main_origin(browser);
+            share_->request(frame, document_, site, id, data->GetString(3), allowed);
+            return true;
+        }
         if (name == "capture-devices") {
             if (document_ && id > 0 && !site.empty() && site == main_origin(browser))
                 Capture::enumerate(document_, site, id);
@@ -175,6 +186,7 @@ class Permissions final : public CefPermissionHandler {
     }
 
     void cancel() {
+        share_->cancel();
         if (pending_)
             take(false).answer(CEF_PERMISSION_RESULT_DISMISS);
     }
@@ -191,6 +203,8 @@ class Permissions final : public CefPermissionHandler {
 
     void stop_capture(int id) { capture_->stop(id); }
 
+    void share_reply(int document, int id, std::string_view input) { share_->reply(document, id, input); }
+
     void desktop_reply(CefRefPtr<CefBrowser> browser, std::string_view input) {
         Desktop::reply(browser, document_, main_origin(browser), input);
     }
@@ -199,6 +213,7 @@ class Permissions final : public CefPermissionHandler {
         if (document && document_ == document)
             return;
         capture_->stop();
+        share_->stop();
         if (desktop_frame_ && document_) {
             if (!document && desktop_frame_->IsValid())
                 desktop_frame_->SendProcessMessage(PID_RENDERER, CefProcessMessage::Create("desktop"));

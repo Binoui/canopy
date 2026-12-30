@@ -1,10 +1,12 @@
-((request, ack, stop, enumerate) => {
+((request, ack, stop, enumerate, share, ackShare, stopShare) => {
     if (!isSecureContext || self !== top || self.origin !== location.origin ||
         !/^https?:$/.test(location.protocol) || !navigator.mediaDevices) return;
     const origin = self.origin;
     const sessions = new Map();
     const cameraAllowed = document.featurePolicy.allowsFeature('camera');
     const micAllowed = document.featurePolicy.allowsFeature('microphone');
+    const displayAllowed = document.featurePolicy.allowsFeature('display-capture');
+    const activation = navigator.userActivation;
 
     let pendingDevices;
     function devices() {
@@ -160,6 +162,89 @@
                     }
                 } catch {
                     end(kind, 'NotReadableError');
+                } finally {
+                    frame?.close();
+                }
+            });
+        });
+    };
+
+    function displayLimits(video) {
+        const limits = {};
+        if (typeof video !== 'object') return limits;
+        if (video.advanced) throw new TypeError('Screen sharing does not support advanced constraints');
+        for (const name of ['width', 'height', 'frameRate', 'aspectRatio']) {
+            const value = video[name];
+            if (value?.min != null || value?.exact != null)
+                throw new TypeError('Screen sharing does not support min or exact ' + name);
+            const limit = typeof value === 'number' ? value
+                : Math.min(value?.ideal ?? Infinity, value?.max ?? Infinity);
+            if (name !== 'aspectRatio' && limit > 0 && Number.isFinite(limit))
+                limits[name] = Math.min(Math.ceil(limit), 1e4);
+        }
+        return limits;
+    }
+
+    navigator.mediaDevices.getDisplayMedia = async options => {
+        const video = options?.video ?? true;
+        if (!video) throw new TypeError('Screen sharing needs video');
+        const limits = displayLimits(video);
+        if (!displayAllowed)
+            throw new DOMException('Screen sharing blocked by Permissions Policy', 'NotAllowedError');
+        if (!activation.isActive)
+            throw new DOMException('Screen sharing needs a click or key press', 'InvalidStateError');
+        const id = share(origin, JSON.stringify(limits));
+        return new Promise((resolve, reject) => {
+            const tracks = new Map();
+            let stream, writer, format;
+            const end = error => {
+                if (!sessions.delete(id)) return;
+                stopShare(id, true);
+                writer?.close().catch(() => {});
+                for (const [track, stopTrack] of tracks) {
+                    if (track.readyState === 'ended') continue;
+                    stopTrack();
+                    track.dispatchEvent(new Event('ended'));
+                }
+                reject(new DOMException('Screen sharing ended', error));
+            };
+            const adopt = track => {
+                const stopTrack = track.stop.bind(track), clone = track.clone.bind(track);
+                const {width, height, frameRate} = format.format;
+                track.getSettings = () => ({width, height, frameRate, aspectRatio: width / height,
+                    displaySurface: format.surface});
+                Object.defineProperty(track, 'label',
+                    {value: format.surface === 'window' ? 'Window' : 'Screen'});
+                track.stop = () => {
+                    stopTrack();
+                    if (tracks.delete(track) && !tracks.size) end('AbortError');
+                };
+                track.clone = () => adopt(clone());
+                tracks.set(track, stopTrack);
+                return track;
+            };
+            sessions.set(id, async (kind, detail, bytes) => {
+                if (kind === 'format') {
+                    format = JSON.parse(detail);
+                    const track = new MediaStreamTrackGenerator({kind: 'video'});
+                    track.contentHint = 'detail';
+                    writer = track.writable.getWriter();
+                    stream = new MediaStream([adopt(track)]);
+                    stream.clone = () => new MediaStream(stream.getTracks().map(item => item.clone()));
+                    return;
+                }
+                if (detail || !writer) return end(detail || 'NotReadableError');
+                if (![...tracks.keys()].some(track => track.readyState === 'live')) return end('AbortError');
+                let frame;
+                try {
+                    frame = new VideoFrame(bytes, {format: 'I420', codedWidth: format.format.width,
+                        codedHeight: format.format.height, timestamp: Math.round(performance.now() * 1000),
+                        colorSpace: {matrix: 'bt709', primaries: 'bt709', transfer: 'bt709', fullRange: false}});
+                    await writer.write(frame);
+                    ackShare(id, false);
+                    resolve(stream);
+                } catch {
+                    end('NotReadableError');
                 } finally {
                     frame?.close();
                 }

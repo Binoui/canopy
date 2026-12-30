@@ -1935,6 +1935,16 @@ void Session::Dispatch(const std::string &line) {
             page->printing_->reply(document, request, std::string_view(line).substr(offset));
         return;
     }
+    if (sscanf(line.c_str(), "share-reply %d %d %n", &document, &request, &offset) == 2 && offset > 0) {
+        auto page = active;
+        if (reference && reference->navigation_.document() == document)
+            page = reference;
+        else if (auto it = parked.find(document); it != parked.end())
+            page = it->second;
+        if (page->browser_ && !page->closing_)
+            page->permissions_->share_reply(document, request, std::string_view(line).substr(offset));
+        return;
+    }
     if (sscanf(line.c_str(), "ask-close %d %d", &request, &document) == 2) {
         auto it = parked.find(document);
         auto page = it == parked.end() ? active : it->second;
@@ -2238,6 +2248,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     if (kind == Mode::Browser) {
         Capture::inherit();
         Printing::inherit();
+        ScreenShare::inherit();
     }
     if (!CefInitialize(args, settings, nullptr, nullptr))
         return CefGetExitCode();
