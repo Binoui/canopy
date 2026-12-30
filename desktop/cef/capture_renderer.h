@@ -21,7 +21,10 @@ class CaptureRenderer final : public CefV8Handler {
         auto receive = install->ExecuteFunction(nullptr, {CefV8Value::CreateFunction("capture", this),
                                                           CefV8Value::CreateFunction("capture-ack", this),
                                                           CefV8Value::CreateFunction("capture-stop", this),
-                                                          CefV8Value::CreateFunction("capture-devices", this)});
+                                                          CefV8Value::CreateFunction("capture-devices", this),
+                                                          CefV8Value::CreateFunction("display", this),
+                                                          CefV8Value::CreateFunction("display-ack", this),
+                                                          CefV8Value::CreateFunction("display-stop", this)});
         if (receive && receive->IsFunction()) {
             receive_ = receive;
             context_ = context;
@@ -51,6 +54,11 @@ class CaptureRenderer final : public CefV8Handler {
                 data->SetBool(4, args[2]->GetBoolValue());
                 data->SetString(5, args[3]->GetStringValue());
             }
+            result = CefV8Value::CreateInt(serial_);
+        } else if (name == "display" && args.size() == 2) {
+            data->SetInt(0, ++serial_);
+            data->SetString(1, args[0]->GetStringValue());
+            data->SetString(3, args[1]->GetStringValue());
             result = CefV8Value::CreateInt(serial_);
         } else if (args.size() == 2) {
             data->SetInt(0, args[0]->GetIntValue());

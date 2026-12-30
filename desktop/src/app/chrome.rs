@@ -17,6 +17,7 @@ pub(crate) mod permissions;
 mod pins;
 pub(crate) mod popup;
 pub(crate) mod reading;
+mod screen_share;
 mod sessions;
 pub(crate) mod settings;
 mod start;
