@@ -261,7 +261,7 @@ Switching trees keeps an approved call, location watch or notification active. T
 
 ### Share a screen or window
 
-On Linux, use the site's share button. Check the site name in Canopy, select **Choose what to share…**, then choose one screen or window in the system picker. Canopy asks every time. **Don’t share** dismisses the first prompt. While the picker is open, use **Cancel** or press **Esc**. A page cannot enter fullscreen while you decide.
+On Linux, use the site's share button. Check the site name in Canopy, select **Choose what to share…**, then choose one screen or window in the system picker. Canopy asks every time. **Don’t share** dismisses the first prompt. While the picker is open, use **Cancel** or press **Esc**. If the page asks for fullscreen while you decide, Canopy ends it and keeps its prompt or **Cancel** button visible.
 
 The sharing indicator names the site. Select **Stop sharing** in the main window, a detached page window or fullscreen, even after switching trees. Clones made with the display track’s `clone()` or the returned stream’s `clone()` keep playing when the original track stops. **Stop sharing** ends those clones too. Sharing also ends on reload, navigation to another document, page close, helper loss or desktop revocation.
 
