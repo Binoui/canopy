@@ -160,8 +160,8 @@ internal fun PageMenuSheet(chrome: Chrome, showing: Showing, loading: Boolean) {
                 }
             }
             MenuLine()
-            if (showing.next != null) MenuItem(Glyph.Down, "Waiting pages") { chrome.sheet = ChromeSheet.Queue }
             if (page != null) {
+                MenuItem(Glyph.Down, "Waiting pages") { chrome.sheet = ChromeSheet.Queue }
                 if (showing.canCloseBranch) MenuItem(
                     Glyph.Branch, "Close branch", click = leave { browser.send(BrowserInput.CloseBranch(page.id)) },
                 )

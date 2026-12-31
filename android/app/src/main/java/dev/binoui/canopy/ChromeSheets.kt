@@ -76,6 +76,7 @@ internal fun ChromeSheets(chrome: Chrome, frame: Frame?, panel: PanelData?, them
         }
         ChromeSheet.Queue -> QueueSheet(
             queue = (panel as? PanelData.Queue)?.queue?.takeIf { it.tree.id == showing?.tree?.id },
+            waiting = showing?.next?.waiting ?: 0u,
             pictures = pictures,
             dismiss = dismiss,
             onOpen = chrome::openWaiting,

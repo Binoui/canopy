@@ -261,6 +261,7 @@ internal fun RenameDialog(initialName: String, dismiss: () -> Unit, onSave: (Str
 @Composable
 internal fun QueueSheet(
     queue: Queue?,
+    waiting: UInt,
     pictures: MapPictures,
     dismiss: () -> Unit,
     onOpen: (PageId) -> Unit,
@@ -278,7 +279,7 @@ internal fun QueueSheet(
                 Column(Modifier.padding(6.dp)) {
                     Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Waiting pages", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        if (queue != null) Text(queue.rows.size.toString(), color = palette.waiting)
+                        if (queue != null) Text(waiting.toString(), color = palette.waiting)
                         MarkButton(Glyph.Close, "Close waiting pages", dismiss)
                     }
                     when {

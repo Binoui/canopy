@@ -792,6 +792,7 @@ fn queue_matches_waiting_order_and_below_split_with_quick_actions() {
     assert_eq!(queue.tree.id, TreeId(page_a));
     assert_eq!(queue.below, 1);
     assert_eq!(queue.rows.len(), 3);
+    assert_eq!(phone.showing().next.as_ref().unwrap().waiting, 2);
     assert_eq!(queue.rows[0].page.id, queued_under);
     assert!(!queue.rows[0].kept);
     assert_eq!(queue.rows[0].quick, PageAct::Dismiss);
@@ -811,19 +812,23 @@ fn queue_matches_waiting_order_and_below_split_with_quick_actions() {
     assert_eq!(elsewhere_row.quick, PageAct::Dismiss);
 
     phone.send(Input::PageAct {
-        page: page_a,
-        act: kept_row.quick,
+        page: queued_elsewhere,
+        act: elsewhere_row.quick,
     });
+    assert_eq!(phone.showing().next.as_ref().unwrap().waiting, 1);
     phone.send(Input::PageAct {
         page: queued_under,
         act: queue.rows[0].quick,
     });
     let after = phone.views.queue().unwrap().unwrap();
+    assert!(phone.showing().next.is_none());
     assert_eq!(after.below, 0);
-    assert_eq!(
-        after.rows.iter().map(|r| r.page.id).collect::<Vec<_>>(),
-        vec![queued_elsewhere]
-    );
+    assert_eq!(after.rows, [kept_row.clone()]);
+    phone.send(Input::PageAct {
+        page: page_a,
+        act: after.rows[0].quick,
+    });
+    assert!(phone.views.queue().unwrap().unwrap().rows.is_empty());
 }
 
 #[test]

@@ -59,10 +59,23 @@ class PaneModelTest {
     @Test
     fun aFoldedTreeShowsThePageItWasLeftOnAndStandsForAllOfThem() {
         val entries = listOf(alone("a", "a1", "a2", "a3", folded = true, rest = "a2"))
-        val row = paneItems(entries, page("a3"), tree("a")).single() as PaneItem.Page
+        val row = paneItems(entries, page("b"), tree("b")).single() as PaneItem.Page
         assertEquals("a2", row.row.page.name)
         assertEquals(3, row.count)
+        assertFalse(row.selected)
+        assertEquals(Lifted.Tree(tree("a")), row.lifted)
+    }
+
+    @Test
+    fun aFoldedTreeTargetsTheFocusedSplitNoteEvenWhenTheWebPageIsAtRest() {
+        val group = group("a", "web", "note", folded = true, rest = "web")
+        val web = group.rows.first()
+        val note = group.rows.last().let { it.copy(page = it.page.copy(kind = TabKind.NOTE)) }
+        val entries = listOf(PaneEntry.Tree(group.copy(rows = listOf(web, note))))
+        val row = paneItems(entries, note.page.id, tree("a")).single() as PaneItem.Page
         assertTrue(row.selected)
+        assertEquals(note, row.row)
+        assertEquals("p:note", row.key)
         assertEquals(Lifted.Tree(tree("a")), row.lifted)
     }
 

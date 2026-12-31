@@ -55,7 +55,6 @@ internal sealed interface PaneItem {
         override val height get() = if (apart) PANE_GAP else 0f
     }
 
-    /** An open page. A folded tree shows only the page it was left on. */
     data class Page(
         val group: TabGroup,
         val row: TabRow,
@@ -136,8 +135,10 @@ internal fun paneItems(
 
     fun rows(group: TabGroup, session: String?, last: Boolean) {
         val folded = group.folded && group.rows.size > 1 && !finding
-        val shown = if (folded) listOf(group.rows.find { it.page.id == group.rest } ?: group.rows.first()) else group.rows
         val at = group.rows.indexOfFirst { it.page.id == page }
+        val shown = if (folded) {
+            listOf(group.rows.getOrNull(at) ?: group.rows.find { it.page.id == group.rest } ?: group.rows.first())
+        } else group.rows
         val growing = drafting?.mode == StartMode.Branch && drafting.tree?.id == group.tree.id
         val pages = shown.mapIndexed { index, row ->
             val ends = last && !growing && index == shown.lastIndex
