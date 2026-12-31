@@ -574,7 +574,11 @@ document.addEventListener("resume", () => {
 });
 </script>""")
             return
-        if self.path in ("/live", "/live/child"):
+        if self.path == "/close":
+            return self.page("Close", """
+<button style="position:fixed;inset:0" onclick="window.close()">Close this page</button>
+<script>document.title = [document.title, history.length, !!window.opener].join(' ')</script>""")
+        if self.path in ("/live", "/live/child", "/live/edit"):
             with Path(sys.argv[1]).with_suffix(".hits").open("a") as hits:
                 print("live", file=hits)
             self.page("Notebook", """
@@ -590,6 +594,10 @@ setInterval(() => { if (document.hidden) hiddenTick = true; }, 100);
 document.onclick = event => {
     if (event.target === draft) return;
     if (event.target === step) return history.pushState({}, '', '#step');
+    if (location.pathname === '/live/edit') {
+        document.title = [++checks, draft.value].join(' ');
+        return;
+    }
     const text = draft.value === 'tester' ? 'draft' : draft.value ? 'unexpected' : 'empty';
     document.title = [++checks, text, hiddenTick ? 'ran' : 'new', scrollY].join(' ');
 };

@@ -16,6 +16,11 @@ write_draft() {
 }
 same() { [[ $(visit) == "$1" ]] || { echo "FAIL $2" >&2; exit 1; }; echo "PASS $2"; }
 
+expect_start() {
+    for _ in {1..40}; do [[ -z $(visit) ]] && break; sleep .1; done
+    same '' "$1"
+}
+
 open_window "$url/target"
 expect Target
 target=$(visit)
@@ -67,8 +72,35 @@ same "$draft" 'closing a tree shows the draft in its hidden tab, and Stay keeps 
 "$V" key ctrl+shift+w
 sleep .5
 "$V" key Return
-for _ in {1..40}; do [[ -z $(visit) ]] && break; sleep .1; done
-same '' 'Close closes the tree'
+expect_start 'Close closes the tree'
+
+"$V" type "$url/live/edit"
+"$V" key Return
+expect Notebook
+draft=$(visit)
+"$V" click 415 166
+"$V" type cedar
+"$V" click 780 470
+expect '1 cedar'
+branch close 'Close 1 false'
+"$V" click 700 400
+expect '1 cedar'
+same "$draft" 'a page closing itself returns to the previous tab'
+"$V" click 415 166
+"$V" key End
+"$V" type x
+"$V" click 780 470
+expect '2 cedarx'
+[[ $(wc -l < "$RUN/port.hits") == 1 ]]
+echo 'PASS the original document kept its draft and accepted edits without another request'
+"$V" key ctrl+w
+expect_start 'the draft tab still closes normally'
+
+"$V" type "$url/close"
+"$V" key Return
+expect 'Close 1 false'
+"$V" click 700 400
+expect_start 'the last page can close itself'
 
 "$V" type "$url/target"
 "$V" key Return
