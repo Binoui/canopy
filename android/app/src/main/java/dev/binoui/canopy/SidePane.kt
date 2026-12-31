@@ -1,7 +1,5 @@
 package dev.binoui.canopy
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -39,7 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,9 +97,6 @@ internal class PaneState {
     var naming by mutableStateOf<TreeId?>(null)
     var lift by mutableStateOf<Lift?>(null)
 
-    /** Milliseconds since the pane came into view. The lines to the page being read grow with it. */
-    var grown by mutableFloatStateOf(Float.MAX_VALUE)
-
     val typing get() = finding != null || renaming != null
 
     fun stopTyping() {
@@ -117,8 +112,8 @@ internal class Lift(val item: PaneItem, private val lifted: Lifted, at: Offset) 
     var moved by mutableStateOf(false)
     var drop by mutableStateOf<Drop?>(null)
 
-    fun aim(layout: PaneLayout, y: Float, viewTop: Float) {
-        drop = layout.aim(lifted, y, viewTop)
+    fun aim(layout: PaneLayout, viewTop: Float, density: Float, width: Float) {
+        drop = layout.aim(lifted, viewTop + at.y / density, viewTop, at.x / density, width / density)
     }
 
     fun holds(item: PaneItem): Boolean = when (lifted) {
@@ -156,26 +151,29 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short:
             pane.renaming = "s:${session.session.id}"
         }
     }
-    LaunchedEffect(chrome.slide.visible) {
-        if (!chrome.slide.visible || items == null) return@LaunchedEffect
+    val current = items.orEmpty().indexOfFirst {
+        when (it) {
+            is PaneItem.Page -> it.selected
+            is PaneItem.Previews -> it.selected
+            is PaneItem.Folder -> it.here
+            is PaneItem.Draft -> true
+            else -> false
+        }
+    }
+    LaunchedEffect(chrome.slide.visible, current) {
+        if (!chrome.slide.visible || items == null || pane.typing || pane.lift != null) return@LaunchedEffect
         val view = with(density) { pane.list.layoutInfo.viewportSize.height.toDp().value }
-        val current = items.indexOfFirst { it is PaneItem.Page && it.selected || it is PaneItem.Folder && it.here }
         if (current >= 0 && layout.top(current) > view - 100f) {
             pane.list.requestScrollToItem(current, -with(density) { (view / 2 - 24f).dp.roundToPx() })
         } else {
             pane.list.requestScrollToItem(0)
         }
-        try {
-            animate(0f, 1100f, animationSpec = tween(1100, easing = LinearEasing)) { value, _ -> pane.grown = value }
-        } finally {
-            pane.grown = Float.MAX_VALUE
-        }
     }
-    if (docked) LaunchedEffect(page, draft != null) {
-        val current = items.orEmpty().indexOfFirst { it is PaneItem.Page && it.selected || it is PaneItem.Draft }
+    if (docked) LaunchedEffect(page, current, draft != null, chrome.paneHidden) {
+        if (chrome.paneHidden || pane.typing || pane.lift != null) return@LaunchedEffect
         val seen = pane.list.layoutInfo
         val row = seen.visibleItemsInfo.find { it.index == current }
-        val clear = row != null && row.offset >= 0 && row.offset + row.size <= seen.viewportEndOffset
+        val clear = row != null && row.offset >= with(density) { (PANE_ROW + PANE_GAP).dp.roundToPx() } && row.offset + row.size <= seen.viewportEndOffset
         if (current >= 0 && !clear) pane.list.animateScrollToItem(current, -seen.viewportSize.height / 3)
     }
 
@@ -361,7 +359,7 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
     val ink = if (item.selected) colors.ink else colors.text
     Box(Modifier.fillMaxWidth().height(item.height.dp).inSession(item.session != null)) {
         val base = Modifier.fillMaxWidth().height(PANE_ROW.dp).held(pane, item).clip(RoundedCornerShape(13.dp))
-        val lines = if (linked && !item.folded) Modifier.guides(item, colors, pane::grown) else Modifier
+        val lines = if (linked && !item.folded && pane.finding != null) Modifier.guides(item, colors) else Modifier
         val inset = if (item.whole) 38.dp else 55.dp
         if (pane.renaming == item.key) {
             Row(base.then(lines), verticalAlignment = Alignment.CenterVertically) {
@@ -374,15 +372,7 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
         }
         Row(
             base.background(if (item.selected) colors.active else Color.Transparent)
-                .clickable(onClickLabel = "Open", role = Role.Tab) { chrome.select(page.id) }
-                .semantics {
-                    selected = item.selected
-                    if (row.waiting) stateDescription = "Not read yet"
-                    customActions = listOf(
-                        CustomAccessibilityAction("More") { pane.menu = item.key; true },
-                        CustomAccessibilityAction("Close page") { chrome.close(page.id); true },
-                    )
-                }
+                .pageActions(chrome, item)
                 .then(lines),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -393,7 +383,7 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
                         .clickable(role = Role.Button) { chrome.browser.arrange(PaneAction.FoldTree(item.group.tree.id, !item.folded)) }
                         .semantics { contentDescription = if (item.folded) "Show linked tabs" else "Hide linked tabs" },
                     contentAlignment = Alignment.Center,
-                ) { Mark(Glyph.Down, 19.dp, if (item.selected) ink else colors.muted, Modifier.graphicsLayer { rotationZ = turn }) }
+                ) { Mark(Glyph.Down, 19.dp, if (item.here) colors.green else colors.muted, Modifier.graphicsLayer { rotationZ = turn }) }
             } else {
                 Spacer(Modifier.width(inset))
             }
@@ -416,6 +406,65 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
             }
         }
         PageMenu(chrome, item, sessions)
+    }
+}
+
+private fun Modifier.pageActions(chrome: Chrome, item: PaneItem.Page): Modifier {
+    val page = item.row.page
+    return clickable(onClickLabel = "Open", role = Role.Tab) { chrome.select(page.id) }.semantics {
+        selected = item.selected
+        if (item.row.waiting) stateDescription = "Not read yet"
+        customActions = listOf(
+            CustomAccessibilityAction("More") { chrome.pane.menu = item.key; true },
+            CustomAccessibilityAction("Close page") { chrome.close(page.id); true },
+        )
+    }
+}
+
+@Composable
+internal fun LinkedPreviews(chrome: Chrome, item: PaneItem.Previews, sessions: List<SessionName>) {
+    val colors = palette
+    val pictures = chrome.browser.pictures
+    val shape = RoundedCornerShape(9.dp)
+    Row(Modifier.fillMaxWidth().height(item.height.dp)) {
+        item.tiles.forEach { tile ->
+            val page = tile.row.page
+            key(tile.key) {
+                Box(Modifier.weight(1f).padding(horizontal = PREVIEW_SIDE.dp).held(chrome.pane, tile)) {
+                    if (chrome.pane.renaming == tile.key) {
+                        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                            NameField(chrome, tile.key, page.displayName, "Page name", FontWeight.Normal) {
+                                chrome.browser.arrange(PaneAction.RenameTab(page.id, it))
+                            }
+                        }
+                    } else Column(Modifier.fillMaxSize().clip(shape).pageActions(chrome, tile)) {
+                        val picture = tile.row.picture?.let { pictures.thumbnail(it) } ?: pictures.page(page.id)
+                        val frame = Modifier.fillMaxWidth().height(64.dp).clip(shape).background(colors.tile)
+                        Box(if (tile.selected) frame.border(2.dp, colors.green, shape) else frame, contentAlignment = Alignment.Center) {
+                            if (picture == null) PageIcon(pictures, page, 26.dp)
+                            else Image(picture.asImageBitmap(), null, Modifier.fillMaxSize(), Alignment.TopCenter, ContentScale.Crop)
+                            if (tile.row.waiting) Box(
+                                Modifier.align(Alignment.TopEnd).padding(4.dp).size(10.dp)
+                                    .background(colors.waiting, CircleShape).border(2.dp, colors.chrome, CircleShape),
+                            )
+                            if (tile.row.pinned) Mark(
+                                Glyph.Pin, 16.dp, colors.text, Modifier.align(Alignment.TopStart).padding(4.dp)
+                                    .background(colors.chrome, CircleShape).semantics { contentDescription = "Pinned" },
+                            )
+                        }
+                        LimitText(1.3f) {
+                            Text(
+                                page.displayName, Modifier.padding(top = 4.dp), color = if (tile.selected) colors.ink else colors.muted,
+                                fontSize = 12.sp, lineHeight = 16.sp, fontWeight = if (tile.selected) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    PageMenu(chrome, tile, sessions)
+                }
+            }
+        }
+        repeat(PREVIEW_COLUMNS - item.tiles.size) { Spacer(Modifier.weight(1f)) }
     }
 }
 
