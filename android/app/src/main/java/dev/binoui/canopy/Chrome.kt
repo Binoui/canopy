@@ -32,6 +32,7 @@ import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.FlowCard
 import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.LinkOffer
+import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.PageAct
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Showing
@@ -40,6 +41,7 @@ import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Undo
 import uniffi.canopy_android.ViewAct
+import uniffi.canopy_android.ViewKey
 import uniffi.canopy_android.WorkspaceAction
 
 internal sealed interface ChromeSheet {
@@ -104,6 +106,8 @@ internal class Chrome(
 
     /** The map as it was moved, or null while it still centres on the page being read. */
     var mapView by mutableStateOf<MapView?>(null)
+    var treeMap by mutableStateOf<TreeId?>(null)
+    private var binding: Pair<ShelfPin.Site, ViewKey>? = null
     var mapRoom by mutableStateOf<MapRoom?>(null)
 
     var bookmarksQuery by mutableStateOf("")
@@ -194,7 +198,7 @@ internal class Chrome(
         start = null
         history = false
         sheet = null
-        if (!moving) level = ZoomLevel.Page
+        if (!moving) arrive(ZoomLevel.Page)
     }
 
     /** Reads an open page. */
@@ -205,11 +209,73 @@ internal class Chrome(
         if (!showing.standsAt(page)) browser.send(BrowserInput.SelectTab(page))
     }
 
+    fun openPin(pin: ShelfPin, saved: Boolean = false) {
+        if (moving) return
+        val context = browser.pane.value?.full ?: return
+        val action = context.action(pin, showing?.tree?.id, showing?.page, place(showing) == Place.Map, treeMap)
+        closePane()
+        when (action) {
+            PinAction.Return -> return goTo(ZoomLevel.Page)
+            PinAction.ShowMap -> {
+                treeMap = (pin as? ShelfPin.Tree)?.id
+                mapView = null
+                return showMap()
+            }
+            PinAction.Resume, PinAction.SavedAddress -> Unit
+        }
+        scope.launch {
+            val input = when (pin) {
+                is ShelfPin.Tree -> BrowserInput.OpenTree(pin.id, null)
+                is ShelfPin.Session -> {
+                    val tree = browser.readWorkspace { sessionPinTree(pin.id) }
+                        .getOrElse { say(it.message ?: "Could not read the session."); return@launch }
+                    if (tree == null) {
+                        say("This session is no longer available.")
+                        return@launch
+                    }
+                    BrowserInput.OpenTree(tree, null)
+                }
+                is ShelfPin.Site -> {
+                    val linked = context.groups.any { it.tree.id == pin.tree }
+                    val page = if (!linked) null else browser.readWorkspace {
+                        sitePinPage(pin.tree, pin.address, saved || action == PinAction.SavedAddress)
+                    }.getOrElse { say(it.message ?: "Could not read this site."); return@launch }
+                    if (page != null) BrowserInput.OpenPage(page)
+                    else {
+                        val destination = if (linked) AddressScope.Branch(pin.tree, null) else AddressScope.NewTree
+                        BrowserInput.Pick(OmniboxPick.Navigate(pin.address, destination))
+                    }
+                }
+            }
+            if (pin !in browser.shelf.pins) return@launch
+            val previous = showing?.view
+            browser.sendResult(input).getOrElse {
+                say(it.message ?: "This pin is no longer available.")
+                return@launch
+            }
+            if (pin is ShelfPin.Site && input is BrowserInput.Pick) {
+                val started = showing ?: return@launch
+                if (started.view != previous && (started.status as? Status.Loading)?.url == pin.address) {
+                    binding = pin to started.view
+                }
+            }
+        }
+    }
+
+    fun bindPin(showing: Showing?) {
+        val (pin, view) = binding ?: return
+        if (showing?.view == view && showing.status is Status.Loading) return
+        binding = null
+        if (showing?.view == view && showing.status == Status.Ready && showing.page?.site == pin.label) {
+            showing.tree?.id?.let { if (pin.tree != it) browser.shelf.relink(pin, it) }
+        }
+    }
+
     fun showHistory() {
         if (moving) return
         browser.stopFind()
         start = null
-        level = ZoomLevel.Page
+        arrive(ZoomLevel.Page)
         history = true
         closePane()
     }
@@ -236,7 +302,7 @@ internal class Chrome(
     fun freeze(page: PageId? = null): Boolean {
         val room = mapRoom ?: return false
         val showing = showing ?: return false
-        val map = browser.map.value?.takeIf { it.tree == showing.tree?.id } ?: return false
+        val map = browser.map.value?.takeIf { it.tree == showing.tree?.id }?.scoped(treeMap) ?: return false
         val card = map.cards.find { if (page == null) it.here else it.visit == page } ?: return false
         val live = if (card.visit == showing.page?.id) browser.capturePage() else null
         val placement = MapPlacement(map, room)
@@ -258,7 +324,10 @@ internal class Chrome(
 
     fun arrive(level: ZoomLevel) {
         this.level = level
-        if (level == ZoomLevel.Page) mapView = null
+        if (level == ZoomLevel.Page) {
+            mapView = null
+            treeMap = null
+        }
     }
 
     fun goTo(target: ZoomLevel, page: PageId? = null, then: () -> Unit = {}) {

@@ -59,6 +59,8 @@ internal fun PageMenu(chrome: Chrome, item: PaneItem.Page, sessions: List<Sessio
             }
         }
         MenuLine()
+        sitePin(page.url, tree.id)?.let { ShelfAction(chrome, it, dismiss) }
+        ShelfAction(chrome, ShelfPin.Tree(tree.id, tree.name), dismiss)
         if (item.whole) {
             MenuItem(Glyph.Move, "Move to session") { moving = true }
             if (item.session != null) MenuItem(Glyph.Ungroup, "Remove from session") { arrange(PaneAction.MoveTree(tree.id, null)) }
@@ -80,6 +82,7 @@ internal fun SessionMenu(chrome: Chrome, item: PaneItem.Folder) {
         MenuItem(Glyph.Branch, "New branch") { dismiss(); chrome.begin(StartRequest(StartMode.Branch, session.branchTree(chrome.showing?.tree?.id))) }
         MenuItem(Glyph.Plus, "New tree here") { dismiss(); chrome.begin(StartRequest(StartMode.Tree, session = name)) }
         MenuLine()
+        ShelfAction(chrome, ShelfPin.Session(session.id, session.title), dismiss)
         MenuItem(Glyph.Pencil, "Rename session") { dismiss(); pane.renaming = item.key }
         val keep = session.keepImages
         MenuItem(Glyph.Download, "Keep images offline", end = { if (keep) Mark(Glyph.Check, 20.dp, palette.green) }) {

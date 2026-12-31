@@ -31,6 +31,11 @@ internal sealed interface PaneItem {
     /** With the space around it, so that heights add up to positions. */
     val height: Float
 
+    data class Pins(val pins: List<ShelfPin>, val columns: Int) : PaneItem {
+        override val key get() = "pins:${pins.first().key}"
+        override val height get() = 52f
+    }
+
     /** A row, which may sit on the tile of a session and be the last one there. */
     sealed interface Row : PaneItem {
         val session: String?
@@ -120,7 +125,13 @@ internal fun paneItems(
     tree: TreeId?,
     finding: Boolean = false,
     draft: StartRequest? = null,
+    pins: List<ShelfPin> = emptyList(),
 ): List<PaneItem> = buildList {
+    if (!finding) {
+        val (sites, projects) = pins.partition { it is ShelfPin.Site }
+        sites.chunked(4).forEach { add(PaneItem.Pins(it, 4)) }
+        projects.chunked(2).forEach { add(PaneItem.Pins(it, 2)) }
+    }
     val drafting = draft?.takeUnless { finding }
 
     fun rows(group: TabGroup, session: String?, last: Boolean) {
@@ -198,6 +209,8 @@ internal class PaneLayout(private val items: List<PaneItem>) {
         items.forEachIndexed { index, item -> tops[index + 1] = tops[index] + item.height }
     }
 
+    private val firstRow = top(items.indexOfFirst { it !is PaneItem.Pins })
+
     /** The rows of one tree. */
     private class Rows(val tree: TreeId, val top: Float) {
         val pages = mutableListOf<PageId>()
@@ -236,7 +249,7 @@ internal class PaneLayout(private val items: List<PaneItem>) {
                     }
                     is PaneItem.Branch -> last().bottom = tops[index + 1]
                     is PaneItem.Draft -> if (item.session != null && item.session == lastOrNull()?.session) last().bottom = tops[index + 1]
-                    is PaneItem.End, is PaneItem.DraftFolder -> Unit
+                    is PaneItem.Pins, is PaneItem.End, is PaneItem.DraftFolder -> Unit
                 }
             }
         }
@@ -247,6 +260,7 @@ internal class PaneLayout(private val items: List<PaneItem>) {
 
     /** Where [lifted] would go if it were let go at [y], while the list shows from [viewTop] down. */
     fun aim(lifted: Lifted, y: Float, viewTop: Float = 0f, x: Float = 0f, width: Float = 280f): Drop? {
+        if (y < firstRow) return null
         val block = blocks.find { y < it.bottom } ?: blocks.lastOrNull() ?: return null
         if (y > block.bottom) return beside(lifted, block, after = true)
         if (lifted is Lifted.Session) {

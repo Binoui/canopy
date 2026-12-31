@@ -242,7 +242,9 @@ private fun Effects(chrome: Chrome, frame: Frame?) {
     val passwords by browser.passwords.state.collectAsState()
     LaunchedEffect(frame?.revision, showing?.here, pane.finding) { if (frame != null) browser.readPane(pane.finding.orEmpty()) }
     LaunchedEffect(frame?.revision, showing?.here) { if (showing?.tree != null) browser.readMap() }
+    LaunchedEffect(showing) { chrome.bindPin(showing) }
     LaunchedEffect(showing?.tree?.id) {
+        if (chrome.treeMap != showing?.tree?.id) chrome.treeMap = null
         chrome.mapView = null
         if (showing?.tree == null && !chrome.moving) chrome.level = ZoomLevel.Page
     }
@@ -373,8 +375,8 @@ private fun BoxScope.Page(chrome: Chrome, frame: Frame?, place: Place, pages: Pu
     if (place == Place.Map || scene != null) {
         val map by browser.map.collectAsState()
         val room = chrome.mapRoom
-        val placement = remember(map, room, showing?.tree?.id) {
-            map?.takeIf { it.tree == showing?.tree?.id }?.let { map -> room?.let { MapPlacement(map, it) } }
+        val placement = remember(map, room, showing?.tree?.id, chrome.treeMap) {
+            map?.takeIf { it.tree == showing?.tree?.id }?.let { map -> room?.let { MapPlacement(map.scoped(chrome.treeMap), it) } }
         }
         MapScreen(chrome, placement) { browser.send(BrowserInput.ShowActions(Subject.Page(it.visit))) }
     }

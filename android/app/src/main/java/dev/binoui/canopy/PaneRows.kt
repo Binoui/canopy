@@ -52,13 +52,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import uniffi.canopy_android.Showing
 
 /**
  * The rows of the pane. Holding one lifts it: let go for its menu, or take it to another tree,
  * session or place.
  */
 @Composable
-internal fun PaneRows(chrome: Chrome, items: List<PaneItem>, layout: PaneLayout, sessions: List<SessionName>) {
+internal fun PaneRows(chrome: Chrome, items: List<PaneItem>, layout: PaneLayout, context: PaneContext, showing: Showing?) {
+    val sessions = context.sessions.map { SessionName(it.id, it.title) }
     val pane = chrome.pane
     val list = pane.list
     val haptics = LocalHapticFeedback.current
@@ -84,6 +86,7 @@ internal fun PaneRows(chrome: Chrome, items: List<PaneItem>, layout: PaneLayout,
             Modifier.fillMaxSize(), list, PaddingValues(start = PANE_SIDE.dp, top = PANE_TOP.dp, end = PANE_SIDE.dp, bottom = 12.dp),
         ) {
             for (item in items) when (item) {
+                is PaneItem.Pins -> item(item.key, "pins") { ShelfRow(chrome, item, context, showing) }
                 is PaneItem.Folder -> stickyHeader(item.key, "folder") { Moving { FolderHead(chrome, item) } }
                 is PaneItem.End -> stickyHeader(item.key, "end") { Box(Modifier.height(item.height.dp)) }
                 is PaneItem.Previews -> item(item.key, "previews") { Moving { LinkedPreviews(chrome, item, sessions) } }

@@ -73,7 +73,7 @@ internal class OrderedMailbox<T> {
 }
 
 /** The side pane's open pages. With a [query] it holds what that finds. */
-internal data class PaneList(val query: String, val entries: List<PaneEntry>)
+internal data class PaneList(val query: String, val entries: List<PaneEntry>, val full: PaneContext)
 
 internal data class PublishedOmnibox(val generation: Long, val query: OmniboxQuery, val result: Omnibox)
 
@@ -195,6 +195,8 @@ internal class BrowserController(
         AndroidBrowsingDataStore(application, webProfile) { host?.clearCache() == true },
     )
 
+    lateinit var shelf: PinShelf
+        private set
     val pictures = MapPictures(storage.directory, scope)
     val passwords = PasswordsController(application, storage, scope, worker) { vault ->
         mailbox.send(Message.AttachVault(vault))
@@ -216,6 +218,10 @@ internal class BrowserController(
             override fun wake() {
                 scheduleSyncPump()
             }
+        }
+        shelf = withContext(worker) {
+            val name = "canopy.pins.v1.${storage.namespace ?: DEFAULT_PROFILE_ID}"
+            PinShelf(application.getSharedPreferences(name, android.content.Context.MODE_PRIVATE))
         }
         val store = withContext(worker) {
             MobileBrowser.openWithSync(
@@ -300,8 +306,12 @@ internal class BrowserController(
                         is Message.ReadPane -> {
                             val owner = message.attachment
                             if (owner == attachment) {
-                                val entries = withContext(worker) { store.pane(message.query) }
-                                if (owner == attachment) currentPane.value = PaneList(message.query, entries)
+                                val result = withContext(worker) {
+                                    val all = store.pane("")
+                                    val entries = if (message.query.isBlank()) all else store.pane(message.query)
+                                    PaneList(message.query, entries, PaneContext(all))
+                                }
+                                if (owner == attachment) currentPane.value = result
                             }
                         }
                         is Message.ReadPanel -> {

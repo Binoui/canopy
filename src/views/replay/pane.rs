@@ -583,3 +583,32 @@ fn the_reader_stands_at_a_page_that_has_not_loaded_yet() {
     phone.load(view, C);
     assert_eq!(stands(&mut phone), (Some(c.root()), None));
 }
+
+#[test]
+fn pins_resume_within_their_linked_tree_or_session() {
+    let (mut phone, [a, b, c]) = garden();
+    act(
+        &mut phone,
+        PaneAction::NewSession {
+            tree: c,
+            with: Some(a),
+        },
+    );
+    let group = session(&mut phone, "New session");
+    assert_eq!(phone.views.session_pin_tree(group).unwrap(), Some(c));
+    let one = open(&mut phone, A1, branch(a), "One");
+    open(&mut phone, D, AddressScope::ThisTree, "Away");
+    open(&mut phone, A2, branch(b), "Other tree");
+    assert_eq!(
+        phone.views.site_pin_page(a, &url(A), false).unwrap(),
+        Some(one)
+    );
+    assert_eq!(
+        phone.views.site_pin_page(a, &url(A), true).unwrap(),
+        Some(a.root())
+    );
+    assert_eq!(phone.views.site_pin_page(a, &url(A2), true).unwrap(), None);
+    assert_eq!(phone.views.session_pin_tree(group).unwrap(), Some(a));
+    act(&mut phone, PaneAction::Ungroup(group));
+    assert_eq!(phone.views.session_pin_tree(group).unwrap(), None);
+}

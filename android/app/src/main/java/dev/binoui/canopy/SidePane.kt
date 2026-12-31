@@ -134,13 +134,11 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short:
     val finding = found?.query?.isNotBlank() == true
     val draft = chrome.start?.takeIf { docked && it.mode != StartMode.Edit }
     val page = showing?.here?.takeIf { draft == null }
-    val items = remember(found, page, showing?.tree?.id, draft) {
-        found?.let { paneItems(it.entries, page, showing?.tree?.id, finding, draft) }
+    val pins = chrome.browser.shelf.pins
+    val items = remember(found, page, showing?.tree?.id, draft, pins) {
+        found?.let { paneItems(it.entries, page, showing?.tree?.id, finding, draft, pins) }
     }
     val layout = remember(items) { PaneLayout(items.orEmpty()) }
-    val sessions = remember(found) {
-        found?.entries.orEmpty().filterIsInstance<PaneEntry.Session>().map { SessionName(it.session.id, it.session.title) }
-    }
     val density = LocalDensity.current
 
     LaunchedEffect(found) {
@@ -187,7 +185,7 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short:
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 36.dp),
                     color = palette.muted, fontSize = 15.sp, textAlign = TextAlign.Center,
                 )
-                else -> PaneRows(chrome, items, layout, sessions = sessions)
+                else -> PaneRows(chrome, items, layout, checkNotNull(found).full, showing)
             }
         }
         if (!pane.typing) PaneFooter(chrome, chrome.place(showing).takeIf { docked }, showing?.tree != null, short)

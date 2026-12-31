@@ -131,6 +131,8 @@ internal fun PageMenuSheet(chrome: Chrome, showing: Showing, loading: Boolean) {
             }
             Spacer(Modifier.height(6.dp))
             if (tree != null && page != null) {
+                if (web && showing.status == Status.Ready) sitePin(url, tree.id)?.let { ShelfAction(chrome, it, dismiss) }
+                ShelfAction(chrome, ShelfPin.Tree(tree.id, tree.name), dismiss)
                 MenuItem(Glyph.Note, "Add note", click = leave { chrome.addNote(tree.id, page.id) })
                 MenuItem(Glyph.Image, "Add image", click = leave { chrome.pickImage(AddressScope.Branch(tree.id, page.id)) })
             }

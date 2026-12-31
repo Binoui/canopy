@@ -254,4 +254,36 @@ class PaneModelTest {
     fun anEmptyPaneTakesNothing() {
         assertNull(PaneLayout(emptyList()).aim(Lifted.Tree(tree("a")), 10f))
     }
+
+    @Test
+    fun pinsFollowIdsAcrossFoldsAndRenamesWithoutChangingMembership() {
+        val entries = listOf(session("trip", group("a", "1", "2", folded = true), folded = true), alone("b", "3"))
+        val context = PaneContext(entries)
+        val session = ShelfPin.Session("trip", "Old title")
+        val tree = ShelfPin.Tree(tree("a"), "Old tree")
+        val site = checkNotNull(sitePin("https://www.example.org/start?q=1", tree.id))
+        val page = context.groups.first().rows.last().page
+        assertEquals("Session trip", context.title(session))
+        assertEquals("Tree a", context.title(tree))
+        assertTrue(context.active(session, tree.id, page))
+        assertEquals(PinAction.SavedAddress, context.action(site, tree.id, page, false, null))
+        assertEquals(PinAction.Resume, context.action(site, TreeId("b"), page, false, null))
+        assertEquals(PinAction.ShowMap, context.action(tree, tree.id, page, true, null))
+        assertEquals(PinAction.Return, context.action(tree, tree.id, page, true, tree.id))
+        assertEquals(PinAction.ShowMap, context.action(session, tree.id, page, true, tree.id))
+        assertEquals(PinAction.Return, context.action(session, tree.id, page, true, null))
+        assertFalse(context.active(site, TreeId("b"), page))
+        assertFalse(PaneContext(emptyList()).active(session, tree.id, page))
+        assertEquals("https://www.example.org/start?q=1", site.address)
+        assertNull(sitePin("https://user:password@example.org/", tree.id))
+        assertNull(sitePin("file:///data/example.org", tree.id))
+        val pins = listOf(site, session, tree)
+        val items = paneItems(entries, page.id, tree.id, pins = pins)
+        assertEquals(pins, items.filterIsInstance<PaneItem.Pins>().flatMap { it.pins })
+        assertEquals(paneItems(entries, page.id, tree.id), items.drop(2))
+        assertNull(PaneLayout(items).aim(Lifted.Tree(TreeId("b")), 22f))
+        val results = paneItems(entries, page.id, tree.id, finding = true, pins = pins)
+        assertEquals(3, results.filterIsInstance<PaneItem.Page>().size)
+        assertTrue(results.none { it is PaneItem.Pins || it is PaneItem.Previews })
+    }
 }

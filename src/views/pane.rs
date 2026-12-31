@@ -225,6 +225,47 @@ impl Pane {
 }
 
 impl Views {
+    pub fn site_pin_page(
+        &mut self,
+        tree: TreeId,
+        address: &url::Url,
+        saved: bool,
+    ) -> Result<Option<VisitId>, Error> {
+        let forest = self.forest()?;
+        let site = naming::site_key(address);
+        let pages = forest
+            .session_pages(tree)
+            .map(|(page, _)| page)
+            .filter(|page| {
+                page.state == crate::browser::VisitState::Opened
+                    && page.dismissed_at.is_none()
+                    && forest.is_drawn(page.id)
+                    && naming::site_key(&page.url) == site
+                    && (!saved || page.url == *address)
+            });
+        Ok(self.browser.last_shown_among(pages.map(|page| page.id))?)
+    }
+
+    pub fn session_pin_tree(&mut self, session: SessionId) -> Result<Option<TreeId>, Error> {
+        self.arranged()?;
+        let forest = self.all_forest()?;
+        let Some(group) = self.pane.saved.layout.session(session) else {
+            return Ok(None);
+        };
+        let members = group.trees.iter().filter_map(|&id| forest.tree(id));
+        let local = members
+            .clone()
+            .filter(|tree| tree.place.open_elsewhere().is_none());
+        let latest = self
+            .browser
+            .last_shown_among(local.map(|tree| tree.last_visit))?;
+        Ok(latest.and_then(|page| forest.tree_of(page)).or_else(|| {
+            members
+                .max_by_key(|tree| (tree.place.open_elsewhere().is_none(), tree.last_event_at))
+                .map(|tree| tree.id)
+        }))
+    }
+
     /// The open trees in the order of the pane. A query keeps the tabs that match it, and
     /// every tab of a tree or session whose name does.
     pub fn pane(&mut self, query: &str) -> Result<Vec<PaneEntry>, Error> {
