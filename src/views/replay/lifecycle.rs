@@ -823,7 +823,7 @@ fn queue_matches_waiting_order_and_below_split_with_quick_actions() {
     let after = phone.views.queue().unwrap().unwrap();
     assert!(phone.showing().next.is_none());
     assert_eq!(after.below, 0);
-    assert_eq!(after.rows, [kept_row.clone()]);
+    assert_eq!(after.rows, std::slice::from_ref(kept_row));
     phone.send(Input::PageAct {
         page: page_a,
         act: after.rows[0].quick,
