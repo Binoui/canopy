@@ -14,15 +14,24 @@ import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.FailureReason
 import uniffi.canopy_android.PageBadge
-import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.SavedCaptureSummary
 import uniffi.canopy_android.Showing
+import uniffi.canopy_android.SiteIdentity
 import uniffi.canopy_android.Status
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.ThemeMode
 import uniffi.canopy_android.ViewKey
 
 class PageControlsTest {
+    @Test
+    fun theAddressNeverUsesUnparsedTextAsAHost() {
+        val url = "https://other.example@api.example.com:8443/[page]#bank.example"
+        assertEquals("api.example.com:8443", shownHost(url, SiteIdentity("api.example.com:8443", true)))
+        assertEquals("Unknown site", shownHost("https://[bad]/bank.example", null))
+        assertEquals("about:blank", shownHost("about:blank", null))
+    }
+
     @Test
     fun themeModeResolvesDarkAndNightModeConstants() {
         assertTrue(Appearance.dark(ThemeMode.DARK, systemNight = false))

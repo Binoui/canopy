@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import uniffi.canopy_android.PaneAction
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.WorkspaceAction
 
 /** What can be done with a page, or with the whole tree its first page stands for. */
@@ -59,6 +60,11 @@ internal fun PageMenu(chrome: Chrome, item: PaneItem.Page, sessions: List<Sessio
             }
         }
         MenuLine()
+        if (page.kind == TabKind.NOTE && chrome.splitRoom && chrome.showing?.page?.isNative == false) {
+            MenuItem(Glyph.Column, "Open beside page") { dismiss(); chrome.openBeside(page.id) }
+        }
+        sitePin(page.url, tree.id)?.let { ShelfAction(chrome, it, dismiss) }
+        ShelfAction(chrome, ShelfPin.Tree(tree.id, tree.name), dismiss)
         if (item.whole) {
             MenuItem(Glyph.Move, "Move to session") { moving = true }
             if (item.session != null) MenuItem(Glyph.Ungroup, "Remove from session") { arrange(PaneAction.MoveTree(tree.id, null)) }
@@ -66,7 +72,7 @@ internal fun PageMenu(chrome: Chrome, item: PaneItem.Page, sessions: List<Sessio
             MenuItem(Glyph.Outward, "Make it its own tree") { arrange(PaneAction.DetachTab(page.id, null)) }
         }
         if (item.whole && item.count > 1) MenuItem(Glyph.Close, "Close all ${item.count} pages") { dismiss(); chrome.closeTree(tree.id) }
-        else MenuItem(Glyph.Close, "Close page") { dismiss(); chrome.close(page.id) }
+        MenuItem(Glyph.Close, "Close page") { dismiss(); chrome.close(page.id) }
     }
 }
 
@@ -80,6 +86,7 @@ internal fun SessionMenu(chrome: Chrome, item: PaneItem.Folder) {
         MenuItem(Glyph.Branch, "New branch") { dismiss(); chrome.begin(StartRequest(StartMode.Branch, session.branchTree(chrome.showing?.tree?.id))) }
         MenuItem(Glyph.Plus, "New tree here") { dismiss(); chrome.begin(StartRequest(StartMode.Tree, session = name)) }
         MenuLine()
+        ShelfAction(chrome, ShelfPin.Session(session.id, session.title), dismiss)
         MenuItem(Glyph.Pencil, "Rename session") { dismiss(); pane.renaming = item.key }
         val keep = session.keepImages
         MenuItem(Glyph.Download, "Keep images offline", end = { if (keep) Mark(Glyph.Check, 20.dp, palette.green) }) {

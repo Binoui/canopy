@@ -1,7 +1,5 @@
 package dev.binoui.canopy
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -32,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +38,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +54,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -100,9 +97,6 @@ internal class PaneState {
     var naming by mutableStateOf<TreeId?>(null)
     var lift by mutableStateOf<Lift?>(null)
 
-    /** Milliseconds since the pane came into view. The lines to the page being read grow with it. */
-    var grown by mutableFloatStateOf(Float.MAX_VALUE)
-
     val typing get() = finding != null || renaming != null
 
     fun stopTyping() {
@@ -118,8 +112,8 @@ internal class Lift(val item: PaneItem, private val lifted: Lifted, at: Offset) 
     var moved by mutableStateOf(false)
     var drop by mutableStateOf<Drop?>(null)
 
-    fun aim(layout: PaneLayout, y: Float, viewTop: Float) {
-        drop = layout.aim(lifted, y, viewTop)
+    fun aim(layout: PaneLayout, viewTop: Float, density: Float, width: Float) {
+        drop = layout.aim(lifted, viewTop + at.y / density, viewTop, at.x / density, width / density)
     }
 
     fun holds(item: PaneItem): Boolean = when (lifted) {
@@ -137,16 +131,17 @@ private val RowButtonArea = DpSize(38.dp, 48.dp)
 internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short: Boolean) {
     val pane = chrome.pane
     val found by chrome.browser.pane.collectAsState()
-    val finding = found?.query?.isNotBlank() == true
+    val finding = pane.finding != null || found?.query?.isNotBlank() == true
     val draft = chrome.start?.takeIf { docked && it.mode != StartMode.Edit }
-    val page = showing?.here?.takeIf { draft == null }
-    val items = remember(found, page, showing?.tree?.id, draft) {
-        found?.let { paneItems(it.entries, page, showing?.tree?.id, finding, draft) }
+    val note = chrome.split?.takeIf { it.focus == Side.Note && chrome.place(showing) == Place.Page }
+        ?.let { split -> found?.full?.notes?.find { it.page.id == split.page } }
+    val page = (note?.page?.id ?: showing?.here).takeIf { draft == null }
+    val tree = note?.tree ?: showing?.tree?.id
+    val pins = chrome.browser.shelf.pins
+    val items = remember(found, page, tree, draft, pins, finding) {
+        found?.let { paneItems(it.entries, page, tree, finding, draft, pins) }
     }
     val layout = remember(items) { PaneLayout(items.orEmpty()) }
-    val sessions = remember(found) {
-        found?.entries.orEmpty().filterIsInstance<PaneEntry.Session>().map { SessionName(it.session.id, it.session.title) }
-    }
     val density = LocalDensity.current
 
     LaunchedEffect(found) {
@@ -157,26 +152,29 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short:
             pane.renaming = "s:${session.session.id}"
         }
     }
-    LaunchedEffect(chrome.slide.visible) {
-        if (!chrome.slide.visible || items == null) return@LaunchedEffect
+    val current = items.orEmpty().indexOfFirst {
+        when (it) {
+            is PaneItem.Page -> it.selected
+            is PaneItem.Previews -> it.selected
+            is PaneItem.Folder -> it.here
+            is PaneItem.Draft -> true
+            else -> false
+        }
+    }
+    LaunchedEffect(chrome.slide.visible, items == null) {
+        if (!chrome.slide.visible || items == null || pane.typing || pane.lift != null) return@LaunchedEffect
         val view = with(density) { pane.list.layoutInfo.viewportSize.height.toDp().value }
-        val current = items.indexOfFirst { it is PaneItem.Page && it.selected || it is PaneItem.Folder && it.here }
         if (current >= 0 && layout.top(current) > view - 100f) {
             pane.list.requestScrollToItem(current, -with(density) { (view / 2 - 24f).dp.roundToPx() })
         } else {
             pane.list.requestScrollToItem(0)
         }
-        try {
-            animate(0f, 1100f, animationSpec = tween(1100, easing = LinearEasing)) { value, _ -> pane.grown = value }
-        } finally {
-            pane.grown = Float.MAX_VALUE
-        }
     }
-    if (docked) LaunchedEffect(page, draft != null) {
-        val current = items.orEmpty().indexOfFirst { it is PaneItem.Page && it.selected || it is PaneItem.Draft }
+    if (docked) LaunchedEffect(page, current, draft != null, chrome.paneHidden) {
+        if (chrome.paneHidden || pane.typing || pane.lift != null) return@LaunchedEffect
         val seen = pane.list.layoutInfo
         val row = seen.visibleItemsInfo.find { it.index == current }
-        val clear = row != null && row.offset >= 0 && row.offset + row.size <= seen.viewportEndOffset
+        val clear = row != null && row.offset >= with(density) { (PANE_ROW + PANE_GAP).dp.roundToPx() } && row.offset + row.size <= seen.viewportEndOffset
         if (current >= 0 && !clear) pane.list.animateScrollToItem(current, -seen.viewportSize.height / 3)
     }
 
@@ -190,7 +188,7 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short:
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 36.dp),
                     color = palette.muted, fontSize = 15.sp, textAlign = TextAlign.Center,
                 )
-                else -> PaneRows(chrome, items, layout, sessions = sessions)
+                else -> PaneRows(chrome, items, layout, checkNotNull(found).full, showing)
             }
         }
         if (!pane.typing) PaneFooter(chrome, chrome.place(showing).takeIf { docked }, showing?.tree != null, short)
@@ -199,10 +197,9 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short:
 
 @Composable
 private fun PaneHeader(chrome: Chrome, docked: Boolean) {
-    val colors = palette
     val pane = chrome.pane
     Row(
-        Modifier.fillMaxWidth().height(56.dp).padding(start = if (pane.finding == null) 16.dp else 8.dp, end = 6.dp),
+        Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -210,14 +207,28 @@ private fun PaneHeader(chrome: Chrome, docked: Boolean) {
             FindPage(chrome)
             return@Row
         }
-        Mark(Glyph.Sapling, 25.dp, colors.green)
-        Text(
-            "Canopy", Modifier.weight(1f).padding(start = 9.dp), color = colors.text, fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold, maxLines = 1,
-        )
-        MarkButton(Glyph.Search, "Find an open page", { pane.finding = "" }, area = ButtonArea)
-        AccountButton(chrome)
-        if (docked) MarkButton(Glyph.Column, "Hide tabs and sessions", { chrome.paneHidden = true }, area = ButtonArea, size = 21.dp)
+        MarkButton(Glyph.Column, "Hide tabs and sessions", {
+            if (docked) chrome.paneHidden = true else chrome.closePane()
+        }, area = ButtonArea, size = 21.dp)
+        Image(painterResource(R.drawable.ic_launcher_tree), "Canopy", Modifier.size(44.dp))
+        Spacer(Modifier.weight(1f))
+        MarkButton(Glyph.Bookmark, "Bookmarks", { chrome.openBookmarks(null) }, area = ButtonArea, size = 20.dp)
+        MarkButton(Glyph.Search, "Find an open page", { pane.finding = "" }, area = ButtonArea, size = 20.dp)
+        Box {
+            var adding by remember { mutableStateOf(false) }
+            MarkButton(Glyph.Plus, "New tree or session", { adding = true }, area = ButtonArea, size = 24.dp)
+            PopupMenu(adding, { adding = false }) {
+                fun start(request: StartRequest) {
+                    adding = false
+                    chrome.begin(request)
+                }
+                MenuItem(Glyph.Plus, "New tree") { start(StartRequest(StartMode.Tree)) }
+                chrome.showing?.tree?.let { tree ->
+                    MenuItem(Glyph.Branch, "New branch") { start(StartRequest(StartMode.Branch, tree)) }
+                }
+                MenuItem(Glyph.Folder, "New session") { start(StartRequest(StartMode.Session)) }
+            }
+        }
     }
 }
 
@@ -239,60 +250,31 @@ private fun PaneFooter(chrome: Chrome, place: Place?, canMap: Boolean, short: Bo
     val map = { if (place == Place.Map) chrome.goTo(ZoomLevel.Page) else chrome.showMap() }
     val history = { if (place == Place.History) chrome.history = false else chrome.showHistory() }
     HorizontalDivider(color = colors.line)
-    Column(Modifier.padding(horizontal = 8.dp, vertical = if (short) 4.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FooterButton(Glyph.Plus.takeUnless { short }, "New tree", colors.ink, true) { chrome.begin(StartRequest(StartMode.Tree)) }
-            FooterButton(Glyph.Folder.takeUnless { short }, "New session", colors.text, true) { chrome.begin(StartRequest(StartMode.Session)) }
-            if (short) {
-                MarkButton(Glyph.Forest, "Map", map, area = ButtonArea, enabled = canMap)
-                MarkButton(Glyph.History, "History", history, area = ButtonArea)
-            }
-        }
-        if (!short) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FooterButton(Glyph.Forest, "Map", colors.muted, false, enabled = canMap, on = place == Place.Map, click = map)
-            FooterButton(Glyph.History, "History", colors.muted, false, on = place == Place.History, click = history)
-        }
+    Row(Modifier.padding(horizontal = 8.dp, vertical = if (short) 0.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FooterButton(Glyph.Forest, "Map", place == Place.Map, canMap, map)
+        FooterButton(Glyph.History, "History", place == Place.History, true, history)
+        MarkButton(Glyph.Settings, "Settings", { chrome.sheet = ChromeSheet.Settings }, area = ButtonArea, size = 20.dp)
+        AccountButton(chrome)
     }
 }
 
 @Composable
-private fun RowScope.FooterButton(
-    glyph: Glyph?,
-    label: String,
-    ink: Color,
-    strong: Boolean,
-    enabled: Boolean = true,
-    on: Boolean = false,
-    click: () -> Unit,
-) {
+private fun RowScope.FooterButton(glyph: Glyph, label: String, on: Boolean, enabled: Boolean, click: () -> Unit) {
     val colors = palette
-    val density = LocalDensity.current
-    val tint = if (on) colors.ink else ink
-    val fade = if (enabled) 1f else .38f
+    val tint = (if (on) colors.ink else colors.muted).copy(alpha = if (enabled) 1f else .38f)
     Row(
-        Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(14.dp))
-            .background(if (on) colors.active else if (strong) colors.tile else Color.Transparent)
-            .clickable(enabled = enabled, role = Role.Button, onClick = click).semantics { selected = on }.padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = click).semantics { selected = on },
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (glyph != null) Mark(glyph, 20.dp, (if (strong) colors.green else tint).copy(alpha = fade))
-        val size = if (strong) 15.sp else 14.sp
-        // A fitted size outlives a change of the system's text size, so that starts the text over.
-        key(density.fontScale) {
-            Text(
-                label, color = tint.copy(alpha = fade), fontSize = size, autoSize = TextAutoSize.StepBased(with(density) { 12.dp.toSp() }, size, .5.sp),
-                fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal, maxLines = 1,
-            )
-        }
+        Mark(glyph, 18.dp, tint)
+        LimitText(1.15f) { Text(label, color = tint, fontSize = 13.sp, maxLines = 1) }
     }
 }
 
-/** The tile a session's rows sit on. */
-@Composable
-private fun Modifier.onTile(session: Boolean, ends: Boolean): Modifier =
-    if (session) background(palette.tile, if (ends) RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp) else RoundedCornerShape(0.dp))
-        .padding(horizontal = 4.dp)
+private fun Modifier.inSession(session: Boolean): Modifier =
+    if (session) padding(horizontal = 4.dp)
     else this
 
 /** How an item looks while a finger holds it: raised at first, then faded where it was. */
@@ -318,10 +300,9 @@ internal fun FolderHead(chrome: Chrome, item: PaneItem.Folder) {
     val session = item.session
     val shape = if (item.folded) RoundedCornerShape(16.dp) else RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
     val ink = if (item.here) colors.ink else colors.text
-    // Rows pass under it, so what shows around its corners is the pane.
     Box(Modifier.fillMaxWidth().background(colors.chrome).padding(top = PANE_GAP.dp)) {
         Row(
-            Modifier.fillMaxWidth().height(PANE_ROW.dp).held(pane, item).clip(shape).background(if (item.here) colors.active else colors.tile),
+            Modifier.fillMaxWidth().height(PANE_ROW.dp).held(pane, item).clip(shape).background(if (item.here) colors.active else colors.chrome),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (pane.renaming == item.key) {
@@ -377,9 +358,9 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
     val page = row.page
     val linked = item.count > 1
     val ink = if (item.selected) colors.ink else colors.text
-    Box(Modifier.fillMaxWidth().height(item.height.dp).onTile(item.session != null, item.ends)) {
+    Box(Modifier.fillMaxWidth().height(item.height.dp).inSession(item.session != null)) {
         val base = Modifier.fillMaxWidth().height(PANE_ROW.dp).held(pane, item).clip(RoundedCornerShape(13.dp))
-        val lines = if (linked && !item.folded) Modifier.guides(item, colors, pane::grown) else Modifier
+        val lines = if (linked && !item.folded && pane.finding != null) Modifier.guides(item, colors) else Modifier
         val inset = if (item.whole) 38.dp else 55.dp
         if (pane.renaming == item.key) {
             Row(base.then(lines), verticalAlignment = Alignment.CenterVertically) {
@@ -392,12 +373,7 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
         }
         Row(
             base.background(if (item.selected) colors.active else Color.Transparent)
-                .clickable(onClickLabel = "Open", role = Role.Tab) { chrome.select(page.id) }
-                .semantics {
-                    selected = item.selected
-                    if (row.waiting) stateDescription = "Not read yet"
-                    customActions = listOf(CustomAccessibilityAction("More") { pane.menu = item.key; true })
-                }
+                .pageActions(chrome, item)
                 .then(lines),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -408,17 +384,17 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
                         .clickable(role = Role.Button) { chrome.browser.arrange(PaneAction.FoldTree(item.group.tree.id, !item.folded)) }
                         .semantics { contentDescription = if (item.folded) "Show linked tabs" else "Hide linked tabs" },
                     contentAlignment = Alignment.Center,
-                ) { Mark(Glyph.Down, 19.dp, if (item.selected) ink else colors.muted, Modifier.graphicsLayer { rotationZ = turn }) }
+                ) { Mark(Glyph.Down, 19.dp, if (item.here) colors.green else colors.muted, Modifier.graphicsLayer { rotationZ = turn }) }
             } else {
                 Spacer(Modifier.width(inset))
             }
             PageMark(chrome.browser.pictures, item)
-            if (row.waiting) Box(Modifier.padding(start = 11.dp).size(7.dp).background(colors.waiting, CircleShape))
             Text(
-                page.displayName, Modifier.weight(1f).padding(start = if (row.waiting) 7.dp else 11.dp, end = 4.dp), color = ink,
+                page.displayName, Modifier.weight(1f).padding(start = 11.dp, end = 4.dp), color = ink,
                 fontSize = 15.sp, fontWeight = if (item.selected) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (row.waiting) Box(Modifier.padding(end = 10.dp).size(6.dp).background(colors.waiting, CircleShape))
             if (row.pinned) Mark(
                 Glyph.Pin, 15.dp, if (item.selected) ink else colors.muted,
                 Modifier.padding(end = 2.dp).semantics { contentDescription = "Pinned" },
@@ -428,18 +404,68 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
                     item.count.toString(), Modifier.padding(start = 6.dp, end = 14.dp).semantics { contentDescription = pageCount(item.count) },
                     color = if (item.selected) ink else colors.muted, fontSize = 13.sp,
                 )
-            } else {
-                val quiet = if (item.selected) ink else colors.faint
-                if (item.whole && item.here && item.session == null) {
-                    MarkButton(
-                        Glyph.Plus, "New branch in ${item.group.tree.name}",
-                        { chrome.begin(StartRequest(StartMode.Branch, item.group.tree)) }, area = RowButtonArea, size = 20.dp, tint = quiet,
-                    )
-                }
-                MarkButton(Glyph.Close, "Close ${page.displayName}", { chrome.close(page.id) }, area = RowButtonArea, size = 18.dp, tint = quiet)
             }
         }
         PageMenu(chrome, item, sessions)
+    }
+}
+
+private fun Modifier.pageActions(chrome: Chrome, item: PaneItem.Page): Modifier {
+    val page = item.row.page
+    return clickable(onClickLabel = "Open", role = Role.Tab) { chrome.select(page.id) }.semantics {
+        selected = item.selected
+        if (item.row.waiting) stateDescription = "Not read yet"
+        customActions = listOf(
+            CustomAccessibilityAction("More") { chrome.pane.menu = item.key; true },
+            CustomAccessibilityAction("Close page") { chrome.close(page.id); true },
+        )
+    }
+}
+
+@Composable
+internal fun LinkedPreviews(chrome: Chrome, item: PaneItem.Previews, sessions: List<SessionName>) {
+    val colors = palette
+    val pictures = chrome.browser.pictures
+    val shape = RoundedCornerShape(9.dp)
+    Row(Modifier.fillMaxWidth().height(item.height.dp)) {
+        item.tiles.forEach { tile ->
+            val page = tile.row.page
+            key(tile.key) {
+                Box(Modifier.weight(1f).padding(horizontal = PREVIEW_SIDE.dp).held(chrome.pane, tile)) {
+                    if (chrome.pane.renaming == tile.key) {
+                        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                            NameField(chrome, tile.key, page.displayName, "Page name", FontWeight.Normal) {
+                                chrome.browser.arrange(PaneAction.RenameTab(page.id, it))
+                            }
+                        }
+                    } else Column(Modifier.fillMaxSize().clip(shape).pageActions(chrome, tile)) {
+                        val picture = tile.row.picture?.let { pictures.thumbnail(it) } ?: pictures.page(page.id)
+                        val frame = Modifier.fillMaxWidth().height(64.dp).clip(shape).background(colors.tile)
+                        Box(if (tile.selected) frame.border(2.dp, colors.green, shape) else frame, contentAlignment = Alignment.Center) {
+                            if (picture == null) PageIcon(pictures, page, 26.dp)
+                            else Image(picture.asImageBitmap(), null, Modifier.fillMaxSize(), Alignment.TopCenter, ContentScale.Crop)
+                            if (tile.row.waiting) Box(
+                                Modifier.align(Alignment.TopEnd).padding(4.dp).size(10.dp)
+                                    .background(colors.waiting, CircleShape).border(2.dp, colors.chrome, CircleShape),
+                            )
+                            if (tile.row.pinned) Mark(
+                                Glyph.Pin, 16.dp, colors.text, Modifier.align(Alignment.TopStart).padding(4.dp)
+                                    .background(colors.chrome, CircleShape).semantics { contentDescription = "Pinned" },
+                            )
+                        }
+                        LimitText(1.3f) {
+                            Text(
+                                page.displayName, Modifier.padding(top = 4.dp), color = if (tile.selected) colors.ink else colors.muted,
+                                fontSize = 12.sp, lineHeight = 16.sp, fontWeight = if (tile.selected) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    PageMenu(chrome, tile, sessions)
+                }
+            }
+        }
+        repeat(PREVIEW_COLUMNS - item.tiles.size) { Spacer(Modifier.weight(1f)) }
     }
 }
 
@@ -457,7 +483,7 @@ internal fun PageMark(pictures: MapPictures, item: PaneItem.Page, modifier: Modi
 @Composable
 internal fun BranchRow(chrome: Chrome, item: PaneItem.Branch) {
     val colors = palette
-    Box(Modifier.fillMaxWidth().height(item.height.dp).onTile(true, item.ends)) {
+    Box(Modifier.fillMaxWidth().height(item.height.dp).inSession(true)) {
         Row(
             Modifier.fillMaxWidth().height(PANE_ROW.dp).clip(RoundedCornerShape(13.dp))
                 .clickable(role = Role.Button) { chrome.begin(StartRequest(StartMode.Branch, item.tree)) }.padding(start = 38.dp),
@@ -473,7 +499,7 @@ internal fun BranchRow(chrome: Chrome, item: PaneItem.Branch) {
 @Composable
 internal fun DraftRow(chrome: Chrome, item: PaneItem.Draft) {
     val colors = palette
-    Box(Modifier.fillMaxWidth().height(item.height.dp).onTile(item.session != null, item.ends)) {
+    Box(Modifier.fillMaxWidth().height(item.height.dp).inSession(item.session != null)) {
         Row(
             Modifier.fillMaxWidth().height(PANE_ROW.dp).background(colors.active, RoundedCornerShape(13.dp)).padding(start = 39.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

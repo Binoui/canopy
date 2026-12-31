@@ -12,6 +12,7 @@ import uniffi.canopy_android.PaneAnchor
 import uniffi.canopy_android.PaneEntry
 import uniffi.canopy_android.PaneGap
 import uniffi.canopy_android.PaneSession
+import uniffi.canopy_android.SiteLink
 import uniffi.canopy_android.TabGroup
 import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TabRow
@@ -44,7 +45,13 @@ class PaneModelTest {
 
     @Test
     fun thePageBeingReadIsMarkedInItsTreeAndNowhereElse() {
-        val pages = paneItems(pane, page("a2"), tree("a")).filterIsInstance<PaneItem.Page>()
+        val pages = paneItems(pane, page("a2"), tree("a")).flatMap {
+            when (it) {
+                is PaneItem.Page -> listOf(it)
+                is PaneItem.Previews -> it.tiles
+                else -> emptyList()
+            }
+        }
         assertEquals(listOf("a2"), pages.filter { it.selected }.map { it.row.page.name })
         assertEquals(listOf("a1", "a2", "a3"), pages.filter { it.here }.map { it.row.page.name })
         assertEquals(listOf("a1", "b1", "c1", "d1"), pages.filter { it.whole }.map { it.row.page.name })
@@ -53,10 +60,23 @@ class PaneModelTest {
     @Test
     fun aFoldedTreeShowsThePageItWasLeftOnAndStandsForAllOfThem() {
         val entries = listOf(alone("a", "a1", "a2", "a3", folded = true, rest = "a2"))
-        val row = paneItems(entries, page("a3"), tree("a")).single() as PaneItem.Page
+        val row = paneItems(entries, page("b"), tree("b")).single() as PaneItem.Page
         assertEquals("a2", row.row.page.name)
         assertEquals(3, row.count)
+        assertFalse(row.selected)
+        assertEquals(Lifted.Tree(tree("a")), row.lifted)
+    }
+
+    @Test
+    fun aFoldedTreeTargetsTheFocusedSplitNoteEvenWhenTheWebPageIsAtRest() {
+        val group = group("a", "web", "note", folded = true, rest = "web")
+        val web = group.rows.first()
+        val note = group.rows.last().let { it.copy(page = it.page.copy(kind = TabKind.NOTE)) }
+        val entries = listOf(PaneEntry.Tree(group.copy(rows = listOf(web, note))))
+        val row = paneItems(entries, note.page.id, tree("a")).single() as PaneItem.Page
         assertTrue(row.selected)
+        assertEquals(note, row.row)
+        assertEquals("p:note", row.key)
         assertEquals(Lifted.Tree(tree("a")), row.lifted)
     }
 
@@ -69,7 +89,7 @@ class PaneModelTest {
     @Test
     fun aSessionEndsWithItsNewBranchRow() {
         val items = paneItems(pane, page("c1"), tree("c"))
-        assertEquals(listOf("p:a1", "p:a2", "p:a3", "s:trip", "p:b1", "p:b2", "p:c1", "b:trip", "e:trip", "p:d1"), keys(items))
+        assertEquals(listOf("p:a1", "tiles:p:a2", "s:trip", "p:b1", "tiles:p:b2", "p:c1", "b:trip", "e:trip", "p:d1"), keys(items))
         // The branch grows in the tree being read, or in the session's first.
         assertEquals(tree("c"), items.filterIsInstance<PaneItem.Branch>().single().tree.id)
         assertEquals(tree("b"), paneItems(pane, page("d1"), tree("d")).filterIsInstance<PaneItem.Branch>().single().tree.id)
@@ -101,9 +121,9 @@ class PaneModelTest {
         val alone = at(StartRequest(StartMode.Tree))
         assertEquals("draft", alone.last())
         val joining = at(StartRequest(StartMode.Tree, session = SessionName("trip", "Trip")))
-        assertEquals(listOf("p:c1", "draft", "b:trip", "e:trip"), joining.subList(6, 10))
+        assertEquals(listOf("p:c1", "draft", "b:trip", "e:trip"), joining.subList(5, 9))
         val branch = at(StartRequest(StartMode.Branch, TreeBadge(tree("a"), "Tree a", "", TabKind.WEB)))
-        assertEquals(listOf("p:a3", "draft", "s:trip"), branch.subList(2, 5))
+        assertEquals(listOf("tiles:p:a2", "draft", "s:trip"), branch.subList(1, 4))
         val session = paneItems(pane, null, null, draft = StartRequest(StartMode.Session, title = " "))
         assertEquals(listOf("s:new", "draft"), keys(session).takeLast(2))
         assertEquals("New session", (session[session.size - 2] as PaneItem.DraftFolder).title)
@@ -117,21 +137,40 @@ class PaneModelTest {
         assertEquals(1, items.count { it is PaneItem.Draft })
     }
 
-    // Where things are when all of [pane] shows: 2 above, 48 a row, 4 before a session's head and
-    // after its last row.
+    @Test
+    fun previewsWrapWithoutLosingSelectionOrMakingBlankCellsTouchable() {
+        val entries = listOf(alone("a", "root", "1", "2", "3", "4", "5", "6", "7"))
+        val items = paneItems(entries, page("7"), tree("a"))
+        val previews = items.filterIsInstance<PaneItem.Previews>()
+        assertEquals(3, previews.size)
+        assertEquals(listOf(false, false, true), previews.map { it.selected })
+        assertEquals(page("3"), previews.first().tileAt(260f, 316f)?.row?.page?.id)
+        assertEquals(page("7"), previews.last().tileAt(58f, 316f)?.row?.page?.id)
+        assertNull(previews.last().tileAt(158f, 316f))
+        val layout = PaneLayout(items)
+        assertEquals(242f, layout.top(3))
+        val last = Lifted.Tab(page("7"), tree("a"))
+        assertEquals(PaneAction.PlaceTab(page("7"), page("2"), true), layout.aim(last, 75f, x = 200f, width = 316f)?.action)
+        val first = Lifted.Tab(page("1"), tree("a"))
+        val end = layout.aim(first, 278f, x = 265f, width = 316f)
+        assertEquals(PaneAction.PlaceTab(page("1"), page("7"), true), end?.action)
+        assertEquals(242f, end?.top)
+        assertEquals(1, end?.column)
+    }
+
     private val layout = PaneLayout(paneItems(pane, page("a1"), tree("a")))
     private val head = 2f + 3 * 48 + 4
     private val b = head + 48
-    private val c = b + 2 * 48
+    private val c = b + 48 + 96
     private val branch = c + 48
     private val d = branch + 48 + 4 + 4
 
     @Test
     fun rowsAreWhereTheListDrawsThem() {
         assertEquals(2f, layout.top(0))
-        assertEquals(head - 4, layout.top(3))
-        assertEquals(b, layout.top(4))
-        assertEquals(d, layout.top(9))
+        assertEquals(head - 4, layout.top(2))
+        assertEquals(b, layout.top(3))
+        assertEquals(d, layout.top(8))
         assertEquals(d + 48, layout.top(99))
     }
 
@@ -200,7 +239,7 @@ class PaneModelTest {
     @Test
     fun aLinkedTabReordersInItsTreeBelowTheFirstPage() {
         val lifted = Lifted.Tab(page("a2"), tree("a"))
-        assertEquals(PaneAction.PlaceTab(page("a2"), page("a3"), true), aim(lifted, 2f + 125)?.action)
+        assertEquals(PaneAction.PlaceTab(page("a2"), page("a3"), true), layout.aim(lifted, 2f + 100, x = 178f, width = 316f)?.action)
         // Next to itself, or above the tree's first page, there is nothing to do.
         assertNull(aim(lifted, 2f + 60))
         assertNull(aim(lifted, 2f + 20))
@@ -228,5 +267,62 @@ class PaneModelTest {
     @Test
     fun anEmptyPaneTakesNothing() {
         assertNull(PaneLayout(emptyList()).aim(Lifted.Tree(tree("a")), 10f))
+    }
+
+    @Test
+    fun pinsFollowIdsAcrossFoldsAndRenamesWithoutChangingMembership() {
+        val entries = listOf(session("trip", group("a", "1", "2", folded = true), folded = true), alone("b", "3"))
+        val context = PaneContext(entries)
+        val session = ShelfPin.Session("trip", "Old title")
+        val tree = ShelfPin.Tree(tree("a"), "Old tree")
+        val site = checkNotNull(sitePin("https://www.example.org/start?q=1", tree.id))
+        val page = context.groups.first().rows.last().page
+        assertEquals("Session trip", context.title(session))
+        assertEquals("Tree a", context.title(tree))
+        assertTrue(context.active(session, tree.id, page))
+        assertEquals(PinAction.SavedAddress, context.action(site, tree.id, page, false, null))
+        assertEquals(PinAction.Resume, context.action(site, TreeId("b"), page, false, null))
+        assertEquals(PinAction.ShowMap, context.action(tree, tree.id, page, true, null))
+        assertEquals(PinAction.Return, context.action(tree, tree.id, page, true, tree.id))
+        assertEquals(PinAction.ShowMap, context.action(session, tree.id, page, true, tree.id))
+        assertEquals(PinAction.Return, context.action(session, tree.id, page, true, null))
+        assertFalse(context.active(site, TreeId("b"), page))
+        assertFalse(PaneContext(emptyList()).active(session, tree.id, page))
+        assertEquals("https://www.example.org/start?q=1", site.address)
+        assertNull(sitePin("https://user:password@example.org/", tree.id))
+        assertNull(sitePin("file:///data/example.org", tree.id))
+        val pins = listOf(site, session, tree)
+        val items = paneItems(entries, page.id, tree.id, pins = pins)
+        assertEquals(pins, items.filterIsInstance<PaneItem.Pins>().flatMap { it.pins })
+        assertEquals(paneItems(entries, page.id, tree.id), items.drop(2))
+        assertNull(PaneLayout(items).aim(Lifted.Tree(TreeId("b")), 22f))
+        val results = paneItems(entries, page.id, tree.id, finding = true, pins = pins)
+        assertEquals(3, results.filterIsInstance<PaneItem.Page>().size)
+        assertTrue(results.none { it is PaneItem.Pins || it is PaneItem.Previews })
+    }
+
+    @Test
+    fun splitNotesTrackMovedTabsAndDisappearWhenClosed() {
+        val group = group("a", "web", "note", folded = true)
+        val note = group.rows.last().page.copy(kind = TabKind.NOTE)
+        val rows = listOf(group.rows.first(), group.rows.last().copy(page = note))
+        val trip = session("trip", group.copy(rows = rows), folded = true)
+        assertEquals(OpenNote(note, tree("a")), PaneContext(listOf(trip)).notes.single())
+        val moved = PaneEntry.Tree(group("b", "root").copy(rows = rows))
+        assertEquals(OpenNote(note, tree("b")), PaneContext(listOf(moved)).notes.single())
+        assertTrue(PaneContext(listOf(alone("a", "web"))).notes.isEmpty())
+    }
+
+    @Test
+    fun aSiteCommitUpdatesOnlyTheOriginalPinEvenAfterRemovingAndRepinningTheSameAddress() {
+        val site = checkNotNull(sitePin("https://example.org/", tree("old")))
+        val other = checkNotNull(sitePin("https://other.example/", tree("other")))
+        val link = SiteLink(site.token, tree("opened"))
+        val updated = listOf(site, other).relinked(link)
+        assertEquals(listOf(site.copy(tree = tree("opened")), other), updated)
+        assertEquals(updated, updated.relinked(SiteLink(site.token, tree("stale"))))
+        assertEquals(listOf(other), listOf(other).relinked(link))
+        val replacement = checkNotNull(sitePin(site.address, site.tree))
+        assertEquals(listOf(replacement), listOf(replacement).relinked(link))
     }
 }

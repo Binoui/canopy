@@ -242,6 +242,12 @@ pub enum Input {
     CloseBranch {
         expected: VisitId,
     },
+    OpenSitePin {
+        token: u64,
+        tree: TreeId,
+        address: Url,
+        saved: bool,
+    },
     OpenPage(VisitId),
     SelectTab(VisitId),
     CloseTab(VisitId),
@@ -415,6 +421,13 @@ pub struct Update {
     pub engine: Vec<EngineEffect>,
     pub chrome: Vec<ChromeEffect>,
     pub frame: Option<Frame>,
+    pub site_link: Option<SiteLink>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SiteLink {
+    pub token: u64,
+    pub tree: TreeId,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -908,6 +921,14 @@ impl Views {
             Input::Retry { view, url } => self.retry(view, url, &mut update)?,
             Input::CloseBranch { expected } => self.close_branch(expected, &mut update)?,
             Input::Next { expected } => self.next(expected, &mut update)?,
+            Input::OpenSitePin {
+                token,
+                tree,
+                address,
+                saved,
+            } => {
+                self.open_site_pin(token, tree, address, saved, &mut update)?;
+            }
             Input::OpenPage(page) => {
                 self.open(page, &mut update)?;
                 update.chrome.push(ChromeEffect::Reading(page));
@@ -1087,12 +1108,12 @@ impl Views {
         Ok(())
     }
 
-    fn new_tree(&mut self, url: Url, update: &mut Update) -> Result<(), Error> {
+    fn new_tree(&mut self, url: Url, update: &mut Update) -> Result<ViewKey, Error> {
         let key = self.load(None, Arrival::Add, update, |browser, navigation| {
             browser.navigate(navigation, url, NavigationTarget::Root)
         })?;
         self.show(key, update);
-        Ok(())
+        Ok(key)
     }
 
     fn retry(&mut self, key: ViewKey, url: Url, update: &mut Update) -> Result<(), Error> {
@@ -1184,19 +1205,12 @@ impl Views {
         if is_native_page(&forest, page) {
             return self.open_native(page, step, arrival, update);
         }
-        let warm = self.views.iter().find(|(_, view)| {
-            view.page() == Some(page)
-                && !view.issued_pending()
-                && matches!(view.screen, Screen::Page)
+        let warm = self.views.iter().find_map(|(&key, view)| {
+            let document = view.warm_document().filter(|doc| doc.visit == page)?;
+            Some((key, &view.navigation, document))
         });
-        if let Some((&key, view)) = warm {
-            let document = view
-                .navigation
-                .current
-                .clone()
-                .expect("a warm view has a page");
-            self.browser
-                .select_document(&view.navigation, &document, step)?;
+        if let Some((key, navigation, document)) = warm {
+            self.browser.select_document(navigation, document, step)?;
             self.arrive(&forest, page, arrival);
             self.touch();
             self.show(key, update);
@@ -1491,7 +1505,9 @@ impl Views {
                     }
                 }
             }
-            LinkChoice::NewTree => self.new_tree(offer.url, update)?,
+            LinkChoice::NewTree => {
+                self.new_tree(offer.url, update)?;
+            }
         }
         Ok(())
     }
@@ -2160,6 +2176,7 @@ impl Views {
             self.browser
                 .title_for_document(&view.navigation, document, &title)?;
         }
+        let pin = view.site_pin.take();
         let continuation = view.path_continuation.take();
         if open_before.visit(page).is_some() && !open_before.is_drawn(page) {
             self.moved_places();
@@ -2168,6 +2185,17 @@ impl Views {
         }
         let forest = self.forest()?;
         self.arrive(&forest, page, arrival);
+        if let Some(pin) = pin.filter(|pin| pin.ticket == ticket) {
+            if forest
+                .visit(page)
+                .is_some_and(|visit| naming::site_key(&visit.url) == pin.site)
+            {
+                update.site_link = forest.tree_of(page).map(|tree| SiteLink {
+                    token: pin.token,
+                    tree,
+                });
+            }
+        }
         if let Some(home) = self.views.get_mut(&key).and_then(|view| view.home.take()) {
             self.settle_in(page, home)?;
         }

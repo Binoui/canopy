@@ -183,6 +183,13 @@ impl PaneAction {
 
 #[uniffi::export]
 impl MobileBrowser {
+    pub fn session_pin_tree(&self, session: String) -> Result<Option<TreeId>, BrowserError> {
+        Ok(self
+            .lock()?
+            .session_pin_tree(session_id(session)?)?
+            .map(Into::into))
+    }
+
     /// The side pane. Read it when showing it and again whenever `Frame.revision` moves.
     pub fn pane(&self, query: String) -> Result<Vec<PaneEntry>, BrowserError> {
         let entries = self.lock()?.pane(&query)?;

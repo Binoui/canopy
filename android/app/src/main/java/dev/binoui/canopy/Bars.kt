@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -26,7 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -47,8 +47,9 @@ import androidx.compose.ui.unit.sp
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.ViewAct
+import uniffi.canopy_android.siteIdentity
 
-internal val TopBarHeight = 56.dp
+internal val TopBarHeight = 50.dp
 internal val BottomBarHeight = 60.dp
 internal val BarButtonArea = DpSize(46.dp, 48.dp)
 
@@ -57,10 +58,7 @@ internal val BarButtonArea = DpSize(46.dp, 48.dp)
 internal fun TopBar(chrome: Chrome, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val colors = palette
     Row(
-        modifier.fillMaxWidth().height(TopBarHeight).background(colors.chrome).drawBehind {
-            val line = 1.dp.toPx()
-            drawLine(colors.line, Offset(0f, size.height - line / 2), Offset(size.width, size.height - line / 2), line)
-        }.padding(horizontal = 4.dp),
+        modifier.fillMaxWidth().height(TopBarHeight).background(colors.chrome).padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -93,6 +91,8 @@ internal fun TitleBar(chrome: Chrome, title: String, glyph: Glyph, label: String
 internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifier: Modifier = Modifier) {
     val colors = palette
     val native = showing.page?.takeIf { it.isNative }
+    val url = activePageUrl(showing)
+    val identity = remember(url) { siteIdentity(url) }
     val loading = showing.status is Status.Loading || progress in 1..99
     Box(modifier) {
         TopBar(chrome) {
@@ -101,22 +101,42 @@ internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifi
                 if (loading) MarkButton(Glyph.Close, "Stop", { chrome.act(ViewAct.Stop) }, area = BarButtonArea, size = 20.dp)
                 else MarkButton(Glyph.Reload, "Reload", { chrome.act(ViewAct.Reload) }, area = BarButtonArea, size = 20.dp)
             }
-            val address = Modifier.weight(1f).height(42.dp).clip(CircleShape).background(colors.tile)
+            val address = Modifier.weight(1f).fillMaxHeight()
             Row(
-                if (native != null) address.padding(horizontal = 14.dp)
+                if (native != null) address.padding(horizontal = 4.dp)
+                else if (chrome.split?.focus == Side.Note) address.clickable(onClickLabel = "Focus page", role = Role.Tab) {
+                    chrome.focusSide(Side.Page)
+                }.padding(horizontal = 4.dp)
                 else address.clickable(onClickLabel = "Edit address", role = Role.Button) { chrome.begin(StartRequest(StartMode.Edit)) }
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (native == null) Mark(Glyph.Site, 19.dp, colors.muted)
-                else PageIcon(chrome.browser.pictures, native, 20.dp)
+                if (native != null) PageIcon(chrome.browser.pictures, native, 20.dp)
+                else {
+                    val secure = showing.status == Status.Ready && showing.document != null && identity?.https == true
+                    Mark(if (secure) Glyph.Lock else Glyph.Site, 16.dp, colors.muted, Modifier.semantics {
+                        contentDescription = if (secure) "HTTPS" else "Site"
+                    })
+                }
                 Text(
-                    native?.displayName ?: shownHost(activePageUrl(showing)), color = colors.text, fontSize = 15.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    native?.displayName ?: shownHost(url, identity), color = colors.text, fontSize = 15.sp,
+                    maxLines = 1, overflow = if (native == null) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
                 )
             }
-            if (chrome.docked) MarkButton(Glyph.Plus, "New page", chrome::toggleStart, area = BarButtonArea, size = 24.dp)
+            showing.next?.let { next ->
+                Row(
+                    Modifier.widthIn(min = 48.dp).height(48.dp).clickable(role = Role.Button) { chrome.sheet = ChromeSheet.Queue }
+                        .semantics { contentDescription = "Waiting pages, ${next.waiting}" }.padding(horizontal = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PageIcon(chrome.browser.pictures, next.page, 19.dp)
+                    Text(next.waiting.toString(), color = colors.waiting, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (chrome.splitRoom && native == null && chrome.split == null) SplitButton(chrome)
+            if (chrome.docked && (chrome.split == null || chrome.paneHidden)) MarkButton(Glyph.Plus, "New page", chrome::toggleStart, area = BarButtonArea, size = 24.dp)
             MarkButton(Glyph.More, "Page menu", { chrome.sheet = ChromeSheet.PageMenu }, area = BarButtonArea)
         }
         val line = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp)
@@ -125,21 +145,15 @@ internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifi
     }
 }
 
-/** The map, a new page and the pane, under the thumb. */
 @Composable
 internal fun BottomBar(chrome: Chrome, place: Place, count: Int, canMap: Boolean, modifier: Modifier = Modifier) {
     val colors = palette
-    Row(
-        modifier.fillMaxWidth().height(BottomBarHeight).background(colors.chrome).drawBehind {
-            val line = 1.dp.toPx()
-            drawLine(colors.line, Offset(0f, line / 2), Offset(size.width, line / 2), line)
-        },
-    ) {
-        val mapped = place == Place.Map
-        BarButton(if (mapped) "Return to page" else "Map", mapped, chrome::toggleMap, enabled = canMap) { Mark(Glyph.Forest, 26.dp, it) }
+    Row(modifier.fillMaxWidth().height(BottomBarHeight).background(colors.chrome)) {
+        BarButton("Tabs and sessions, $count open", false, { chrome.openPane() }) { PaneMark(count, it) }
         val starting = chrome.start?.let { it.mode != StartMode.Edit } == true
         BarButton(if (starting) "Cancel new page" else "New page", starting, chrome::toggleStart) { Mark(Glyph.Plus, 29.dp, it) }
-        BarButton("Tabs and sessions, $count open", false, { chrome.openPane() }) { PaneMark(count, it) }
+        val mapped = place == Place.Map
+        BarButton(if (mapped) "Return to page" else "Map", mapped, chrome::toggleMap, enabled = canMap) { Mark(Glyph.Forest, 26.dp, it) }
     }
 }
 

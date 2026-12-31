@@ -225,6 +225,114 @@ impl Pane {
 }
 
 impl Views {
+    pub(super) fn open_site_pin(
+        &mut self,
+        token: u64,
+        tree: TreeId,
+        address: url::Url,
+        saved: bool,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let forest = self.forest()?;
+        if forest.tree(tree).is_none() {
+            self.open_pinned_root(token, address, update)?;
+            update.chrome.push(ChromeEffect::EnterPage);
+            return Ok(());
+        }
+        let site = naming::site_key(&address);
+        let live = self
+            .views
+            .values()
+            .filter_map(|view| view.warm_document())
+            .find(|doc| {
+                doc.page_url == address
+                    && forest.tree_of(doc.visit) == Some(tree)
+                    && forest.is_drawn(doc.visit)
+            });
+        if let Some(page) = live.filter(|_| saved).map(|doc| doc.visit) {
+            self.open(page, update)?;
+            update.chrome.push(ChromeEffect::Reading(page));
+            return Ok(());
+        }
+        let mut pages = forest
+            .session_pages(tree)
+            .map(|(page, _)| page)
+            .filter(|page| {
+                page.state == crate::browser::VisitState::Opened
+                    && page.dismissed_at.is_none()
+                    && forest.is_drawn(page.id)
+                    && naming::site_key(&page.url) == site
+                    && (!saved || page.url == address)
+            })
+            .map(|page| page.id)
+            .peekable();
+        let first = pages.peek().copied();
+        let page = self.browser.last_shown_among(pages)?.or(first);
+        let Some(page) = page else {
+            return self.navigate_address(
+                address,
+                AddressScope::Branch { tree, parent: None },
+                update,
+            );
+        };
+        if saved {
+            self.restore_into_tree(page, tree, update)?;
+        } else {
+            self.open(page, update)?;
+        }
+        update.chrome.push(ChromeEffect::Reading(page));
+        Ok(())
+    }
+
+    fn open_pinned_root(
+        &mut self,
+        token: u64,
+        address: url::Url,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        for (&key, view) in &mut self.views {
+            let Some(pin) = view.site_pin.as_ref().filter(|pin| pin.token == token) else {
+                continue;
+            };
+            if view.navigation.pending_ticket() == Some(pin.ticket)
+                && view.screen.failed().is_none()
+            {
+                self.show(key, update);
+                return Ok(());
+            }
+            view.site_pin = None;
+        }
+        let site = naming::site_key(&address).to_owned();
+        let key = self.new_tree(address, update)?;
+        let view = self.views.get_mut(&key).expect("loaded");
+        view.site_pin = Some(super::view::PendingSitePin {
+            ticket: view.navigation.pending_ticket().expect("requested root"),
+            token,
+            site,
+        });
+        Ok(())
+    }
+
+    pub fn session_pin_tree(&mut self, session: SessionId) -> Result<Option<TreeId>, Error> {
+        self.arranged()?;
+        let forest = self.all_forest()?;
+        let Some(group) = self.pane.saved.layout.session(session) else {
+            return Ok(None);
+        };
+        let members = group.trees.iter().filter_map(|&id| forest.tree(id));
+        let local = members
+            .clone()
+            .filter(|tree| tree.place.open_elsewhere().is_none());
+        let latest = self
+            .browser
+            .last_shown_among(local.map(|tree| tree.last_visit))?;
+        Ok(latest.and_then(|page| forest.tree_of(page)).or_else(|| {
+            members
+                .max_by_key(|tree| (tree.place.open_elsewhere().is_none(), tree.last_event_at))
+                .map(|tree| tree.id)
+        }))
+    }
+
     /// The open trees in the order of the pane. A query keeps the tabs that match it, and
     /// every tab of a tree or session whose name does.
     pub fn pane(&mut self, query: &str) -> Result<Vec<PaneEntry>, Error> {

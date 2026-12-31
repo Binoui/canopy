@@ -4,7 +4,7 @@ use crate::{
     address::{same_resource, web_url},
     browser::{
         policy::{self, BackEntry},
-        LoadTicket, Navigation, PendingTarget, VisitId,
+        Document, LoadTicket, Navigation, PendingTarget, VisitId,
     },
     forest::ForestProjection,
 };
@@ -18,6 +18,7 @@ use super::{
 pub(super) struct View {
     pub navigation: Navigation,
     pub tab_arrival: Option<(LoadTicket, Arrival)>,
+    pub site_pin: Option<PendingSitePin>,
     /// Where the tree this view starts belongs.
     pub home: Option<Home>,
     pub path: Path,
@@ -38,6 +39,12 @@ pub(super) struct View {
     pub path_continuation: Option<PathContinuation>,
     pub desktop: bool,
     pub shown_at: u64,
+}
+
+pub(super) struct PendingSitePin {
+    pub ticket: LoadTicket,
+    pub token: u64,
+    pub site: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,6 +110,13 @@ impl View {
             .current
             .as_ref()
             .map(|document| document.visit)
+    }
+
+    pub fn warm_document(&self) -> Option<&Document> {
+        self.navigation
+            .current
+            .as_ref()
+            .filter(|_| !self.issued_pending() && matches!(self.screen, Screen::Page))
     }
 
     pub fn pending_restore(&self) -> Option<VisitId> {

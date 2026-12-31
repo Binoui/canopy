@@ -84,6 +84,7 @@ import uniffi.canopy_android.FlowCard
 import uniffi.canopy_android.FlowMap
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.TabKind
+import uniffi.canopy_android.TreeId
 
 private const val CARD_WIDTH = 146f
 private const val CARD_HEIGHT = 104f
@@ -91,6 +92,13 @@ private const val ACROSS = CARD_WIDTH + 38f
 private const val DOWN = CARD_HEIGHT + 16f
 private const val MARGIN = 20f
 private const val CLOSEST = 2f
+
+internal fun FlowMap.scoped(only: TreeId?): FlowMap {
+    if (only != tree || session == null) return this
+    val inTree = cards.filter { it.tree == tree }
+    val start = inTree.minOfOrNull { it.row } ?: 0.0
+    return copy(session = null, cards = inTree.map { it.copy(row = it.row - start) })
+}
 
 /** The room a map is shown in, in pixels. */
 internal data class MapRoom(val width: Float, val height: Float, val density: Float)
@@ -346,7 +354,9 @@ private fun MapCard(card: FlowCard, pictures: MapPictures, modifier: Modifier, o
 internal fun MapHeader(chrome: Chrome, showing: Showing?, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val shown by chrome.browser.map.collectAsState()
-    val map = shown?.takeIf { it.tree == showing?.tree?.id }
+    val map = remember(shown, chrome.treeMap, showing?.tree?.id) {
+        shown?.takeIf { it.tree == showing?.tree?.id }?.scoped(chrome.treeMap)
+    }
     val room = chrome.mapRoom
     val placement = remember(map, room) { if (map == null || room == null) null else MapPlacement(map, room) }
     TopBar(chrome, modifier) {

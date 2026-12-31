@@ -1,14 +1,17 @@
 package dev.binoui.canopy
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -38,14 +41,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import uniffi.canopy_android.ActionSheet
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.LinkChoice
@@ -56,6 +59,7 @@ import uniffi.canopy_android.Queue
 import uniffi.canopy_android.QueueRow
 import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.siteIdentity
 
 internal sealed interface TreeActionOutcome {
     data class Send(val input: BrowserInput) : TreeActionOutcome
@@ -94,7 +98,7 @@ internal fun LinkSheet(chrome: Chrome, offer: LinkOffer, choose: (LinkChoice) ->
                 SiteIcon(chrome.browser.pictures, iconSite(offer.url).orEmpty(), 36.dp)
                 Column {
                     Text(
-                        offer.text.ifBlank { shownHost(offer.url) },
+                        offer.text.ifBlank { shownHost(offer.url, siteIdentity(offer.url)) },
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -255,82 +259,81 @@ internal fun RenameDialog(initialName: String, dismiss: () -> Unit, onSave: (Str
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun QueueSheet(
     queue: Queue?,
+    waiting: UInt,
     pictures: MapPictures,
     dismiss: () -> Unit,
     onOpen: (PageId) -> Unit,
     onQuick: (PageId, PageAct) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = dismiss) {
-        Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                Text("Waiting", style = MaterialTheme.typography.titleMedium)
-                queue?.tree?.name?.takeIf { it.isNotBlank() }?.let { treeName ->
-                    Text(
-                        treeName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            when {
-                queue == null -> Box(
-                    Modifier.fillMaxWidth().heightIn(min = 120.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
-                queue.rows.isEmpty() -> Box(
-                    Modifier.fillMaxWidth().heightIn(min = 96.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("No pages waiting in this tree.", color = colors.onSurfaceVariant)
-                }
-                else -> {
-                    val split = queue.below.toInt().coerceIn(0, queue.rows.size)
-                    val under = queue.rows.take(split)
-                    val elsewhere = queue.rows.drop(split)
-                    val showHeadings = under.isNotEmpty() && elsewhere.isNotEmpty()
-                    LazyColumn(
-                        Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (showHeadings) {
-                            item(key = "heading:under") {
-                                Text(
-                                    "Under this page",
-                                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.primary,
-                                )
+    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+            Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClick = dismiss))
+            Surface(
+                Modifier.safeDrawingPadding().padding(top = TopBarHeight, end = 12.dp, start = 12.dp, bottom = 12.dp)
+                    .widthIn(max = 320.dp).fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp), color = palette.menu, shadowElevation = 12.dp,
+            ) {
+                Column(Modifier.padding(6.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Waiting pages", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if (queue != null) Text(waiting.toString(), color = palette.waiting)
+                        MarkButton(Glyph.Close, "Close waiting pages", dismiss)
+                    }
+                    when {
+                        queue == null -> Box(
+                            Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                        queue.rows.isEmpty() -> Box(
+                            Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("No pages waiting in this tree.", color = colors.onSurfaceVariant)
+                        }
+                        else -> {
+                            val split = queue.below.toInt().coerceIn(0, queue.rows.size)
+                            val under = queue.rows.take(split)
+                            val elsewhere = queue.rows.drop(split)
+                            val showHeadings = under.isNotEmpty() && elsewhere.isNotEmpty()
+                            LazyColumn(
+                                Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (showHeadings) {
+                                    item(key = "heading:under") {
+                                        Text(
+                                            "Under this page",
+                                            Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
+                                items(under, key = { it.page.id.ulid }) { row ->
+                                    QueueRowItem(row, pictures, { onOpen(row.page.id) }, { onQuick(row.page.id, row.quick) })
+                                }
+                                if (showHeadings) {
+                                    item(key = "heading:elsewhere") {
+                                        Text(
+                                            "Elsewhere in this tree",
+                                            Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
+                                items(elsewhere, key = { it.page.id.ulid }) { row ->
+                                    QueueRowItem(row, pictures, { onOpen(row.page.id) }, { onQuick(row.page.id, row.quick) })
+                                }
                             }
-                        }
-                        items(under, key = { it.page.id.ulid }) { row ->
-                            QueueRowItem(row, pictures, { onOpen(row.page.id) }, { onQuick(row.page.id, row.quick) })
-                        }
-                        if (showHeadings) {
-                            item(key = "heading:elsewhere") {
-                                Text(
-                                    "Elsewhere in this tree",
-                                    Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.primary,
-                                )
-                            }
-                        }
-                        items(elsewhere, key = { it.page.id.ulid }) { row ->
-                            QueueRowItem(row, pictures, { onOpen(row.page.id) }, { onQuick(row.page.id, row.quick) })
                         }
                     }
                 }
@@ -352,7 +355,7 @@ private fun QueueRowItem(
     Surface(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-        color = colors.surfaceContainerLow,
+        color = palette.menu,
         contentColor = colors.onSurface,
         shape = RoundedCornerShape(14.dp),
     ) {
@@ -361,7 +364,7 @@ private fun QueueRowItem(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PageIcon(pictures, row.page, 32.dp)
+            PageIcon(pictures, row.page, 22.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -398,15 +401,7 @@ private fun QueueRowItem(
                     )
                 }
             }
-            TextButton(
-                onClick = onQuick,
-                modifier = Modifier.heightIn(min = 48.dp).semantics {
-                    contentDescription = "$quickLabel $pageLabel"
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp),
-            ) {
-                Text(quickLabel, maxLines = 1)
-            }
+            MarkButton(if (row.quick == PageAct.UNKEEP) Glyph.Pin else Glyph.Close, "$quickLabel $pageLabel", onQuick, size = 18.dp)
         }
     }
 }

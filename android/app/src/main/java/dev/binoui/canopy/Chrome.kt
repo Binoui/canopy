@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalFocusManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -86,6 +87,31 @@ internal class Chrome(
     paneHidden: MutableState<Boolean>,
 ) {
     val pane = PaneState()
+    var pageBounds = Rect.Zero
+    var splitRoom by mutableStateOf(false)
+    var split by mutableStateOf<NoteSplit?>(null)
+        private set
+
+    fun openBeside(page: PageId) {
+        if (!splitRoom || moving || showing?.page?.isNative != false) return
+        toPage()
+        closePane()
+        browser.stopFind()
+        split = NoteSplit(page, Side.Note)
+    }
+
+    fun focusSide(side: Side) {
+        val note = split ?: return
+        if (note.focus == side) return
+        focus.clearFocus()
+        split = note.copy(focus = side)
+    }
+
+    fun closeSplit() {
+        focus.clearFocus()
+        split = null
+    }
+
     val slide = PaneSlide(scope)
     val motion = ZoomMotion(scope)
 
@@ -104,6 +130,7 @@ internal class Chrome(
 
     /** The map as it was moved, or null while it still centres on the page being read. */
     var mapView by mutableStateOf<MapView?>(null)
+    var treeMap by mutableStateOf<TreeId?>(null)
     var mapRoom by mutableStateOf<MapRoom?>(null)
 
     var bookmarksQuery by mutableStateOf("")
@@ -174,6 +201,7 @@ internal class Chrome(
     /** Opens the New page screen. */
     fun begin(request: StartRequest) {
         if (moving) return
+        focusSide(Side.Page)
         browser.stopFind()
         snackbar.currentSnackbarData?.dismiss()
         sheet = null
@@ -191,10 +219,11 @@ internal class Chrome(
     }
 
     private fun toPage() {
+        focusSide(Side.Page)
         start = null
         history = false
         sheet = null
-        if (!moving) level = ZoomLevel.Page
+        if (!moving) arrive(ZoomLevel.Page)
     }
 
     /** Reads an open page. */
@@ -202,20 +231,64 @@ internal class Chrome(
         if (moving) return
         toPage()
         closePane()
+        if (split?.page == page && splitRoom) {
+            focusSide(Side.Note)
+            return
+        }
         if (!showing.standsAt(page)) browser.send(BrowserInput.SelectTab(page))
+    }
+
+    fun openPin(pin: ShelfPin, saved: Boolean = false) {
+        if (moving) return
+        val context = browser.pane.value?.full ?: return
+        val action = context.action(pin, showing?.tree?.id, showing?.page, place(showing) == Place.Map, treeMap)
+        closePane()
+        when (action) {
+            PinAction.Return -> return goTo(ZoomLevel.Page)
+            PinAction.ShowMap -> {
+                treeMap = (pin as? ShelfPin.Tree)?.id
+                mapView = null
+                return showMap()
+            }
+            PinAction.Resume, PinAction.SavedAddress -> Unit
+        }
+        scope.launch {
+            val input = when (pin) {
+                is ShelfPin.Tree -> BrowserInput.OpenTree(pin.id, null)
+                is ShelfPin.Session -> {
+                    val tree = browser.readWorkspace { sessionPinTree(pin.id) }
+                        .getOrElse { say(it.message ?: "Could not read the session."); return@launch }
+                    if (tree == null) {
+                        say("This session is no longer available.")
+                        return@launch
+                    }
+                    BrowserInput.OpenTree(tree, null)
+                }
+                is ShelfPin.Site -> BrowserInput.OpenSitePin(
+                    pin.token, pin.tree, pin.address, saved || action == PinAction.SavedAddress,
+                )
+            }
+            if (pin !in browser.shelf.pins) return@launch
+            browser.sendResult(input).getOrElse {
+                say(it.message ?: "This pin is no longer available.")
+                return@launch
+            }
+        }
     }
 
     fun showHistory() {
         if (moving) return
+        focusSide(Side.Page)
         browser.stopFind()
         start = null
-        level = ZoomLevel.Page
+        arrive(ZoomLevel.Page)
         history = true
         closePane()
     }
 
     fun showMap() {
         if (moving || showing?.tree == null) return
+        focusSide(Side.Page)
         browser.stopFind()
         val slides = slide.visible
         start = null
@@ -236,7 +309,7 @@ internal class Chrome(
     fun freeze(page: PageId? = null): Boolean {
         val room = mapRoom ?: return false
         val showing = showing ?: return false
-        val map = browser.map.value?.takeIf { it.tree == showing.tree?.id } ?: return false
+        val map = browser.map.value?.takeIf { it.tree == showing.tree?.id }?.scoped(treeMap) ?: return false
         val card = map.cards.find { if (page == null) it.here else it.visit == page } ?: return false
         val live = if (card.visit == showing.page?.id) browser.capturePage() else null
         val placement = MapPlacement(map, room)
@@ -258,7 +331,10 @@ internal class Chrome(
 
     fun arrive(level: ZoomLevel) {
         this.level = level
-        if (level == ZoomLevel.Page) mapView = null
+        if (level == ZoomLevel.Page) {
+            mapView = null
+            treeMap = null
+        }
     }
 
     fun goTo(target: ZoomLevel, page: PageId? = null, then: () -> Unit = {}) {
@@ -291,9 +367,18 @@ internal class Chrome(
         showing?.let { browser.send(BrowserInput.ViewAct(it.view, act)) }
     }
 
-    fun close(page: PageId) = browser.send(BrowserInput.CloseTab(page))
+    fun close(page: PageId) {
+        if (split?.page == page) {
+            browser.saveActiveNote()
+            closeSplit()
+        }
+        browser.send(BrowserInput.CloseTab(page))
+    }
 
-    fun closeTree(tree: TreeId) = browser.send(BrowserInput.TreeAct(tree, TreeAct.Settle))
+    fun closeTree(tree: TreeId) {
+        browser.saveActiveNote()
+        browser.send(BrowserInput.TreeAct(tree, TreeAct.Settle))
+    }
 
     fun pin(page: PageId, on: Boolean) = browser.send(BrowserInput.PageAct(page, if (on) PageAct.KEEP else PageAct.UNKEEP))
 
@@ -390,7 +475,7 @@ internal fun rememberChrome(browser: BrowserController): Chrome {
 internal enum class PopupBack { None, History, Close }
 
 internal enum class BackAction {
-    DismissSheet, PopupBack, ClosePopup, Wait, StopTyping, ClosePane, CancelStart, CloseFind, CloseHistory, ZoomToPage, PageBack,
+    DismissSheet, PopupBack, ClosePopup, Wait, StopTyping, ClosePane, CancelStart, CloseFind, CloseHistory, ZoomToPage, CloseSplit, PageBack,
 
     /** Nothing is left to go back from, so the system leaves the app. */
     Leave,
@@ -407,6 +492,7 @@ internal fun decideBack(
     paneLeaves: Boolean = false,
     starting: Boolean = false,
     findOpen: Boolean = false,
+    split: Boolean = false,
 ): BackAction = when {
     sheetOpen -> BackAction.DismissSheet
     popup == PopupBack.History -> BackAction.PopupBack
@@ -418,5 +504,6 @@ internal fun decideBack(
     place == Place.History -> BackAction.CloseHistory
     place == Place.Map -> BackAction.ZoomToPage
     findOpen -> BackAction.CloseFind
+    split -> BackAction.CloseSplit
     else -> BackAction.PageBack
 }

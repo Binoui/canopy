@@ -32,7 +32,13 @@ pub(super) fn both_paths() -> [Phone; 2] {
     [Phone::new(), Phone::listening()]
 }
 
-pub(super) fn commit_page(phone: &mut Phone, view: ViewKey, at: &str, nav: u64, page: u64) {
+pub(super) fn commit_page(
+    phone: &mut Phone,
+    view: ViewKey,
+    at: &str,
+    nav: u64,
+    page: u64,
+) -> Update {
     if phone.listener {
         phone.navigate(view, nav, at, DRIVER_LOAD);
         phone.complete(
@@ -42,9 +48,10 @@ pub(super) fn commit_page(phone: &mut Phone, view: ViewKey, at: &str, nav: u64, 
             DRIVER_LOAD,
             listener::committed(page),
             listener::Entry::Push,
-        );
+        )
     } else {
-        phone.load(view, at);
+        phone.start(view, at);
+        phone.history_push(view, at)
     }
 }
 

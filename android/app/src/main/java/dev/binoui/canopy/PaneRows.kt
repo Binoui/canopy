@@ -1,6 +1,5 @@
 package dev.binoui.canopy
 
-import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,13 +35,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -57,13 +52,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import uniffi.canopy_android.Showing
 
 /**
  * The rows of the pane. Holding one lifts it: let go for its menu, or take it to another tree,
  * session or place.
  */
 @Composable
-internal fun PaneRows(chrome: Chrome, items: List<PaneItem>, layout: PaneLayout, sessions: List<SessionName>) {
+internal fun PaneRows(chrome: Chrome, items: List<PaneItem>, layout: PaneLayout, context: PaneContext, showing: Showing?) {
+    val sessions = context.sessions.map { SessionName(it.id, it.title) }
     val pane = chrome.pane
     val list = pane.list
     val haptics = LocalHapticFeedback.current
@@ -72,10 +69,10 @@ internal fun PaneRows(chrome: Chrome, items: List<PaneItem>, layout: PaneLayout,
     val places by rememberUpdatedState(layout)
     fun aim(lift: Lift) {
         val top = pane.viewTop(places, density)
-        lift.aim(places, top + lift.at.y / density, top)
+        lift.aim(places, top, density, list.layoutInfo.viewportSize.width.toFloat())
     }
     Box(
-        Modifier.fillMaxSize().pointerInput(pane) {
+        Modifier.fillMaxSize().pointerInput(pane, density) {
             holdRows(
                 pane,
                 grip = { at -> pane.grip(rows, at / density, size.width / density) },
@@ -86,11 +83,13 @@ internal fun PaneRows(chrome: Chrome, items: List<PaneItem>, layout: PaneLayout,
         },
     ) {
         LazyColumn(
-            Modifier.fillMaxSize(), list, PaddingValues(start = 8.dp, top = PANE_TOP.dp, end = 8.dp, bottom = 12.dp),
+            Modifier.fillMaxSize(), list, PaddingValues(start = PANE_SIDE.dp, top = PANE_TOP.dp, end = PANE_SIDE.dp, bottom = 12.dp),
         ) {
             for (item in items) when (item) {
+                is PaneItem.Pins -> item(item.key, "pins") { ShelfRow(chrome, item, context, showing) }
                 is PaneItem.Folder -> stickyHeader(item.key, "folder") { Moving { FolderHead(chrome, item) } }
                 is PaneItem.End -> stickyHeader(item.key, "end") { Box(Modifier.height(item.height.dp)) }
+                is PaneItem.Previews -> item(item.key, "previews") { Moving { LinkedPreviews(chrome, item, sessions) } }
                 is PaneItem.Page -> item(item.key, "page") { Moving { PageRow(chrome, item, sessions) } }
                 is PaneItem.Branch -> item(item.key, "branch") { Moving { BranchRow(chrome, item) } }
                 is PaneItem.Draft -> item(item.key, "draft") { Moving { DraftRow(chrome, item) } }
@@ -137,12 +136,12 @@ private fun PaneState.grip(items: List<PaneItem>, at: Offset, width: Float): Pan
     val under = view.visibleItemsInfo.filter { y >= it.offset && y < it.offset + it.size }.mapNotNull { items.getOrNull(it.index) }
     // The head of a session lies over the rows it hides.
     return when (val item = under.find { it is PaneItem.Folder } ?: under.firstOrNull()) {
+        is PaneItem.Previews -> item.tileAt(at.x, width)
         is PaneItem.Folder -> item.takeIf { at.x < width - 52f }
         is PaneItem.Page -> {
             val side = if (item.session == null) 8f else 12f
             val arrow = if (item.whole && item.count > 1) 38f else 0f
-            val buttons = if (item.folded) 0f else if (item.whole && item.here && item.session == null) 76f else 38f
-            item.takeIf { at.x > side + arrow && at.x < width - side - buttons }
+            item.takeIf { at.x > side + arrow && at.x < width - side }
         }
         else -> null
     }
@@ -216,7 +215,11 @@ private fun DropCue(drop: Drop, viewTop: () -> Float) {
         Modifier.fillMaxSize().clipToBounds().drawBehind {
             val top = (drop.top - viewTop()) * density
             val bottom = drop.bottom
-            if (bottom == null) {
+            if (drop.column != null) {
+                val side = PANE_SIDE.dp.toPx()
+                val x = side + (size.width - 2 * side) * drop.column / PREVIEW_COLUMNS
+                drawLine(colors.green, Offset(x, top), Offset(x, top + 80.dp.toPx()), 3.dp.toPx(), StrokeCap.Round)
+            } else if (bottom == null) {
                 val left = (14f + drop.inset).dp.toPx()
                 drawLine(colors.green, Offset(left, top), Offset(size.width - left, top), 3.dp.toPx(), StrokeCap.Round)
                 drawCircle(colors.green, 4.5.dp.toPx(), Offset(left, top))
@@ -273,13 +276,7 @@ private fun Chip(pictures: MapPictures, lift: Lift) {
     }
 }
 
-private val Leaf by lazy(LazyThreadSafetyMode.NONE) { PathParser().parsePathString("M0 5Q2 -1 9 0Q7 6 0 5").toPath() }
-
-/**
- * Draws the lines from a tree's first tab to its linked ones. The way to the page being read is
- * green and ends in a leaf. It grows with [grown], in milliseconds.
- */
-internal fun Modifier.guides(item: PaneItem.Page, colors: Palette, grown: () -> Float): Modifier = drawWithCache {
+internal fun Modifier.guides(item: PaneItem.Page, colors: Palette): Modifier = drawWithCache {
     val index = item.index
     val last = index == item.count - 1
     val leaf = index > 0 && index == item.at
@@ -294,29 +291,10 @@ internal fun Modifier.guides(item: PaneItem.Page, colors: Palette, grown: () -> 
         lineTo(if (leaf) 37f else 42f, 24f)
     }
     onDrawBehind {
-        val lit = index < item.at
-        val time = if (lit || leaf) grown() - 52f * index else 0f
         scale(density, Offset.Zero) {
-            if (!last) guide(stem, colors, lit, time)
-            if (index > 0) guide(elbow, colors, leaf, time)
-            if (leaf) {
-                val size = Settle.transform(((time - 260f) / 340f).coerceIn(0f, 1f))
-                withTransform({
-                    translate(36.5f, 17.5f)
-                    scale(1.45f, 1.45f, Offset.Zero)
-                    scale(size, size, Offset(0f, 5f))
-                    rotate(35f * (1f - size), Offset(0f, 5f))
-                }) { drawPath(Leaf, colors.green) }
-            }
+            val stroke = Stroke(1.5f, cap = StrokeCap.Round)
+            if (!last) drawPath(stem, if (index < item.at) colors.green else colors.guide, style = stroke)
+            if (index > 0) drawPath(elbow, if (leaf) colors.green else colors.guide, style = stroke)
         }
     }
-}
-
-private fun DrawScope.guide(path: Path, colors: Palette, lit: Boolean, time: Float) {
-    val drawn = if (lit) EaseOut.transform(((time - 90f) / 260f).coerceIn(0f, 1f)) else 1f
-    if (drawn == 0f) return
-    // Longer than any of the lines, so that sliding it uncovers one from its start.
-    val growing = if (drawn < 1f) PathEffect.dashPathEffect(floatArrayOf(80f, 80f), 80f * (1f - drawn)) else null
-    val stroke = Stroke(if (lit) 2.1f else 1.4f, cap = StrokeCap.Round, pathEffect = growing)
-    drawPath(path, if (lit) colors.green else colors.guide, style = stroke)
 }

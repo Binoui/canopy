@@ -57,6 +57,15 @@ class BackDispatchTest {
     }
 
     @Test
+    fun backClosesTheSplitAfterOverlaysButBeforeLeavingThePage() {
+        assertEquals(BackAction.CloseSplit, decideBack(Place.Page, split = true))
+        assertEquals(BackAction.CloseFind, decideBack(Place.Page, findOpen = true, split = true))
+        assertEquals(BackAction.ZoomToPage, decideBack(Place.Map, split = true))
+        assertEquals(BackAction.ClosePopup, decideBack(Place.Page, popup = PopupBack.Close, split = true))
+        assertEquals(BackAction.DismissSheet, decideBack(Place.Page, sheetOpen = true, split = true))
+    }
+
+    @Test
     fun withNothingOpenBackLeavesTheApp() {
         assertEquals(BackAction.Leave, decideBack(Place.NewPage))
     }

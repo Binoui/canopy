@@ -75,4 +75,16 @@ class MapPlacementTest {
         assertEquals(2, noteLines(1.5f, closed = false))
         assertEquals(1, noteLines(1.5f, closed = true))
     }
+
+    @Test
+    fun aTreePinFitsJustItsOwnCardsWhileTheSessionKeepsTheWholeMap() {
+        val other = card("other", 0, 0.0).copy(tree = TreeId("other"))
+        val session = FlowMap(TreeId("t"), "Trip", listOf(other, card("root", 0, 8.0), card("here", 1, 9.0, true)))
+        val tree = session.scoped(TreeId("t"))
+        assertEquals(listOf("root", "here"), tree.cards.map { it.label })
+        assertEquals(listOf(0.0, 1.0), tree.cards.map { it.row })
+        assertEquals(null, tree.session)
+        assertEquals(3, session.scoped(null).cards.size)
+        assertEquals("Trip", session.session)
+    }
 }
