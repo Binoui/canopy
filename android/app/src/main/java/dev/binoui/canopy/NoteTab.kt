@@ -113,7 +113,10 @@ internal fun NoteTab(chrome: Chrome, page: PageId, tree: TreeId, revision: ULong
             .onSuccess(draft::refresh)
             .onFailure { draft.error = it.message ?: "Could not read the note." }
     }
-    DisposableEffect(draft) { onDispose { browser.leaveNote(draft) } }
+    DisposableEffect(draft) {
+        browser.enterNote(draft)
+        onDispose { browser.leaveNote(draft) }
+    }
     LaunchedEffect(draft.text, draft.pending) {
         if (draft.dirty && !draft.pending && draft.error == null) {
             delay(350)

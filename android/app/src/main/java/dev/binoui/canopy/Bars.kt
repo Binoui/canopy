@@ -90,6 +90,7 @@ internal fun TitleBar(chrome: Chrome, title: String, glyph: Glyph, label: String
 internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifier: Modifier = Modifier) {
     val colors = palette
     val native = showing.page?.takeIf { it.isNative }
+    val url = activePageUrl(showing)
     val loading = showing.status is Status.Loading || progress in 1..99
     Box(modifier) {
         TopBar(chrome) {
@@ -101,6 +102,9 @@ internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifi
             val address = Modifier.weight(1f).fillMaxHeight()
             Row(
                 if (native != null) address.padding(horizontal = 4.dp)
+                else if (chrome.split?.focus == Side.Note) address.clickable(onClickLabel = "Focus page", role = Role.Tab) {
+                    chrome.focusSide(Side.Page)
+                }.padding(horizontal = 4.dp)
                 else address.clickable(onClickLabel = "Edit address", role = Role.Button) { chrome.begin(StartRequest(StartMode.Edit)) }
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -109,11 +113,13 @@ internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifi
                 if (native != null) PageIcon(chrome.browser.pictures, native, 20.dp)
                 else {
                     val secure = showing.status == Status.Ready && showing.document != null &&
-                        activePageUrl(showing).startsWith("https://", ignoreCase = true)
-                    Mark(if (secure) Glyph.Lock else Glyph.Site, 16.dp, colors.muted)
+                        url.startsWith("https://", ignoreCase = true)
+                    Mark(if (secure) Glyph.Lock else Glyph.Site, 16.dp, colors.muted, Modifier.semantics {
+                        contentDescription = if (secure) "HTTPS" else "Site"
+                    })
                 }
                 Text(
-                    native?.displayName ?: shownHost(activePageUrl(showing)), color = colors.text, fontSize = 15.sp,
+                    native?.displayName ?: remember(url) { shownHost(url) }, color = colors.text, fontSize = 15.sp,
                     maxLines = 1, overflow = if (native == null) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
                 )
             }
@@ -128,7 +134,8 @@ internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifi
                     Text(next.waiting.toString(), color = colors.waiting, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
-            if (chrome.docked) MarkButton(Glyph.Plus, "New page", chrome::toggleStart, area = BarButtonArea, size = 24.dp)
+            if (chrome.splitRoom && native == null && chrome.split == null) SplitButton(chrome)
+            if (chrome.docked && (chrome.split == null || chrome.paneHidden)) MarkButton(Glyph.Plus, "New page", chrome::toggleStart, area = BarButtonArea, size = 24.dp)
             MarkButton(Glyph.More, "Page menu", { chrome.sheet = ChromeSheet.PageMenu }, area = BarButtonArea)
         }
         val line = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp)

@@ -286,4 +286,16 @@ class PaneModelTest {
         assertEquals(3, results.filterIsInstance<PaneItem.Page>().size)
         assertTrue(results.none { it is PaneItem.Pins || it is PaneItem.Previews })
     }
+
+    @Test
+    fun splitNotesTrackMovedTabsAndDisappearWhenClosed() {
+        val group = group("a", "web", "note", folded = true)
+        val note = group.rows.last().page.copy(kind = TabKind.NOTE)
+        val rows = listOf(group.rows.first(), group.rows.last().copy(page = note))
+        val trip = session("trip", group.copy(rows = rows), folded = true)
+        assertEquals(OpenNote(note, tree("a")), PaneContext(listOf(trip)).notes.single())
+        val moved = PaneEntry.Tree(group("b", "root").copy(rows = rows))
+        assertEquals(OpenNote(note, tree("b")), PaneContext(listOf(moved)).notes.single())
+        assertTrue(PaneContext(listOf(alone("a", "web"))).notes.isEmpty())
+    }
 }

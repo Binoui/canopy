@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalFocusManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -88,6 +89,31 @@ internal class Chrome(
     paneHidden: MutableState<Boolean>,
 ) {
     val pane = PaneState()
+    var pageBounds = Rect.Zero
+    var splitRoom by mutableStateOf(false)
+    var split by mutableStateOf<NoteSplit?>(null)
+        private set
+
+    fun openBeside(page: PageId) {
+        if (!splitRoom || moving || showing?.page?.isNative != false) return
+        toPage()
+        closePane()
+        browser.stopFind()
+        split = NoteSplit(page, Side.Note)
+    }
+
+    fun focusSide(side: Side) {
+        val note = split ?: return
+        if (note.focus == side) return
+        focus.clearFocus()
+        split = note.copy(focus = side)
+    }
+
+    fun closeSplit() {
+        focus.clearFocus()
+        split = null
+    }
+
     val slide = PaneSlide(scope)
     val motion = ZoomMotion(scope)
 
@@ -178,6 +204,7 @@ internal class Chrome(
     /** Opens the New page screen. */
     fun begin(request: StartRequest) {
         if (moving) return
+        focusSide(Side.Page)
         browser.stopFind()
         snackbar.currentSnackbarData?.dismiss()
         sheet = null
@@ -195,6 +222,7 @@ internal class Chrome(
     }
 
     private fun toPage() {
+        focusSide(Side.Page)
         start = null
         history = false
         sheet = null
@@ -206,6 +234,10 @@ internal class Chrome(
         if (moving) return
         toPage()
         closePane()
+        if (split?.page == page && splitRoom) {
+            focusSide(Side.Note)
+            return
+        }
         if (!showing.standsAt(page)) browser.send(BrowserInput.SelectTab(page))
     }
 
@@ -273,6 +305,7 @@ internal class Chrome(
 
     fun showHistory() {
         if (moving) return
+        focusSide(Side.Page)
         browser.stopFind()
         start = null
         arrive(ZoomLevel.Page)
@@ -282,6 +315,7 @@ internal class Chrome(
 
     fun showMap() {
         if (moving || showing?.tree == null) return
+        focusSide(Side.Page)
         browser.stopFind()
         val slides = slide.visible
         start = null
@@ -360,9 +394,18 @@ internal class Chrome(
         showing?.let { browser.send(BrowserInput.ViewAct(it.view, act)) }
     }
 
-    fun close(page: PageId) = browser.send(BrowserInput.CloseTab(page))
+    fun close(page: PageId) {
+        if (split?.page == page) {
+            browser.saveActiveNote()
+            closeSplit()
+        }
+        browser.send(BrowserInput.CloseTab(page))
+    }
 
-    fun closeTree(tree: TreeId) = browser.send(BrowserInput.TreeAct(tree, TreeAct.Settle))
+    fun closeTree(tree: TreeId) {
+        browser.saveActiveNote()
+        browser.send(BrowserInput.TreeAct(tree, TreeAct.Settle))
+    }
 
     fun pin(page: PageId, on: Boolean) = browser.send(BrowserInput.PageAct(page, if (on) PageAct.KEEP else PageAct.UNKEEP))
 
@@ -459,7 +502,7 @@ internal fun rememberChrome(browser: BrowserController): Chrome {
 internal enum class PopupBack { None, History, Close }
 
 internal enum class BackAction {
-    DismissSheet, PopupBack, ClosePopup, Wait, StopTyping, ClosePane, CancelStart, CloseFind, CloseHistory, ZoomToPage, PageBack,
+    DismissSheet, PopupBack, ClosePopup, Wait, StopTyping, ClosePane, CancelStart, CloseFind, CloseHistory, ZoomToPage, CloseSplit, PageBack,
 
     /** Nothing is left to go back from, so the system leaves the app. */
     Leave,
@@ -476,6 +519,7 @@ internal fun decideBack(
     paneLeaves: Boolean = false,
     starting: Boolean = false,
     findOpen: Boolean = false,
+    split: Boolean = false,
 ): BackAction = when {
     sheetOpen -> BackAction.DismissSheet
     popup == PopupBack.History -> BackAction.PopupBack
@@ -487,5 +531,6 @@ internal fun decideBack(
     place == Place.History -> BackAction.CloseHistory
     place == Place.Map -> BackAction.ZoomToPage
     findOpen -> BackAction.CloseFind
+    split -> BackAction.CloseSplit
     else -> BackAction.PageBack
 }

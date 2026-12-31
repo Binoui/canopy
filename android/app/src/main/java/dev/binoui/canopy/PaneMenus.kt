@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import uniffi.canopy_android.PaneAction
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.WorkspaceAction
 
 /** What can be done with a page, or with the whole tree its first page stands for. */
@@ -59,6 +60,9 @@ internal fun PageMenu(chrome: Chrome, item: PaneItem.Page, sessions: List<Sessio
             }
         }
         MenuLine()
+        if (page.kind == TabKind.NOTE && chrome.splitRoom && chrome.showing?.page?.isNative == false) {
+            MenuItem(Glyph.Column, "Open beside page") { dismiss(); chrome.openBeside(page.id) }
+        }
         sitePin(page.url, tree.id)?.let { ShelfAction(chrome, it, dismiss) }
         ShelfAction(chrome, ShelfPin.Tree(tree.id, tree.name), dismiss)
         if (item.whole) {

@@ -131,12 +131,15 @@ private val RowButtonArea = DpSize(38.dp, 48.dp)
 internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short: Boolean) {
     val pane = chrome.pane
     val found by chrome.browser.pane.collectAsState()
-    val finding = found?.query?.isNotBlank() == true
+    val finding = pane.finding != null || found?.query?.isNotBlank() == true
     val draft = chrome.start?.takeIf { docked && it.mode != StartMode.Edit }
-    val page = showing?.here?.takeIf { draft == null }
+    val note = chrome.split?.takeIf { it.focus == Side.Note && chrome.place(showing) == Place.Page }
+        ?.let { split -> found?.full?.notes?.find { it.page.id == split.page } }
+    val page = (note?.page?.id ?: showing?.here).takeIf { draft == null }
+    val tree = note?.tree ?: showing?.tree?.id
     val pins = chrome.browser.shelf.pins
-    val items = remember(found, page, showing?.tree?.id, draft, pins) {
-        found?.let { paneItems(it.entries, page, showing?.tree?.id, finding, draft, pins) }
+    val items = remember(found, page, tree, draft, pins, finding) {
+        found?.let { paneItems(it.entries, page, tree, finding, draft, pins) }
     }
     val layout = remember(items) { PaneLayout(items.orEmpty()) }
     val density = LocalDensity.current
@@ -158,7 +161,7 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short:
             else -> false
         }
     }
-    LaunchedEffect(chrome.slide.visible, current) {
+    LaunchedEffect(chrome.slide.visible, items == null) {
         if (!chrome.slide.visible || items == null || pane.typing || pane.lift != null) return@LaunchedEffect
         val view = with(density) { pane.list.layoutInfo.viewportSize.height.toDp().value }
         if (current >= 0 && layout.top(current) > view - 100f) {

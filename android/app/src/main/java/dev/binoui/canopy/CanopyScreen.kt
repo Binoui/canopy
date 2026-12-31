@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -59,6 +61,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -150,6 +154,17 @@ private fun Shell(chrome: Chrome, frame: Frame?, theme: ThemeMode, pages: PullTo
         // A camera at the side of the window takes nothing from what is in the pane.
         val camera = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues().calculateStartPadding(LocalLayoutDirection.current)
         val wide = if (docked) 280.dp + camera else minOf(room.width - 50.dp, 332.dp + camera)
+        val edge = WindowInsets.safeDrawing.asPaddingValues().calculateEndPadding(LocalLayoutDirection.current)
+        val available = room.width - edge - if (docked && !chrome.paneHidden) wide else camera
+        val splitRoom = docked && available >= 660.dp
+        SideEffect { chrome.splitRoom = splitRoom }
+        val pane by browser.pane.collectAsState()
+        val split = chrome.split
+        val note = pane?.full?.notes?.find { it.page.id == split?.page }
+        val paired = splitRoom && note != null && showing?.page?.isNative != true
+        LaunchedEffect(split?.page, paired, pane == null) {
+            if (split != null && !paired && pane != null) chrome.closeSplit()
+        }
         PaneHost(
             chrome.slide, wide, docked, chrome.paneHidden, chrome::closePane,
             pane = { SidePane(chrome, showing, docked, short = room.height < 480.dp) },
@@ -157,58 +172,65 @@ private fun Shell(chrome: Chrome, frame: Frame?, theme: ThemeMode, pages: PullTo
             val sides = if (docked && !chrome.paneHidden) WindowInsetsSides.End else WindowInsetsSides.Horizontal
             // What is typed in the pane has nothing to do with the page.
             val insets = if (chrome.slide.visible) WindowInsets.systemBars.union(WindowInsets.displayCutout) else WindowInsets.safeDrawing
-            Column(Modifier.fillMaxSize().background(palette.chrome).windowInsetsPadding(insets.only(sides + WindowInsetsSides.Vertical))) {
-                Header(chrome, place, showing, engine.progress)
-                val density = LocalDensity.current.density
-                Box(
-                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = if (docked) 10.dp else 0.dp)
-                        .clip(RoundedCornerShape(14.dp)).background(palette.bg)
-                        .onSizeChanged { chrome.mapRoom = MapRoom(it.width.toFloat(), it.height.toFloat(), density) },
-                ) {
-                    Page(chrome, frame, place, pages)
-                    when (place) {
-                        Place.Page, Place.Map -> Unit
-                        Place.History -> HistoryScreen(chrome, lasting(panel as? PanelData.History), historyQuery, {
-                            historyQuery = it
-                            historyLimit = HISTORY_PAGE
-                        }) { historyLimit += HISTORY_PAGE }
-                        Place.NewPage -> if (frame == null) Starting(browser)
-                        else NewPage(chrome, lasting((panel as? PanelData.Start)?.data), showing, frame.revision)
+            Row(Modifier.fillMaxSize().background(palette.chrome).windowInsetsPadding(insets.only(sides + WindowInsetsSides.Vertical))) {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Box(Modifier.activeHeader(paired && split?.focus == Side.Page)) {
+                        Header(chrome, place, showing, engine.progress)
+                    }
+                    val density = LocalDensity.current.density
+                    Box(
+                        Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = if (docked) 10.dp else 0.dp)
+                            .clip(RoundedCornerShape(14.dp)).background(palette.bg)
+                            .onGloballyPositioned { chrome.pageBounds = it.boundsInWindow() }
+                            .focusSideOnTouch(chrome, Side.Page)
+                            .onSizeChanged { chrome.mapRoom = MapRoom(it.width.toFloat(), it.height.toFloat(), density) },
+                    ) {
+                        Page(chrome, frame, place, pages)
+                        when (place) {
+                            Place.Page, Place.Map -> Unit
+                            Place.History -> HistoryScreen(chrome, lasting(panel as? PanelData.History), historyQuery, {
+                                historyQuery = it
+                                historyLimit = HISTORY_PAGE
+                            }) { historyLimit += HISTORY_PAGE }
+                            Place.NewPage -> if (frame == null) Starting(browser)
+                            else NewPage(chrome, lasting((panel as? PanelData.Start)?.data), showing, frame.revision)
+                        }
+                    }
+                    val reading = place == Place.Page && !chrome.moving
+                    val find = engine.find
+                    if (reading && find != null) FindBar(
+                        state = find,
+                        onQueryChange = browser::find,
+                        onPrevious = { browser.findNext(false) },
+                        onNext = { browser.findNext(true) },
+                        onClose = browser::stopFind,
+                    )
+                    if (reading && engine.popup == null) {
+                        val handedOffSave by browser.passwords.handedOffSave.collectAsState()
+                        AutofillBar(
+                            surfaceState = engine.activeSurfaceId?.let { logins[it] },
+                            handedOffSave = handedOffSave,
+                            onPickLogin = browser.passwords::pickLogin,
+                            onAnswerSave = browser.passwords::answerSave,
+                        )
+                    }
+                    if (!docked && (chrome.slide.visible || !WindowInsets.isImeVisible)) {
+                        val motion = chrome.motion
+                        val heading by remember(place) {
+                            derivedStateOf { if (!chrome.moving) place else if (motion.position > .5f) Place.Map else Place.Page }
+                        }
+                        val free = !chrome.slide.visible && idle(chrome, engine) && (place == Place.Page || place == Place.Map)
+                        val gestures = rememberUpdatedState(chrome.zooms(free))
+                        BottomBar(
+                            chrome, heading, frame?.openTabs?.toInt() ?: 0, canMap = showing?.tree != null,
+                            Modifier.dragZoom { gestures.value }.slidesPane(chrome.slide, with(LocalDensity.current) { wide.toPx() }, true),
+                        )
                     }
                 }
-                val reading = place == Place.Page && !chrome.moving
-                val find = engine.find
-                if (reading && find != null) FindBar(
-                    state = find,
-                    onQueryChange = browser::find,
-                    onPrevious = { browser.findNext(false) },
-                    onNext = { browser.findNext(true) },
-                    onClose = browser::stopFind,
-                )
-                if (reading && engine.popup == null) {
-                    val handedOffSave by browser.passwords.handedOffSave.collectAsState()
-                    AutofillBar(
-                        surfaceState = engine.activeSurfaceId?.let { logins[it] },
-                        handedOffSave = handedOffSave,
-                        onPickLogin = browser.passwords::pickLogin,
-                        onAnswerSave = browser.passwords::answerSave,
-                    )
-                }
-                if (!docked && (chrome.slide.visible || !WindowInsets.isImeVisible)) {
-                    val motion = chrome.motion
-                    val heading by remember(place) {
-                        derivedStateOf { if (!chrome.moving) place else if (motion.position > .5f) Place.Map else Place.Page }
-                    }
-                    val free = !chrome.slide.visible && idle(chrome, engine) && (place == Place.Page || place == Place.Map)
-                    val gestures = rememberUpdatedState(chrome.zooms(free))
-                    BottomBar(
-                        chrome, heading, frame?.openTabs?.toInt() ?: 0, canMap = showing?.tree != null,
-                        Modifier.dragZoom { gestures.value }.slidesPane(chrome.slide, with(LocalDensity.current) { wide.toPx() }, true),
-                    )
-                }
+                if (paired && frame != null) NoteBeside(chrome, note, frame.revision)
             }
         }
-        Snacks(chrome, docked, wide, overKit = place == Place.Page && showing?.page?.isNative == true)
+        Snacks(chrome, docked, wide, overKit = paired || place == Place.Page && showing?.page?.isNative == true)
     }
     engine.popup?.let { popup ->
         Box(Modifier.fillMaxSize().background(palette.chrome).safeDrawingPadding()) {
@@ -294,6 +316,7 @@ private fun BackRules(chrome: Chrome, place: Place, engine: EngineChrome) {
         paneLeaves = chrome.leaves,
         starting = chrome.start != null,
         findOpen = engine.find != null,
+        split = chrome.split != null,
     )
     BackHandler(enabled = action != BackAction.Leave) {
         when (action) {
@@ -310,6 +333,7 @@ private fun BackRules(chrome: Chrome, place: Place, engine: EngineChrome) {
             BackAction.CloseFind -> browser.stopFind()
             BackAction.CloseHistory -> chrome.history = false
             BackAction.ZoomToPage -> chrome.goTo(ZoomLevel.Page)
+            BackAction.CloseSplit -> chrome.closeSplit()
             BackAction.PageBack -> chrome.back(system = true)
             BackAction.Wait, BackAction.Leave -> Unit
         }
@@ -454,7 +478,7 @@ private fun PinchToMap(chrome: Chrome, pinch: (PinchZoom?) -> Unit) {
     val gestures = rememberUpdatedState(chrome.zooms(free))
     val slop = rememberUpdatedState(LocalViewConfiguration.current.touchSlop)
     DisposableEffect(browser) {
-        pinch(PinchZoom({ gestures.value }, browser::pageAtMinimumScale) { slop.value })
+        pinch(PinchZoom({ gestures.value }, browser::pageAtMinimumScale, { chrome.pageBounds }) { slop.value })
         onDispose { pinch(null) }
     }
 }

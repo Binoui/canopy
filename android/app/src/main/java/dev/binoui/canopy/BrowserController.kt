@@ -488,7 +488,7 @@ internal class BrowserController(
 
     fun setForeground(owner: Long, foreground: Boolean) {
         if (owner == attachment) {
-            if (!foreground) activeNote?.let(::saveNote)
+            if (!foreground) saveActiveNote()
             host?.setForeground(foreground)
             passwords.setForeground(foreground)
             sync(SyncRequest.Foreground(foreground))
@@ -537,10 +537,15 @@ internal class BrowserController(
         }
     }
 
-    fun noteDraft(page: PageId): NoteDraft {
-        val draft = drafts.getOrPut(page) { NoteDraft(page) }
+    fun noteDraft(page: PageId) = drafts[page] ?: NoteDraft(page)
+
+    fun enterNote(draft: NoteDraft) {
+        drafts[draft.page] = draft
         activeNote = draft
-        return draft
+    }
+
+    fun saveActiveNote() {
+        activeNote?.let(::saveNote)
     }
 
     fun saveNote(draft: NoteDraft) {

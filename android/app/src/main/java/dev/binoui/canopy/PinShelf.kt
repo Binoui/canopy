@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import uniffi.canopy_android.PageBadge
 import uniffi.canopy_android.PaneEntry
+import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TreeId
 
 internal sealed interface ShelfPin {
@@ -45,6 +46,12 @@ internal data class PaneContext(private val entries: List<PaneEntry>) {
         when (it) {
             is PaneEntry.Tree -> listOf(it.group)
             is PaneEntry.Session -> it.session.trees
+        }
+    }
+
+    val notes = groups.flatMap { group ->
+        group.rows.mapNotNull { row ->
+            if (row.page.kind == TabKind.NOTE) OpenNote(row.page, group.tree.id) else null
         }
     }
 

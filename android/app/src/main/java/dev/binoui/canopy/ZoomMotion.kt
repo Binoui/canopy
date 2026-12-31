@@ -130,6 +130,7 @@ internal class ZoomGestures(
 internal class PinchZoom(
     private val gestures: () -> ZoomGestures,
     private val pageAtMinimumScale: () -> Boolean,
+    private val pageBounds: () -> Rect,
     private val touchSlop: () -> Float,
 ) {
     private var distance: Float? = null
@@ -143,7 +144,9 @@ internal class PinchZoom(
                 consumesStream = false
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (!consumesStream) {
-                distance = if (event.pointerCount == 2 && pageAtMinimumScale()) span(event) else null
+                val page = pageBounds()
+                val inside = event.pointerCount == 2 && (0..1).all { Offset(event.getX(it), event.getY(it)) in page }
+                distance = if (inside && pageAtMinimumScale()) span(event) else null
             }
             MotionEvent.ACTION_MOVE -> if (event.pointerCount >= 2) {
                 distance?.let { start ->
