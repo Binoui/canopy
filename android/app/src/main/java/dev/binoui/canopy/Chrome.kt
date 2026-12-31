@@ -33,7 +33,6 @@ import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.FlowCard
 import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.LinkOffer
-import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.PageAct
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Showing
@@ -42,7 +41,6 @@ import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Undo
 import uniffi.canopy_android.ViewAct
-import uniffi.canopy_android.ViewKey
 import uniffi.canopy_android.WorkspaceAction
 
 internal sealed interface ChromeSheet {
@@ -133,7 +131,6 @@ internal class Chrome(
     /** The map as it was moved, or null while it still centres on the page being read. */
     var mapView by mutableStateOf<MapView?>(null)
     var treeMap by mutableStateOf<TreeId?>(null)
-    private var binding: Pair<ShelfPin.Site, ViewKey>? = null
     var mapRoom by mutableStateOf<MapRoom?>(null)
 
     var bookmarksQuery by mutableStateOf("")
@@ -267,39 +264,15 @@ internal class Chrome(
                     }
                     BrowserInput.OpenTree(tree, null)
                 }
-                is ShelfPin.Site -> {
-                    val linked = context.groups.any { it.tree.id == pin.tree }
-                    val page = if (!linked) null else browser.readWorkspace {
-                        sitePinPage(pin.tree, pin.address, saved || action == PinAction.SavedAddress)
-                    }.getOrElse { say(it.message ?: "Could not read this site."); return@launch }
-                    if (page != null) BrowserInput.OpenPage(page)
-                    else {
-                        val destination = if (linked) AddressScope.Branch(pin.tree, null) else AddressScope.NewTree
-                        BrowserInput.Pick(OmniboxPick.Navigate(pin.address, destination))
-                    }
-                }
+                is ShelfPin.Site -> BrowserInput.OpenSitePin(
+                    pin.token, pin.tree, pin.address, saved || action == PinAction.SavedAddress,
+                )
             }
             if (pin !in browser.shelf.pins) return@launch
-            val previous = showing?.view
             browser.sendResult(input).getOrElse {
                 say(it.message ?: "This pin is no longer available.")
                 return@launch
             }
-            if (pin is ShelfPin.Site && input is BrowserInput.Pick) {
-                val started = showing ?: return@launch
-                if (started.view != previous && (started.status as? Status.Loading)?.url == pin.address) {
-                    binding = pin to started.view
-                }
-            }
-        }
-    }
-
-    fun bindPin(showing: Showing?) {
-        val (pin, view) = binding ?: return
-        if (showing?.view == view && showing.status is Status.Loading) return
-        binding = null
-        if (showing?.view == view && showing.status == Status.Ready && showing.page?.site == pin.label) {
-            showing.tree?.id?.let { if (pin.tree != it) browser.shelf.relink(pin, it) }
         }
     }
 

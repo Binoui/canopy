@@ -264,7 +264,6 @@ private fun Effects(chrome: Chrome, frame: Frame?) {
     val passwords by browser.passwords.state.collectAsState()
     LaunchedEffect(frame?.revision, showing?.here, pane.finding) { if (frame != null) browser.readPane(pane.finding.orEmpty()) }
     LaunchedEffect(frame?.revision, showing?.here) { if (showing?.tree != null) browser.readMap() }
-    LaunchedEffect(showing) { chrome.bindPin(showing) }
     LaunchedEffect(showing?.tree?.id) {
         if (chrome.treeMap != showing?.tree?.id) chrome.treeMap = null
         chrome.mapView = null

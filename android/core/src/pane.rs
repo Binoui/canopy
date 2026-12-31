@@ -183,20 +183,6 @@ impl PaneAction {
 
 #[uniffi::export]
 impl MobileBrowser {
-    pub fn site_pin_page(
-        &self,
-        tree: TreeId,
-        address: String,
-        saved: bool,
-    ) -> Result<Option<PageId>, BrowserError> {
-        let address = canopy::address::web_url(&address)
-            .map_err(|error| BrowserError::Input(error.to_string()))?;
-        Ok(self
-            .lock()?
-            .site_pin_page(tree.parse()?, &address, saved)?
-            .map(Into::into))
-    }
-
     pub fn session_pin_tree(&self, session: String) -> Result<Option<TreeId>, BrowserError> {
         Ok(self
             .lock()?

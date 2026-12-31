@@ -5,18 +5,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.net.URI
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONException
 import uniffi.canopy_android.PageBadge
 import uniffi.canopy_android.PaneEntry
+import uniffi.canopy_android.SiteLink
 import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TreeId
+
+private val siteTokens = AtomicLong()
 
 internal sealed interface ShelfPin {
     val key: String
     val label: String
 
     data class Site(val address: String, val tree: TreeId, override val label: String) : ShelfPin {
+        val token = siteTokens.incrementAndGet().toULong()
         override val key get() = "site:$label"
     }
 
@@ -34,6 +39,10 @@ internal fun sitePin(address: String, tree: TreeId): ShelfPin.Site? {
     if (url.scheme !in listOf("https", "http") || url.rawUserInfo != null) return null
     val site = url.host?.lowercase()?.removePrefix("www.") ?: return null
     return ShelfPin.Site(address, tree, site)
+}
+
+internal fun List<ShelfPin>.relinked(link: SiteLink): List<ShelfPin> = map { pin ->
+    if (pin is ShelfPin.Site && pin.token == link.token) pin.copy(tree = link.tree) else pin
 }
 
 internal enum class PinAction(val label: String) {
@@ -102,8 +111,9 @@ internal class PinShelf(private val preferences: SharedPreferences) {
     fun put(pin: ShelfPin) = save(pins.filterNot { it.key == pin.key } + pin)
     fun remove(pin: ShelfPin) = save(pins.filterNot { it.key == pin.key })
 
-    fun relink(pin: ShelfPin.Site, tree: TreeId) {
-        if (pin in pins) save(pins.map { if (it == pin) pin.copy(tree = tree) else it })
+    fun relink(link: SiteLink) {
+        val updated = pins.relinked(link)
+        if (updated != pins) save(updated)
     }
 
     private fun save(items: List<ShelfPin>) {

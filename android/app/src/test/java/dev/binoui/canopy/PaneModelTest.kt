@@ -12,6 +12,7 @@ import uniffi.canopy_android.PaneAnchor
 import uniffi.canopy_android.PaneEntry
 import uniffi.canopy_android.PaneGap
 import uniffi.canopy_android.PaneSession
+import uniffi.canopy_android.SiteLink
 import uniffi.canopy_android.TabGroup
 import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TabRow
@@ -310,5 +311,18 @@ class PaneModelTest {
         val moved = PaneEntry.Tree(group("b", "root").copy(rows = rows))
         assertEquals(OpenNote(note, tree("b")), PaneContext(listOf(moved)).notes.single())
         assertTrue(PaneContext(listOf(alone("a", "web"))).notes.isEmpty())
+    }
+
+    @Test
+    fun aSiteCommitUpdatesOnlyTheOriginalPinEvenAfterRemovingAndRepinningTheSameAddress() {
+        val site = checkNotNull(sitePin("https://example.org/", tree("old")))
+        val other = checkNotNull(sitePin("https://other.example/", tree("other")))
+        val link = SiteLink(site.token, tree("opened"))
+        val updated = listOf(site, other).relinked(link)
+        assertEquals(listOf(site.copy(tree = tree("opened")), other), updated)
+        assertEquals(updated, updated.relinked(SiteLink(site.token, tree("stale"))))
+        assertEquals(listOf(other), listOf(other).relinked(link))
+        val replacement = checkNotNull(sitePin(site.address, site.tree))
+        assertEquals(listOf(replacement), listOf(replacement).relinked(link))
     }
 }

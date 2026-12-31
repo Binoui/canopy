@@ -1,4 +1,8 @@
-use super::{lifecycle::undo_of, *};
+use super::{
+    lifecycle::undo_of,
+    phase2::{both_paths, commit_page, open_first_page},
+    *,
+};
 use crate::{
     browser::{NamedSession, TabKind},
     layout::Anchor,
@@ -599,16 +603,124 @@ fn pins_resume_within_their_linked_tree_or_session() {
     let one = open(&mut phone, A1, branch(a), "One");
     open(&mut phone, D, AddressScope::ThisTree, "Away");
     open(&mut phone, A2, branch(b), "Other tree");
-    assert_eq!(
-        phone.views.site_pin_page(a, &url(A), false).unwrap(),
-        Some(one)
-    );
-    assert_eq!(
-        phone.views.site_pin_page(a, &url(A), true).unwrap(),
-        Some(a.root())
-    );
-    assert_eq!(phone.views.site_pin_page(a, &url(A2), true).unwrap(), None);
+    for (saved, page) in [(false, one), (true, a.root())] {
+        let update = phone.send(site_pin(1, a, A, saved));
+        assert_eq!(update.chrome, [ChromeEffect::Reading(page)]);
+        if let [(view, Operation::LoadUrl(at))] = &phone.ack()[..] {
+            phone.load(*view, at.as_str());
+        }
+        assert_eq!(phone.showing().page.as_ref().unwrap().id, page);
+    }
+    let (view, load) = issue_of(&phone.send(site_pin(1, a, A2, true)));
+    assert_eq!(load, Operation::LoadUrl(url(A2)));
+    phone.ack();
+    phone.load(view, A2);
+    assert_eq!(phone.showing().tree.as_ref().unwrap().id, a);
     assert_eq!(phone.views.session_pin_tree(group).unwrap(), Some(a));
     act(&mut phone, PaneAction::Ungroup(group));
     assert_eq!(phone.views.session_pin_tree(group).unwrap(), None);
+}
+
+fn site_pin(token: u64, tree: TreeId, at: &str, saved: bool) -> Input {
+    Input::OpenSitePin {
+        token,
+        tree,
+        address: url(at),
+        saved,
+    }
+}
+
+#[test]
+fn saved_address_restores_the_live_route_without_copying_the_visit() {
+    for (saved, route) in [
+        (
+            "https://alpha.example/#saved",
+            "https://alpha.example/#details",
+        ),
+        (A, A1),
+    ] {
+        let mut phone = Phone::new();
+        let view = open_first_page(&mut phone, saved);
+        let tree = TreeId(phone.id(saved));
+        phone.history_push(view, route);
+        assert_eq!(phone.showing().address, Some(url(route)));
+        assert!(phone.send(site_pin(2, tree, route, true)).engine.is_empty());
+        assert!(phone
+            .send(site_pin(1, tree, saved, false))
+            .engine
+            .is_empty());
+        assert_eq!(phone.showing().address, Some(url(route)));
+        assert_eq!(
+            issue_of(&phone.send(site_pin(1, tree, saved, true))),
+            (view, Operation::LoadUrl(url(saved)))
+        );
+        phone.ack();
+        if saved == A {
+            phone.load(view, saved);
+        } else {
+            phone.history_push(view, saved);
+        }
+        assert_eq!(phone.showing().address, Some(url(saved)));
+        assert_eq!(phone.showing().status, Status::Ready);
+        assert_eq!(phone.tab_ids(), [tree.root()]);
+        assert_eq!(phone.rows().pages.len(), 1);
+        assert!(phone.send(site_pin(1, tree, saved, true)).engine.is_empty());
+    }
+}
+
+#[test]
+fn hidden_pin_commits_relink_independently_and_resume_without_an_extra_tree() {
+    for mut phone in both_paths() {
+        let pin_a = site_pin(1, TreeId(unknown()), A, false);
+        let pin_b = site_pin(2, TreeId(unknown()), B, false);
+        let (a, _) = issue_of(&phone.send(pin_a.clone()));
+        phone.ack();
+        let (b, _) = issue_of(&phone.send(pin_b.clone()));
+        phone.ack();
+        assert_eq!(phone.send(pin_a).engine, [EngineEffect::Show(a)]);
+        let hidden = commit_page(&mut phone, b, B, 2, 102);
+        let tree_b = TreeId(phone.id(B));
+        assert_eq!(
+            hidden.site_link,
+            Some(SiteLink {
+                token: 2,
+                tree: tree_b
+            })
+        );
+        assert_eq!(phone.showing().view, a);
+        let foreground = commit_page(&mut phone, a, A, 1, 101);
+        assert_eq!(
+            foreground.site_link,
+            Some(SiteLink {
+                token: 1,
+                tree: TreeId(phone.id(A))
+            })
+        );
+        let resume = phone.send(site_pin(2, tree_b, B, false));
+        assert_eq!(resume.engine, [EngineEffect::Show(b)]);
+        assert_eq!(phone.here(B).page, tree_b.root());
+        assert_eq!(phone.rows().trees.len(), 2);
+    }
+}
+
+#[test]
+fn failed_pin_loads_and_unrelated_navigations_cannot_relink_a_site() {
+    let mut phone = Phone::new();
+    let pin = site_pin(1, TreeId(unknown()), A, false);
+    let (failed, _) = issue_of(&phone.send(pin.clone()));
+    phone.ack();
+    phone.start(failed, A);
+    phone.fail(failed, A);
+    assert!(phone.history_push(failed, A).site_link.is_none());
+    let other = phone.type_address(A, AddressScope::NewTree);
+    assert!(commit_page(&mut phone, other, A, 1, 101)
+        .site_link
+        .is_none());
+    let (redirected, _) = issue_of(&phone.send(pin));
+    phone.ack();
+    phone.request(redirected, B, true);
+    assert!(commit_page(&mut phone, redirected, B, 2, 102)
+        .site_link
+        .is_none());
+    phone.here(B);
 }

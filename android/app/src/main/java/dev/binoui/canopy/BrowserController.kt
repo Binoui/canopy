@@ -254,6 +254,7 @@ internal class BrowserController(
                                     if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Update ${it.replayLine()}")
                                 }
                             }
+                            update.siteLink?.let(shelf::relink)
                             if (owner == attachment) publish(update)
                             if (message.input is BrowserInput.Resume ||
                                 (message.input is BrowserInput.SetBlocking && message.input.on)

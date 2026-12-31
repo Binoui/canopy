@@ -319,6 +319,12 @@ pub enum BrowserInput {
     Next {
         expected: PageId,
     },
+    OpenSitePin {
+        token: u64,
+        tree: TreeId,
+        address: String,
+        saved: bool,
+    },
     OpenPage {
         page: PageId,
     },
@@ -504,6 +510,13 @@ pub struct Update {
     pub engine: Vec<EngineEffect>,
     pub chrome: Vec<ChromeEffect>,
     pub frame: Option<Frame>,
+    pub site_link: Option<SiteLink>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct SiteLink {
+    pub token: u64,
+    pub tree: TreeId,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -789,6 +802,18 @@ impl BrowserInput {
             },
             Self::Next { expected } => views::Input::Next {
                 expected: expected.parse()?,
+            },
+            Self::OpenSitePin {
+                token,
+                tree,
+                address,
+                saved,
+            } => views::Input::OpenSitePin {
+                token,
+                tree: tree.parse()?,
+                address: canopy::address::web_url(&address)
+                    .map_err(|error| BrowserError::Input(error.to_string()))?,
+                saved,
             },
             Self::OpenPage { page } => views::Input::OpenPage(page.parse()?),
             Self::SelectTab { page } => views::Input::SelectTab(page.parse()?),
@@ -1228,12 +1253,17 @@ impl From<views::Update> for Update {
             engine,
             chrome,
             frame,
+            site_link,
         }: views::Update,
     ) -> Self {
         Self {
             engine: engine.into_iter().map(Into::into).collect(),
             chrome: chrome.into_iter().map(Into::into).collect(),
             frame: frame.map(Into::into),
+            site_link: site_link.map(|link| SiteLink {
+                token: link.token,
+                tree: link.tree.into(),
+            }),
         }
     }
 }
