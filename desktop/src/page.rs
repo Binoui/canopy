@@ -506,6 +506,9 @@ pub enum Event {
     Released {
         document: u32,
     },
+    Closed {
+        document: u32,
+    },
     Browsing {
         document: u32,
     },

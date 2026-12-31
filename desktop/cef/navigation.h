@@ -254,7 +254,8 @@ class Navigation {
         return true;
     }
 
-    void crashed(int request) {
+  private:
+    int finish_pending(int request) {
         allow_close();
         if (load_)
             request = load_->request;
@@ -267,6 +268,23 @@ class Navigation {
                 request = id;
         }
         notices_.clear();
+        return request;
+    }
+
+  public:
+    void closed(int provisional) {
+        if (int pending = finish_pending(published_ ? 0 : provisional))
+            reject(pending, ERR_ABORTED, published_);
+        if (!published_)
+            return;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "closed");
+        event->SetInt("document", published_);
+        SendEvent(event);
+    }
+
+    void crashed(int request) {
+        request = finish_pending(request);
         if (!published_ && !request)
             return;
         auto event = CefDictionaryValue::Create();

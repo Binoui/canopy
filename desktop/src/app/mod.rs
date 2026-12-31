@@ -1531,6 +1531,7 @@ impl Shell {
         }
         | Event::Browsing { document }
         | Event::Released { document }
+        | Event::Closed { document }
         | Event::DesktopEnd { document }
         | Event::Crashed { document, .. } = event
         {
@@ -1631,7 +1632,15 @@ impl Shell {
                 }
                 return Ok(());
             }
-            Event::Released { document } => {
+            Event::Released { document } | Event::Closed { document } => {
+                let closed = match event {
+                    Event::Closed { .. } if !self.shutting_down => self
+                        .live_pages
+                        .iter()
+                        .find(|p| p.document == document)
+                        .map(|p| p.committed.visit),
+                    _ => None,
+                };
                 self.end_document(document, cx);
                 self.surfaces.release(document, cx);
                 if matches!(target, Some(Target::Traverse { document: owner, .. }) if owner == document)
@@ -1639,6 +1648,12 @@ impl Shell {
                     self.cancel();
                 }
                 self.apply_mute();
+                if let Some(visit) = closed {
+                    if self.document == Some(document) {
+                        self.document = None;
+                    }
+                    self.change(Change::ClosePage(visit), cx);
+                }
                 return Ok(());
             }
             Event::ChooseFiles {

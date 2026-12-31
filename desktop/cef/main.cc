@@ -121,11 +121,13 @@ class Session final : public CefBaseRefCounted {
     bool native = false;
     Page *Focused() const { return reference_focused_ ? reference.get() : native ? nullptr : active.get(); }
     void Detach(Page *page);
+    void ReplaceActive();
     void Input(std::string line);
     void Close();
 
   private:
     void Dispatch(const std::string &line);
+    CefRefPtr<Page> NewPage();
     CefRefPtr<Page> Take(int document);
     void SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page);
     void Refocus(bool focus_reference);
@@ -887,6 +889,10 @@ class Page final : public CefClient,
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+        const bool self_closed = mode_ == Mode::Browser && !closing_;
+        closing_ = true;
+        if (popup_)
+            popup_->Close();
         CancelPointer();
         if (downloads_)
             downloads_->close();
@@ -902,7 +908,11 @@ class Page final : public CefClient,
         observer_ = nullptr;
         navigation_observer_ = nullptr;
         worker_observer_ = nullptr;
-        navigation_.notify("released");
+        const int request = RemoveProvisional();
+        if (self_closed)
+            navigation_.closed(request);
+        else
+            navigation_.notify("released");
         browser_ = nullptr;
         if (opener_) {
             opener_->popup_ = nullptr;
@@ -920,9 +930,12 @@ class Page final : public CefClient,
         session_.transfers.erase(browser->GetIdentifier());
         session_.parked.erase(navigation_.document());
         session_.Detach(this);
-        std::erase_if(session_.provisional, [this](const auto &entry) { return entry.second == this; });
-        if (session_.active == this)
-            session_.Close();
+        if (session_.active == this) {
+            if (self_closed)
+                session_.ReplaceActive();
+            else
+                session_.Close();
+        }
         if (--session_.live == 0)
             CefQuitMessageLoop();
     }
@@ -945,14 +958,7 @@ class Page final : public CefClient,
         }
         if (session_.active == this && !navigation_.document() && !navigation_.loading())
             return;
-        int request = 0;
-        std::erase_if(session_.provisional, [&](const auto &entry) {
-            if (entry.second != this)
-                return false;
-            request = entry.first;
-            return true;
-        });
-        navigation_.crashed(request);
+        navigation_.crashed(RemoveProvisional());
         session_.parked.erase(navigation_.document());
         if (session_.active != this) {
             session_.Detach(this);
@@ -1220,6 +1226,14 @@ class Page final : public CefClient,
 
   private:
     friend class Session;
+
+    int RemoveProvisional() {
+        for (auto it = session_.provisional.begin(); it != session_.provisional.end(); ++it) {
+            if (it->second == this)
+                return session_.provisional.extract(it).key();
+        }
+        return 0;
+    }
 
     class Text final : public CefStringVisitor {
       public:
@@ -1725,6 +1739,20 @@ class Page final : public CefClient,
     IMPLEMENT_REFCOUNTING(Page);
 };
 
+CefRefPtr<Page> Session::NewPage() {
+    CefRefPtr<Page> page = new Page(*this, Mode::Browser, active->blocker_, active->audio_ ? new Audio : nullptr);
+    page->viewport_ = active->viewport_;
+    return page;
+}
+
+void Session::ReplaceActive() {
+    auto blank = NewPage();
+    blank->logins_enabled_ = active->logins_enabled_;
+    active = blank;
+    if (!blank->Create("about:blank"))
+        fprintf(stderr, "Failed to create blank CEF page\n");
+}
+
 CefRefPtr<Page> Session::Take(int document) {
     if (!document)
         return nullptr;
@@ -1814,7 +1842,6 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
     const bool visible = next->Visible();
     native = false;
     auto previous = std::exchange(active, next);
-    auto host = previous->browser_->GetHost();
     if (previous->popup_)
         previous->popup_->Close();
     if (previous->navigation_.document()) {
@@ -1834,7 +1861,7 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
     Companion(peer);
     if (previous->navigation_.document() && !previous->Visible()) {
         previous->LeaveFullscreen();
-        host->WasHidden(true);
+        previous->browser_->GetHost()->WasHidden(true);
     }
     active->logins_enabled_ = previous->logins_enabled_;
     active->logins_->enable(active->browser_, active->navigation_.document(), active->logins_enabled_);
@@ -1917,7 +1944,10 @@ void Session::Input(std::string line) {
 }
 
 void Session::Dispatch(const std::string &line) {
-    if (!active || active->closing_ || !active->browser_)
+    if (!active || active->closing_)
+        return;
+    if (!active->browser_ && !line.starts_with("select ") && !line.starts_with("show ") &&
+        !active->Create("about:blank"))
         return;
     if (line.starts_with("theme ")) {
         theme_ = line;
@@ -2120,7 +2150,7 @@ void Session::Dispatch(const std::string &line) {
     if (int count = sscanf(line.c_str(), "show %d %d", &document, &peer); count >= 1) {
         if (auto page = Take(document); page && page->browser_ && !page->closing_) {
             Select(page, peer);
-        } else if (active->navigation_.document() == document) {
+        } else if (document && active->navigation_.document() == document) {
             if (std::exchange(native, false)) {
                 active->permissions_->foreground(true);
                 active->downloads_->active = true;
@@ -2221,10 +2251,9 @@ void Session::Dispatch(const std::string &line) {
 
     if (provisional.contains(request))
         return;
-    CefRefPtr<Page> page = new Page(*this, Mode::Browser, active->blocker_, active->audio_ ? new Audio : nullptr);
+    auto page = NewPage();
     provisional.emplace(request, page);
     page->permissions_->foreground(false);
-    page->viewport_ = active->viewport_;
     if (!page->Create("about:blank")) {
         provisional.erase(request);
         Navigation::reject(request, ERR_FAILED);
