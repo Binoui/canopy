@@ -66,7 +66,7 @@ internal fun PageMenu(chrome: Chrome, item: PaneItem.Page, sessions: List<Sessio
             MenuItem(Glyph.Outward, "Make it its own tree") { arrange(PaneAction.DetachTab(page.id, null)) }
         }
         if (item.whole && item.count > 1) MenuItem(Glyph.Close, "Close all ${item.count} pages") { dismiss(); chrome.closeTree(tree.id) }
-        else MenuItem(Glyph.Close, "Close page") { dismiss(); chrome.close(page.id) }
+        MenuItem(Glyph.Close, "Close page") { dismiss(); chrome.close(page.id) }
     }
 }
 

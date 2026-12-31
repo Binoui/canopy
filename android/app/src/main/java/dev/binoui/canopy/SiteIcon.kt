@@ -1,7 +1,6 @@
 package dev.binoui.canopy
 
 import android.graphics.Bitmap
-import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -21,6 +20,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.net.URI
 import uniffi.canopy_android.PageBadge
 import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TreeBadge
@@ -32,7 +32,11 @@ internal val PageBadge.displayName get() = name.ifBlank { site }
 internal fun pageCount(n: Int) = if (n == 1) "1 page" else "$n pages"
 
 /** The site of [url] as the address bar shows it. */
-internal fun shownHost(url: String): String = Uri.parse(url).host?.removePrefix("www.") ?: url
+internal fun shownHost(url: String): String {
+    val address = runCatching { URI(url) }.getOrNull() ?: return url
+    val host = address.host ?: return url
+    return if (address.port < 0) host else "$host:${address.port}"
+}
 
 @Composable
 internal fun PageIcon(pictures: MapPictures, page: PageBadge, size: Dp) = PageIcon(pictures, page.kind, page.site, size)
@@ -43,8 +47,8 @@ internal fun TreeIcon(pictures: MapPictures, tree: TreeBadge, size: Dp) = PageIc
 @Composable
 internal fun PageIcon(pictures: MapPictures, kind: TabKind, site: String, size: Dp, modifier: Modifier = Modifier) = when (kind) {
     TabKind.WEB -> SiteIcon(pictures, site, size, modifier)
-    TabKind.NOTE -> Mark(Glyph.Note, size, palette.ink, modifier)
-    TabKind.IMAGE -> Mark(Glyph.Image, size, palette.ink, modifier)
+    TabKind.NOTE -> Mark(Glyph.Note, size, palette.muted, modifier)
+    TabKind.IMAGE -> Mark(Glyph.Image, size, palette.muted, modifier)
 }
 
 @Composable
@@ -68,7 +72,7 @@ private fun SiteLetter(site: String, size: Dp, modifier: Modifier) {
     val initial = remember(site) { siteInitial(site) }
     val letterSize = with(LocalDensity.current) { (size * .6f).toSp() }
     Box(modifier.background(colors.hover), contentAlignment = Alignment.Center) {
-        Text(initial, color = colors.ink, fontSize = letterSize, lineHeight = letterSize, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(initial, color = colors.muted, fontSize = letterSize, lineHeight = letterSize, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 

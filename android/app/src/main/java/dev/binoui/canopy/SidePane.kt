@@ -32,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,7 +39,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +56,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -199,10 +198,9 @@ internal fun SidePane(chrome: Chrome, showing: Showing?, docked: Boolean, short:
 
 @Composable
 private fun PaneHeader(chrome: Chrome, docked: Boolean) {
-    val colors = palette
     val pane = chrome.pane
     Row(
-        Modifier.fillMaxWidth().height(56.dp).padding(start = if (pane.finding == null) 16.dp else 8.dp, end = 6.dp),
+        Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -210,14 +208,28 @@ private fun PaneHeader(chrome: Chrome, docked: Boolean) {
             FindPage(chrome)
             return@Row
         }
-        Mark(Glyph.Sapling, 25.dp, colors.green)
-        Text(
-            "Canopy", Modifier.weight(1f).padding(start = 9.dp), color = colors.text, fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold, maxLines = 1,
-        )
-        MarkButton(Glyph.Search, "Find an open page", { pane.finding = "" }, area = ButtonArea)
-        AccountButton(chrome)
-        if (docked) MarkButton(Glyph.Column, "Hide tabs and sessions", { chrome.paneHidden = true }, area = ButtonArea, size = 21.dp)
+        MarkButton(Glyph.Column, "Hide tabs and sessions", {
+            if (docked) chrome.paneHidden = true else chrome.closePane()
+        }, area = ButtonArea, size = 21.dp)
+        Image(painterResource(R.drawable.ic_launcher_tree), "Canopy", Modifier.size(44.dp))
+        Spacer(Modifier.weight(1f))
+        MarkButton(Glyph.Bookmark, "Bookmarks", { chrome.openBookmarks(null) }, area = ButtonArea, size = 20.dp)
+        MarkButton(Glyph.Search, "Find an open page", { pane.finding = "" }, area = ButtonArea, size = 20.dp)
+        Box {
+            var adding by remember { mutableStateOf(false) }
+            MarkButton(Glyph.Plus, "New tree or session", { adding = true }, area = ButtonArea, size = 24.dp)
+            PopupMenu(adding, { adding = false }) {
+                fun start(request: StartRequest) {
+                    adding = false
+                    chrome.begin(request)
+                }
+                MenuItem(Glyph.Plus, "New tree") { start(StartRequest(StartMode.Tree)) }
+                chrome.showing?.tree?.let { tree ->
+                    MenuItem(Glyph.Branch, "New branch") { start(StartRequest(StartMode.Branch, tree)) }
+                }
+                MenuItem(Glyph.Folder, "New session") { start(StartRequest(StartMode.Session)) }
+            }
+        }
     }
 }
 
@@ -239,60 +251,31 @@ private fun PaneFooter(chrome: Chrome, place: Place?, canMap: Boolean, short: Bo
     val map = { if (place == Place.Map) chrome.goTo(ZoomLevel.Page) else chrome.showMap() }
     val history = { if (place == Place.History) chrome.history = false else chrome.showHistory() }
     HorizontalDivider(color = colors.line)
-    Column(Modifier.padding(horizontal = 8.dp, vertical = if (short) 4.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FooterButton(Glyph.Plus.takeUnless { short }, "New tree", colors.ink, true) { chrome.begin(StartRequest(StartMode.Tree)) }
-            FooterButton(Glyph.Folder.takeUnless { short }, "New session", colors.text, true) { chrome.begin(StartRequest(StartMode.Session)) }
-            if (short) {
-                MarkButton(Glyph.Forest, "Map", map, area = ButtonArea, enabled = canMap)
-                MarkButton(Glyph.History, "History", history, area = ButtonArea)
-            }
-        }
-        if (!short) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FooterButton(Glyph.Forest, "Map", colors.muted, false, enabled = canMap, on = place == Place.Map, click = map)
-            FooterButton(Glyph.History, "History", colors.muted, false, on = place == Place.History, click = history)
-        }
+    Row(Modifier.padding(horizontal = 8.dp, vertical = if (short) 0.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FooterButton(Glyph.Forest, "Map", place == Place.Map, canMap, map)
+        FooterButton(Glyph.History, "History", place == Place.History, true, history)
+        MarkButton(Glyph.Settings, "Settings", { chrome.sheet = ChromeSheet.Settings }, area = ButtonArea, size = 20.dp)
+        AccountButton(chrome)
     }
 }
 
 @Composable
-private fun RowScope.FooterButton(
-    glyph: Glyph?,
-    label: String,
-    ink: Color,
-    strong: Boolean,
-    enabled: Boolean = true,
-    on: Boolean = false,
-    click: () -> Unit,
-) {
+private fun RowScope.FooterButton(glyph: Glyph, label: String, on: Boolean, enabled: Boolean, click: () -> Unit) {
     val colors = palette
-    val density = LocalDensity.current
-    val tint = if (on) colors.ink else ink
-    val fade = if (enabled) 1f else .38f
+    val tint = (if (on) colors.ink else colors.muted).copy(alpha = if (enabled) 1f else .38f)
     Row(
-        Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(14.dp))
-            .background(if (on) colors.active else if (strong) colors.tile else Color.Transparent)
-            .clickable(enabled = enabled, role = Role.Button, onClick = click).semantics { selected = on }.padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = click).semantics { selected = on },
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (glyph != null) Mark(glyph, 20.dp, (if (strong) colors.green else tint).copy(alpha = fade))
-        val size = if (strong) 15.sp else 14.sp
-        // A fitted size outlives a change of the system's text size, so that starts the text over.
-        key(density.fontScale) {
-            Text(
-                label, color = tint.copy(alpha = fade), fontSize = size, autoSize = TextAutoSize.StepBased(with(density) { 12.dp.toSp() }, size, .5.sp),
-                fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal, maxLines = 1,
-            )
-        }
+        Mark(glyph, 18.dp, tint)
+        LimitText(1.15f) { Text(label, color = tint, fontSize = 13.sp, maxLines = 1) }
     }
 }
 
-/** The tile a session's rows sit on. */
-@Composable
-private fun Modifier.onTile(session: Boolean, ends: Boolean): Modifier =
-    if (session) background(palette.tile, if (ends) RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp) else RoundedCornerShape(0.dp))
-        .padding(horizontal = 4.dp)
+private fun Modifier.inSession(session: Boolean): Modifier =
+    if (session) padding(horizontal = 4.dp)
     else this
 
 /** How an item looks while a finger holds it: raised at first, then faded where it was. */
@@ -318,10 +301,9 @@ internal fun FolderHead(chrome: Chrome, item: PaneItem.Folder) {
     val session = item.session
     val shape = if (item.folded) RoundedCornerShape(16.dp) else RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
     val ink = if (item.here) colors.ink else colors.text
-    // Rows pass under it, so what shows around its corners is the pane.
     Box(Modifier.fillMaxWidth().background(colors.chrome).padding(top = PANE_GAP.dp)) {
         Row(
-            Modifier.fillMaxWidth().height(PANE_ROW.dp).held(pane, item).clip(shape).background(if (item.here) colors.active else colors.tile),
+            Modifier.fillMaxWidth().height(PANE_ROW.dp).held(pane, item).clip(shape).background(if (item.here) colors.active else colors.chrome),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (pane.renaming == item.key) {
@@ -377,7 +359,7 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
     val page = row.page
     val linked = item.count > 1
     val ink = if (item.selected) colors.ink else colors.text
-    Box(Modifier.fillMaxWidth().height(item.height.dp).onTile(item.session != null, item.ends)) {
+    Box(Modifier.fillMaxWidth().height(item.height.dp).inSession(item.session != null)) {
         val base = Modifier.fillMaxWidth().height(PANE_ROW.dp).held(pane, item).clip(RoundedCornerShape(13.dp))
         val lines = if (linked && !item.folded) Modifier.guides(item, colors, pane::grown) else Modifier
         val inset = if (item.whole) 38.dp else 55.dp
@@ -396,7 +378,10 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
                 .semantics {
                     selected = item.selected
                     if (row.waiting) stateDescription = "Not read yet"
-                    customActions = listOf(CustomAccessibilityAction("More") { pane.menu = item.key; true })
+                    customActions = listOf(
+                        CustomAccessibilityAction("More") { pane.menu = item.key; true },
+                        CustomAccessibilityAction("Close page") { chrome.close(page.id); true },
+                    )
                 }
                 .then(lines),
             verticalAlignment = Alignment.CenterVertically,
@@ -413,12 +398,12 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
                 Spacer(Modifier.width(inset))
             }
             PageMark(chrome.browser.pictures, item)
-            if (row.waiting) Box(Modifier.padding(start = 11.dp).size(7.dp).background(colors.waiting, CircleShape))
             Text(
-                page.displayName, Modifier.weight(1f).padding(start = if (row.waiting) 7.dp else 11.dp, end = 4.dp), color = ink,
+                page.displayName, Modifier.weight(1f).padding(start = 11.dp, end = 4.dp), color = ink,
                 fontSize = 15.sp, fontWeight = if (item.selected) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (row.waiting) Box(Modifier.padding(end = 10.dp).size(6.dp).background(colors.waiting, CircleShape))
             if (row.pinned) Mark(
                 Glyph.Pin, 15.dp, if (item.selected) ink else colors.muted,
                 Modifier.padding(end = 2.dp).semantics { contentDescription = "Pinned" },
@@ -428,15 +413,6 @@ internal fun PageRow(chrome: Chrome, item: PaneItem.Page, sessions: List<Session
                     item.count.toString(), Modifier.padding(start = 6.dp, end = 14.dp).semantics { contentDescription = pageCount(item.count) },
                     color = if (item.selected) ink else colors.muted, fontSize = 13.sp,
                 )
-            } else {
-                val quiet = if (item.selected) ink else colors.faint
-                if (item.whole && item.here && item.session == null) {
-                    MarkButton(
-                        Glyph.Plus, "New branch in ${item.group.tree.name}",
-                        { chrome.begin(StartRequest(StartMode.Branch, item.group.tree)) }, area = RowButtonArea, size = 20.dp, tint = quiet,
-                    )
-                }
-                MarkButton(Glyph.Close, "Close ${page.displayName}", { chrome.close(page.id) }, area = RowButtonArea, size = 18.dp, tint = quiet)
             }
         }
         PageMenu(chrome, item, sessions)
@@ -457,7 +433,7 @@ internal fun PageMark(pictures: MapPictures, item: PaneItem.Page, modifier: Modi
 @Composable
 internal fun BranchRow(chrome: Chrome, item: PaneItem.Branch) {
     val colors = palette
-    Box(Modifier.fillMaxWidth().height(item.height.dp).onTile(true, item.ends)) {
+    Box(Modifier.fillMaxWidth().height(item.height.dp).inSession(true)) {
         Row(
             Modifier.fillMaxWidth().height(PANE_ROW.dp).clip(RoundedCornerShape(13.dp))
                 .clickable(role = Role.Button) { chrome.begin(StartRequest(StartMode.Branch, item.tree)) }.padding(start = 38.dp),
@@ -473,7 +449,7 @@ internal fun BranchRow(chrome: Chrome, item: PaneItem.Branch) {
 @Composable
 internal fun DraftRow(chrome: Chrome, item: PaneItem.Draft) {
     val colors = palette
-    Box(Modifier.fillMaxWidth().height(item.height.dp).onTile(item.session != null, item.ends)) {
+    Box(Modifier.fillMaxWidth().height(item.height.dp).inSession(item.session != null)) {
         Row(
             Modifier.fillMaxWidth().height(PANE_ROW.dp).background(colors.active, RoundedCornerShape(13.dp)).padding(start = 39.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

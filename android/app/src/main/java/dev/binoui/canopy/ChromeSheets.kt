@@ -75,7 +75,7 @@ internal fun ChromeSheets(chrome: Chrome, frame: Frame?, panel: PanelData?, them
             browser.send(BrowserInput.TreeAct(sheet.tree, TreeAct.Rename(name)))
         }
         ChromeSheet.Queue -> QueueSheet(
-            queue = (panel as? PanelData.Queue)?.queue,
+            queue = (panel as? PanelData.Queue)?.queue?.takeIf { it.tree.id == showing?.tree?.id },
             pictures = pictures,
             dismiss = dismiss,
             onOpen = chrome::openWaiting,

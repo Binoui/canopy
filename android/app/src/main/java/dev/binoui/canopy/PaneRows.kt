@@ -141,8 +141,7 @@ private fun PaneState.grip(items: List<PaneItem>, at: Offset, width: Float): Pan
         is PaneItem.Page -> {
             val side = if (item.session == null) 8f else 12f
             val arrow = if (item.whole && item.count > 1) 38f else 0f
-            val buttons = if (item.folded) 0f else if (item.whole && item.here && item.session == null) 76f else 38f
-            item.takeIf { at.x > side + arrow && at.x < width - side - buttons }
+            item.takeIf { at.x > side + arrow && at.x < width - side }
         }
         else -> null
     }

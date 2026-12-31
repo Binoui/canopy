@@ -55,7 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -161,7 +161,8 @@ private fun Shell(chrome: Chrome, frame: Frame?, theme: ThemeMode, pages: PullTo
                 Header(chrome, place, showing, engine.progress)
                 val density = LocalDensity.current.density
                 Box(
-                    Modifier.weight(1f).fillMaxWidth().clipToBounds().background(palette.bg)
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = if (docked) 10.dp else 0.dp)
+                        .clip(RoundedCornerShape(14.dp)).background(palette.bg)
                         .onSizeChanged { chrome.mapRoom = MapRoom(it.width.toFloat(), it.height.toFloat(), density) },
                 ) {
                     Page(chrome, frame, place, pages)
@@ -475,7 +476,7 @@ private fun BoxScope.Snacks(chrome: Chrome, docked: Boolean, wide: Dp, overKit: 
         docked -> Modifier.align(Alignment.BottomEnd).then(inset).padding(end = 16.dp, bottom = 16.dp + kit).width(300.dp)
         // The pane's own buttons make way while something is typed.
         open -> Modifier.align(Alignment.BottomStart).then(inset).width(wide)
-            .padding(start = 12.dp, end = 12.dp, bottom = if (chrome.pane.typing) 12.dp else 122.dp)
+            .padding(start = 12.dp, end = 12.dp, bottom = if (chrome.pane.typing) 12.dp else 68.dp)
         else -> Modifier.align(Alignment.BottomCenter).then(inset)
             .padding(start = 12.dp, end = 12.dp, bottom = BottomBarHeight + 12.dp + kit)
     }
