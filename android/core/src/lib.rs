@@ -150,6 +150,21 @@ pub fn plan_popup(opener: PopupOpener, first: PopupFirst) -> PopupPlan {
     views::plan_popup(opener.into(), first.into()).into()
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct SiteIdentity {
+    pub host: String,
+    pub https: bool,
+}
+
+#[uniffi::export]
+pub fn site_identity(address: String) -> Option<SiteIdentity> {
+    let url = canopy::address::web_url(&address).ok()?;
+    Some(SiteIdentity {
+        host: url[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
+        https: url.scheme() == "https",
+    })
+}
+
 #[uniffi::export]
 pub fn site_initial(site: String) -> String {
     canopy::naming::site_initial(&site)
@@ -1510,6 +1525,47 @@ impl From<views::PopupPlan> for PopupPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_identity_uses_only_the_web_authority() {
+        for (address, host) in [
+            ("https://www.example.org/notes", "www.example.org"),
+            (
+                "https://user:pass@api.example.org:8443/[a]?q=%#bank.example",
+                "api.example.org:8443",
+            ),
+            (
+                "https://bücher.example/a b#https://bank.example",
+                "xn--bcher-kva.example",
+            ),
+            ("https://[2001:db8::1]:8080/a|b#[]", "[2001:db8::1]:8080"),
+            (r"https://actual.example\@bank.example", "actual.example"),
+        ] {
+            assert_eq!(
+                site_identity(address.into()),
+                Some(SiteIdentity {
+                    host: host.into(),
+                    https: true
+                })
+            );
+        }
+        assert_eq!(
+            site_identity("http://example.org".into()),
+            Some(SiteIdentity {
+                host: "example.org".into(),
+                https: false
+            })
+        );
+        for invalid in [
+            "https://",
+            "https://[broken]/bank.example",
+            "https://a:70000/#bank.example",
+            "about:blank",
+            "data:text/html,https://bank.example",
+        ] {
+            assert_eq!(site_identity(invalid.into()), None);
+        }
+    }
 
     fn observe(view: ViewKey, observation: Observation) -> BrowserInput {
         BrowserInput::Observe {

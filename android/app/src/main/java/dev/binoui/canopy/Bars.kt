@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.ViewAct
+import uniffi.canopy_android.siteIdentity
 
 internal val TopBarHeight = 50.dp
 internal val BottomBarHeight = 60.dp
@@ -91,6 +92,7 @@ internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifi
     val colors = palette
     val native = showing.page?.takeIf { it.isNative }
     val url = activePageUrl(showing)
+    val identity = remember(url) { siteIdentity(url) }
     val loading = showing.status is Status.Loading || progress in 1..99
     Box(modifier) {
         TopBar(chrome) {
@@ -112,14 +114,13 @@ internal fun PageToolbar(chrome: Chrome, showing: Showing, progress: Int, modifi
             ) {
                 if (native != null) PageIcon(chrome.browser.pictures, native, 20.dp)
                 else {
-                    val secure = showing.status == Status.Ready && showing.document != null &&
-                        url.startsWith("https://", ignoreCase = true)
+                    val secure = showing.status == Status.Ready && showing.document != null && identity?.https == true
                     Mark(if (secure) Glyph.Lock else Glyph.Site, 16.dp, colors.muted, Modifier.semantics {
                         contentDescription = if (secure) "HTTPS" else "Site"
                     })
                 }
                 Text(
-                    native?.displayName ?: remember(url) { shownHost(url) }, color = colors.text, fontSize = 15.sp,
+                    native?.displayName ?: shownHost(url, identity), color = colors.text, fontSize = 15.sp,
                     maxLines = 1, overflow = if (native == null) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
                 )
             }

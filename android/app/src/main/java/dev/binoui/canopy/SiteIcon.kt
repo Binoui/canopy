@@ -20,8 +20,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import java.net.URI
 import uniffi.canopy_android.PageBadge
+import uniffi.canopy_android.SiteIdentity
 import uniffi.canopy_android.TabKind
 import uniffi.canopy_android.TreeBadge
 import uniffi.canopy_android.siteInitial
@@ -31,12 +31,8 @@ internal val PageBadge.displayName get() = name.ifBlank { site }
 
 internal fun pageCount(n: Int) = if (n == 1) "1 page" else "$n pages"
 
-/** The site of [url] as the address bar shows it. */
-internal fun shownHost(url: String): String {
-    val address = runCatching { URI(url) }.getOrNull() ?: return url
-    val host = address.host ?: return url
-    return if (address.port < 0) host else "$host:${address.port}"
-}
+internal fun shownHost(url: String, identity: SiteIdentity?): String =
+    identity?.host ?: if (url == "about:blank") "about:blank" else "Unknown site"
 
 @Composable
 internal fun PageIcon(pictures: MapPictures, page: PageBadge, size: Dp) = PageIcon(pictures, page.kind, page.site, size)

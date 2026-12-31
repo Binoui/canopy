@@ -59,6 +59,7 @@ import uniffi.canopy_android.Queue
 import uniffi.canopy_android.QueueRow
 import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.siteIdentity
 
 internal sealed interface TreeActionOutcome {
     data class Send(val input: BrowserInput) : TreeActionOutcome
@@ -97,7 +98,7 @@ internal fun LinkSheet(chrome: Chrome, offer: LinkOffer, choose: (LinkChoice) ->
                 SiteIcon(chrome.browser.pictures, iconSite(offer.url).orEmpty(), 36.dp)
                 Column {
                     Text(
-                        offer.text.ifBlank { shownHost(offer.url) },
+                        offer.text.ifBlank { shownHost(offer.url, siteIdentity(offer.url)) },
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
