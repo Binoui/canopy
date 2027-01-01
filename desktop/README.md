@@ -413,6 +413,52 @@ A click that adds a new address through JavaScript can create a child visit. Sec
 
 Canopy asks before returning to a live form result. **Escape** cancels. If the result has left the cache, Canopy opens the saved address by GET. The website may show a different page.
 
+### Enable a trusted local extension on Linux
+
+The CEF desktop can run one unpacked Manifest V3 content extension per regular profile. It starts disabled. Private windows, imports and other profiles skip your selection. Canopy keeps its built-in extension for **Clear browsing data**.
+
+**Review the code before you approve it.** A script can read passwords and form entries, change pages, act as you and send data elsewhere. The match list controls which top-level pages receive the code. It does not restrict where the code can send data. Styles can hide controls or load remote resources.
+
+Use the checkout that runs your browser. Both the command and the CEF helper need Python 3.9 or later at `/usr/bin/python3` for local extensions. If the executable is missing at launch, Canopy skips the local extension.
+
+Open the profile in Canopy once, then quit. Find the [profile directory](#profile) that contains the database and the private `web` directory. You must own both directories. Other users must have no write access to the profile and no access to `web`.
+
+Give `--profile` an absolute path. The extension source path can be relative or absolute. Neither path may contain symbolic links or `..`. Keep the profile and the extension source outside any Canopy profile's `web` directory.
+
+This example underlines links on HTTPS pages at `example.org`. Replace the profile path if you use another profile.
+
+```sh
+profile="${XDG_DATA_HOME:-$HOME/.local/share}/canopy"
+source_dir=$(mktemp -d)
+cat > "$source_dir/manifest.json" <<'JSON'
+{
+  "manifest_version": 3,
+  "name": "Underline links",
+  "version": "1",
+  "content_scripts": [
+    {"matches": ["https://example.org/*"], "css": ["links.css"]}
+  ]
+}
+JSON
+echo 'a { text-decoration: underline !important; }' > "$source_dir/links.css"
+desktop/extension --profile "$profile" enable "$source_dir"
+```
+
+Check the profile, name, version, files and site list. Type `enable` to replace any previous approval. Press Enter to cancel. Restart Canopy and open a matching page. To inspect the selection for the next launch, run `desktop/extension --profile "$profile" status`.
+
+Canopy saves the approved manifest and code in `local-extension.json` beside the profile database. The helper checks the snapshot against its checksum and profile path, then copies the declared files into a read-only sandbox directory. It ignores missing or invalid snapshots. A checksum cannot protect you from another program running as you. Editing or deleting the source leaves the snapshot unchanged. Run `enable` again to approve changes or a moved profile.
+
+To remove the snapshot, run `desktop/extension --profile "$profile" disable`. Quit and restart Canopy to stop a running copy. This keeps the original files and any changes the extension made to sites.
+
+#### Supported manifests
+
+* Use only the four top-level fields in the example. Give the extension a short ASCII name and a numeric Chrome version. Use one `content_scripts` entry.
+* List 1 to 16 distinct HTTP or HTTPS matches. Use an exact lowercase ASCII hostname or dotted IPv4 address and `/*`. Each match covers all paths and ports. Wildcard hosts, internationalized names and explicit ports are unsupported.
+* Specify one `js` file, one `css` file or both. Put them beside `manifest.json`. The optional `run_at` accepts `document_start`, `document_end` or `document_idle`.
+* Use a filename like `page.js` or `links.css`. Before the `.js` or `.css` suffix, use 1 to 64 ASCII letters, digits, underscores or hyphens. Start with a letter or digit.
+* Use non-empty UTF-8 regular files without symbolic or hard links. The manifest limit is 64 KiB. Each script or style can be up to 1 MiB.
+* Canopy rejects other fields, including extra permissions, background workers, toolbar actions and injection into subframes. It does not install Web Store extensions, fetch updates or check script logic.
+
 ## GPU page rendering on Linux
 
 Canopy can keep page pixels on the GPU between Chromium and GPUI. This works with an X11 or Wayland window. The CEF helper needs a separate Wayland connection to produce textures. Canopy starts a private headless Weston for that connection and keeps your desktop socket outside the sandbox.
@@ -492,6 +538,8 @@ After `desktop/cef/build`, run `cargo test --locked -p canopy-desktop --bin cano
 Run `desktop/check-themes` with ImageMagick 7 and Python’s Tk bindings to check live previews, RGB sliders, clipboard exchange, and restart behavior.
 
 Run `desktop/check-page-text` and `desktop/check-page-text panes` to check saved text. Run `desktop/check-browsing-data` to check cancellation and one site. Add `categories` to check each category or `all` to check both sites across a restart. The last check uses a private GNOME keyring.
+
+Run `python3 -I desktop/cef/tests/extension.py` to test approval and helper arguments without a display. Run `desktop/check-extension` for real content scripts on loopback pages, site-data clearing, a private window, a second profile and restart after removal.
 
 Run `desktop/check-settings` with the same tools and Python's Tk bindings. It checks theme changes inside Chromium, search preferences, server-side request counts, site exceptions, password editing and persistence across restarts.
 
