@@ -18,6 +18,16 @@ source_id=$(current)
 [[ $(sql "select parent_id from visits where id='$source_id'") == "$root" ]] || fail 'Wrong source visit'
 [[ $(cat "$requests") == 'POST /form-tabs/source equal=True' ]] || fail 'Same-tab POST failed'
 
+wait_for_visit() {
+    local query="select id from visits where parent_id='$source_id' and url='$url/form-tabs/$1' and ($2)"
+    for _ in {1..60}; do
+        visit=$(sql "$query")
+        [[ -z $visit ]] || return 0
+        sleep .1
+    done
+    fail "Expected $1 with $2"
+}
+
 child_tab() {
     local child title=$2 opener=false
     "$V" click 400 "$1"
@@ -39,6 +49,15 @@ child_tab() {
     "$V" dispatch key ctrl+Tab
     expect_visit Source "$source_id"
     if [[ $2 == named ]]; then
+        "$V" click 700 80
+        wait_for_visit next 'opened_at is null'
+        [[ $visit != "$child" && $(current) == "$source_id" ]] || fail 'Named link replaced an open visit'
+        "$V" click 1010 109
+        expect_visit next "$visit"
+        [[ $(sql "select url from visits where id='$visit' and parent_id='$source_id'") == "$url/form-tabs/next" ]] || fail 'Wrong named link destination'
+        echo "PASS named GET $visit and POST $child under $source_id"
+        "$V" key ctrl+w
+        expect_visit Source "$source_id"
         "$V" click 400 320
         title=reuse
     fi
@@ -67,20 +86,20 @@ echo 'PASS same-tab POST and queued GET'
 child_tab 140 blank
 child_tab 200 named
 child_tab 260 receipt
-[[ $(sql "select count(*) from visits where parent_id='$source_id'") == 4 ]] || fail 'Expected four child visits'
-wait_for_visit() {
-    local query="select id from visits where parent_id='$source_id' and url='$url/form-tabs/$1' and ($2)"
-    for _ in {1..60}; do
-        visit=$(sql "$query")
-        [[ -z $visit ]] || return 0
-        sleep .1
-    done
-    fail "Expected $1 with $2"
-}
+[[ $(sql "select count(*) from visits where parent_id='$source_id'") == 5 ]] || fail 'Expected five child visits'
 
 "$V" click 400 380
 wait_for_visit held 'opened_at is null'
 held=$visit
+"$V" click 1010 109 right
+"$V" click 1080 290
+"$V" shot pending-float window
+! grep -q '^GET /form-tabs/held ' "$requests" || fail 'Float sent a GET for a pending POST'
+[[ $(sql "select opened_at is null from visits where id='$held'") == 1 ]] || fail 'Float opened the pending request'
+if command -v tesseract >/dev/null; then
+    magick "$EVIDENCE/pending-float.png" -gravity NorthEast -crop 450x50+10+50 +repage -resize 200% png:- |
+        tesseract stdin stdout --psm 7 2>/dev/null | grep -qi 'wait' || fail 'No notice to wait for the form'
+fi
 "$V" click 400 440
 wait_for_visit cancel 'opened_at is null'
 [[ $visit != "$held" && $(current) == "$source_id" ]] || fail 'Overlapping submissions lost a visit'
@@ -152,6 +171,7 @@ POST /form-tabs/source equal=True
 GET /form-tabs/link equal=True
 POST /form-tabs/blank equal=True
 POST /form-tabs/named equal=True
+GET /form-tabs/next equal=True
 POST /form-tabs/reuse equal=True
 POST /form-tabs/forward equal=True
 GET /form-tabs/report equal=True

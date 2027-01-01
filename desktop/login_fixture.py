@@ -128,7 +128,7 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
         path = self.path.partition("?")[0]
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         target = path.rsplit("/", 1)[-1]
-        expected = b"" if target in ("link", "receipt", "report") else b"note=A%2BB+%26+C&send=" + target.encode()
+        expected = b"" if target in ("link", "receipt", "report", "next") else b"note=A%2BB+%26+C&send=" + target.encode()
         with Path(sys.argv[1]).with_suffix(".tabs").open("a") as log:
             print(self.command, path, f"equal={body == expected}", file=log)
         if target in ("redirect", "forward"):
@@ -140,6 +140,7 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
             return self.page("Source", """
 <style>h2{display:none}body{margin:0}a,button{display:block;width:240px;height:60px;margin:0}</style>
 <a href="/form-tabs/link" target="_blank">Link</a>
+<a href="/form-tabs/next" target="report" style="position:fixed;left:300px;top:0">Next report</a>
 <form method=post action="/form-tabs/blank" target="_blank">
   <input type=hidden name=note value="A+B &amp; C">
   <button name=send value=blank>Blank</button>
