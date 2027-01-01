@@ -57,6 +57,8 @@ child_tab() {
         [[ $(sql "select url from visits where id='$visit' and parent_id='$source_id'") == "$url/form-tabs/next" ]] || fail 'Wrong named link destination'
         echo "PASS named GET $visit and POST $child under $source_id"
         "$V" key ctrl+w
+        expect_visit "$title" "$child"
+        "$V" key ctrl+Tab
         expect_visit Source "$source_id"
         "$V" click 400 320
         title=reuse
@@ -96,10 +98,14 @@ held=$visit
 "$V" shot pending-float window
 ! grep -q '^GET /form-tabs/held ' "$requests" || fail 'Float sent a GET for a pending POST'
 [[ $(sql "select opened_at is null from visits where id='$held'") == 1 ]] || fail 'Float opened the pending request'
-if command -v tesseract >/dev/null; then
-    magick "$EVIDENCE/pending-float.png" -gravity NorthEast -crop 450x50+10+50 +repage -resize 200% png:- |
-        tesseract stdin stdout --psm 7 2>/dev/null | grep -qi 'wait' || fail 'No notice to wait for the form'
-fi
+# The notice has light text over the otherwise blank corner of the page.
+python3 -I - "$EVIDENCE/pending-float.png" <<'PYTHON'
+from PIL import Image
+import sys
+notice = Image.open(sys.argv[1]).convert("L").crop((1010, 60, 1200, 84))
+columns = ([notice.getpixel((x, y)) for y in range(notice.height)] for x in range(notice.width))
+assert sum(max(c) - min(c) > 95 for c in columns) > 60, "No notice to wait for the form"
+PYTHON
 "$V" click 400 440
 wait_for_visit cancel 'opened_at is null'
 [[ $visit != "$held" && $(current) == "$source_id" ]] || fail 'Overlapping submissions lost a visit'
@@ -111,7 +117,7 @@ touch "$RUN/port.held"
 expect_visit held "$held"
 "$V" dispatch key ctrl+w
 expect_visit Source "$source_id"
-echo 'PASS closing the second waiting tab kept the first request live'
+echo "PASS Float and closing the second waiting tab kept POST $held live under $source_id"
 
 "$V" click 400 500
 wait_for_visit abort 'dismissed_at is not null'
