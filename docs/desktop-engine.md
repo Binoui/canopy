@@ -14,13 +14,13 @@ Canopy still loses the body when a new-tab form goes through the [URL queue](htt
 
 ## What the alternatives showed
 
-The CanopyCore DevTools bridge let typing reach the page behind the screen-sharing picker on Chrome 158 and 159, on both X11 and Wayland.
+With the CanopyCore DevTools bridge on Chrome 158 and 159, typing reached the page behind the screen-sharing picker. Both the X11 and Wayland GPUI shells used a Wayland picker.
 
 Ardia [proposed separate shell and engine processes](https://github.com/ardia-browser/ardia/blob/e22a3b57c03093ef267e08691eee02457b02e873/spec/engine/out-of-process-architecture.md#L3-L19). At `e22a3b5`, the [Linux shell dropped DMA-BUF frames](https://github.com/ardia-browser/ardia/blob/e22a3b57c03093ef267e08691eee02457b02e873/crates/app/src/page_surfaces.rs#L265-L271).
 
-The native Linux experiment used ArdiaCore `engine-5f9cdc9fd28c`, built from `a3f679b`. Two live pages shared one GPUI window and the picker kept typing out of both pages. Chromium owned the UI process, so a browser crash would take the shell down too. The picker still said "Ardia Tab".
+The native Linux experiment used ArdiaCore `engine-5f9cdc9fd28c`, built from `a3f679b`. Two live pages shared one GPUI window and the picker kept typing out of both pages. Chromium ran the UI in its browser process, so a crash in that process would take the shell down too. The picker still said "Ardia Tab".
 
-Two distinct POST results that replaced the same forward entry produced identical [history snapshots](https://github.com/ardia-browser/ardia/blob/a3f679bf5ab594f56192a29b4ac1bded1b45c0c9/crates/ardia-engine/src/types.rs#L604-L613). Without stable entry IDs, the adapter mapped both to one visit. The app received no capture state events and couldn't [stop capture](https://github.com/ardia-browser/ardia/blob/a3f679bf5ab594f56192a29b4ac1bded1b45c0c9/engine/desktop-unsupported-ops.json#L255-L259). Chromium's banner could stop sharing on X11.
+A new POST result replaced an earlier one in the forward history slot. The [history snapshots](https://github.com/ardia-browser/ardia/blob/a3f679bf5ab594f56192a29b4ac1bded1b45c0c9/crates/ardia-engine/src/types.rs#L604-L613) were identical before and after replacement. Without stable entry IDs, the adapter mapped both results to one visit. The app received no capture state events and couldn't [stop capture](https://github.com/ardia-browser/ardia/blob/a3f679bf5ab594f56192a29b4ac1bded1b45c0c9/engine/desktop-unsupported-ops.json#L255-L259). Chromium's banner could stop sharing on X11.
 
 [Ardia's notice](https://github.com/ardia-browser/ardia/blob/a3f679bf5ab594f56192a29b4ac1bded1b45c0c9/NOTICE#L4-L9) lists GPL-3.0 for the combined app and engine. Canopy uses MIT. How Canopy could distribute that combination remains open. Independent review advised stopping before adoption or a fork.
 
