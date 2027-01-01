@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+requests="$RUN/port.tabs"
+current() { sql 'select current_id from session'; }
+fail() { echo "$1" >&2; uniq -c "$requests" >&2; exit 1; }
+expect_visit() {
+    expect "$1" >/dev/null
+    [[ $(current) == "$2" ]] || fail "Wrong visit selected for $1"
+}
+
+open_window "$url/form-tabs"
+expect Start
+root=$(current)
+"$V" click 400 150
+expect Source
+source_id=$(current)
+[[ $(sql "select parent_id from visits where id='$source_id'") == "$root" ]] || fail 'Wrong source visit'
+[[ $(cat "$requests") == 'POST /form-tabs/source equal=True' ]] || fail 'Same-tab POST failed'
+
+wait_for_visit() {
+    local query="select id from visits where parent_id='$source_id' and url='$url/form-tabs/$1' and ($2)"
+    for _ in {1..60}; do
+        visit=$(sql "$query")
+        [[ -z $visit ]] || return 0
+        sleep .1
+    done
+    fail "Expected $1 with $2"
+}
+
+child_tab() {
+    local child title=$2 opener=false
+    "$V" click 400 "$1"
+    for _ in {1..60}; do
+        child=$(sql "select id from visits where parent_id='$source_id' and opened_at is null")
+        [[ -z $child ]] || break
+        sleep .1
+    done
+    [[ -n $child && $(current) == "$source_id" ]] || fail "Expected $2 queued under Source"
+    "$V" dispatch key ctrl+Tab
+    expect_visit "$2" "$child"
+    [[ $(sql "select url from visits where id='$child' and parent_id='$source_id'
+        and opened_at is not null") == "$url/form-tabs/$2" ]] || fail "Wrong $2 branch or URL"
+    [[ $2 != named ]] || opener=true
+    "$V" click 405 125
+    "$V" type ok
+    title="$2 ok $opener"
+    expect_visit "$title" "$child"
+    "$V" dispatch key ctrl+Tab
+    expect_visit Source "$source_id"
+    if [[ $2 == named ]]; then
+        "$V" click 700 80
+        wait_for_visit next 'opened_at is null'
+        [[ $visit != "$child" && $(current) == "$source_id" ]] || fail 'Named link replaced an open visit'
+        "$V" click 1010 109
+        expect_visit next "$visit"
+        [[ $(sql "select url from visits where id='$visit' and parent_id='$source_id'") == "$url/form-tabs/next" ]] || fail 'Wrong named link destination'
+        echo "PASS named GET $visit and POST $child under $source_id"
+        "$V" key ctrl+w
+        expect_visit "$title" "$child"
+        "$V" key ctrl+Tab
+        expect_visit Source "$source_id"
+        "$V" click 400 320
+        title=reuse
+    fi
+    "$V" dispatch key ctrl+Tab
+    expect_visit "$title" "$child"
+    if [[ $2 == named ]]; then
+        [[ $(sql "select url from visits where id='$child'") == "$url/form-tabs/reuse" ]] || fail 'Stale named URL'
+        "$V" click 405 125
+        "$V" type ok
+        expect_visit 'reuse ok true' "$child"
+        "$V" key ctrl+Tab
+        expect_visit Source "$source_id"
+        "$V" click 700 320
+        "$V" key ctrl+Tab
+        expect_visit report "$child"
+        [[ $(sql "select url from visits where id='$child' and parent_id='$source_id'") == "$url/form-tabs/report" ]] || fail 'Wrong named redirect'
+    fi
+    "$V" dispatch key ctrl+w
+    expect_visit Source "$source_id"
+    echo "PASS $2 tab kept its parent and returned to Source on close"
+}
+
+child_tab 80 link
+[[ $(tail -n +2 "$requests") == 'GET /form-tabs/link equal=True' ]] || fail 'Queued GET failed'
+echo 'PASS same-tab POST and queued GET'
+child_tab 140 blank
+child_tab 200 named
+child_tab 260 receipt
+[[ $(sql "select count(*) from visits where parent_id='$source_id'") == 5 ]] || fail 'Expected five child visits'
+
+"$V" click 400 380
+wait_for_visit held 'opened_at is null'
+held=$visit
+"$V" click 1010 109 right
+"$V" click 1080 290
+"$V" shot pending-float window
+! grep -q '^GET /form-tabs/held ' "$requests" || fail 'Float sent a GET for a pending POST'
+[[ $(sql "select opened_at is null from visits where id='$held'") == 1 ]] || fail 'Float opened the pending request'
+python3 -I - "$EVIDENCE/pending-float.png" <<'PYTHON'
+from PIL import Image
+import sys
+
+notice_bounds = (1010, 60, 1200, 84)
+contrast_threshold = 95
+column_count_threshold = 60
+notice = Image.open(sys.argv[1]).convert("L").crop(notice_bounds)
+columns = ([notice.getpixel((x, y)) for y in range(notice.height)] for x in range(notice.width))
+high_contrast_columns = sum(max(c) - min(c) > contrast_threshold for c in columns)
+assert high_contrast_columns > column_count_threshold, "Too few high-contrast columns in the notice area"
+PYTHON
+"$V" click 400 440
+wait_for_visit cancel 'opened_at is null'
+[[ $visit != "$held" && $(current) == "$source_id" ]] || fail 'Overlapping submissions lost a visit'
+"$V" click 1197 109
+wait_for_visit cancel 'dismissed_at is not null or branch_settled_at is not null'
+touch "$RUN/port.cancel"
+"$V" key ctrl+Tab
+touch "$RUN/port.held"
+expect_visit held "$held"
+"$V" dispatch key ctrl+w
+expect_visit Source "$source_id"
+echo "PASS Float and closing the second waiting tab kept POST $held live under $source_id"
+
+"$V" click 400 500
+wait_for_visit abort 'dismissed_at is not null'
+expect_visit Source "$source_id"
+echo 'PASS a response without a document left no waiting link'
+
+"$V" click 400 560
+wait_for_visit claim 'opened_at is null'
+"$V" key ctrl+Tab
+"$V" key ctrl+w
+touch "$RUN/port.claim"
+wait_for_visit claim 'dismissed_at is not null'
+expect_visit Source "$source_id"
+echo 'PASS closing a claimed request kept the source tab'
+
+"$V" click 400 620
+wait_for_visit pending 'opened_at is null'
+pending=$visit
+"$V" click 400 680
+wait_for_visit replace 'opened_at is null'
+[[ $visit == "$pending" ]] || fail 'Named target changed visits'
+touch "$RUN/port.pending"
+"$V" key ctrl+Tab
+expect_visit replace "$pending"
+"$V" key ctrl+w
+expect_visit Source "$source_id"
+echo 'PASS the second submission replaced the pending named request'
+
+"$V" key ctrl+n
+"$V" type "$url/hidden-form"
+"$V" key Return
+expect Start
+form=$(current)
+"$V" click 400 150
+for _ in {1..60}; do
+    grep -qx 'POST /form-tabs/hidden equal=True' "$requests" && break
+    sleep .1
+done
+grep -qx 'POST /form-tabs/hidden equal=True' "$requests" || fail 'Missing same-tab POST'
+"$V" key ctrl+1
+expect_visit Source "$source_id"
+touch "$RUN/port.hidden"
+for _ in {1..60}; do
+    [[ -e $RUN/port.seen ]] && break
+    sleep .1
+done
+[[ -e $RUN/port.seen ]] || fail 'Response did not load while hidden'
+expect_visit Source "$source_id"
+[[ $(sql "select url from visits where id='$form'") == "$url/hidden-form" ]] || fail 'Hidden POST overwrote its source visit'
+"$V" key ctrl+2
+expect_visit Start "$form"
+echo 'PASS a same-tab POST finishing while hidden preserved the form visit'
+close_window
+sort "$requests" | uniq -c
+diff -u --label expected --label received - "$requests" <<'REQUESTS'
+POST /form-tabs/source equal=True
+GET /form-tabs/link equal=True
+POST /form-tabs/blank equal=True
+POST /form-tabs/named equal=True
+GET /form-tabs/next equal=True
+POST /form-tabs/reuse equal=True
+POST /form-tabs/forward equal=True
+GET /form-tabs/report equal=True
+POST /form-tabs/redirect equal=True
+GET /form-tabs/receipt equal=True
+POST /form-tabs/held equal=True
+POST /form-tabs/cancel equal=True
+POST /form-tabs/abort equal=True
+POST /form-tabs/claim equal=True
+POST /form-tabs/pending equal=True
+POST /form-tabs/replace equal=True
+POST /form-tabs/hidden equal=True
+REQUESTS

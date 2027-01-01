@@ -131,6 +131,8 @@ pub struct HistorySnapshot {
     pub post: bool,
     pub traversal: bool,
     pub submission: bool,
+    #[serde(default)]
+    pub named_target_reuse: bool,
 }
 
 impl HistorySnapshot {
@@ -444,6 +446,11 @@ pub enum Event {
         outcome: DragOutcome,
         #[serde(default)]
         files: bool,
+    },
+    FormTab {
+        document: u32,
+        request: u32,
+        url: String,
     },
     Queue {
         document: u32,

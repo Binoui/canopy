@@ -61,13 +61,15 @@ class Navigation {
     std::deque<Notice> notices_;
     int document_ = 0;
     int previous_ = 0;
-    bool submission_ = false;
+    struct Submission {
+        std::string url;
+        bool named_target_reuse;
+    };
+    std::optional<Submission> submission_;
     std::string requested_get_, committed_get_;
     int published_ = 0;
     int closing_ = 0;
     static constexpr const char *close_url_ = "https://close.canopy.invalid/";
-
-    static bool web(std::string_view url) { return url.starts_with("https://") || url.starts_with("http://"); }
 
     void flush() {
         while (!notices_.empty() && !notices_.front().method) {
@@ -146,6 +148,8 @@ class Navigation {
     bool can_read(int document) const {
         return document && document == document_ && document == published_ && notices_.empty();
     }
+    bool submitting() const { return submission_.has_value(); }
+    bool submitting_to(const std::string &url) const { return submission_ && submission_->url == url; }
     bool loading() const { return load_.has_value(); }
     bool traversing() const { return traversal_.has_value(); }
     bool reloading() const { return load_ && load_->reload; }
@@ -184,6 +188,7 @@ class Navigation {
             return;
         traversal_.reset();
         load_.reset();
+        submission_.reset();
         requested_get_.clear();
         reject(request, ERR_ABORTED, document_);
     }
@@ -201,6 +206,10 @@ class Navigation {
         notices_.push_back({0, event, std::nullopt});
         flush();
     }
+
+    static bool web(std::string_view url) { return url.starts_with("https://") || url.starts_with("http://"); }
+
+    void adopt(int request, const std::string &url) { load_ = Load{request, url, true, false}; }
 
     enum class LoadMode { Open, Reload, HardReload };
 
@@ -249,6 +258,7 @@ class Navigation {
             return false;
         load_.reset();
         traversal_.reset();
+        submission_.reset();
         requested_get_.clear();
         browser->StopLoad();
         return true;
@@ -300,14 +310,14 @@ class Navigation {
         document_ = previous_ = published_ = 0;
         lifecycle_method_ = 0;
         frozen_ = retried_thaw_ = false;
-        submission_ = false;
+        submission_.reset();
         requested_get_.clear();
         committed_get_.clear();
         notices_.clear();
         browser->GetMainFrame()->LoadURL("about:blank");
     }
 
-    bool allow(CefRefPtr<CefBrowser> browser, CefRefPtr<CefRequest> request, bool redirect) {
+    bool allow(CefRefPtr<CefBrowser> browser, CefRefPtr<CefRequest> request, bool redirect, bool reuse) {
         auto url = request->GetURL().ToString();
         if (url == "about:blank" && !document_)
             return true;
@@ -329,8 +339,13 @@ class Navigation {
             }
         }
         requested_get_ = request->GetMethod() == "GET" ? url : std::string{};
-        if (!redirect) {
-            submission_ = post && !returning;
+        if (redirect) {
+            if (submission_)
+                submission_->url = url;
+        } else {
+            submission_.reset();
+            if (post && !returning)
+                submission_ = Submission{url, reuse};
             if (document_ && !traversal_ && !load_)
                 notify("browsing");
         }
@@ -371,9 +386,11 @@ class Navigation {
         event->SetBool("get", committed_get_ == url && !entry->HasPostData());
         event->SetBool("post", entry->HasPostData());
         event->SetBool("submission", full && !returning && (submission_ || entry->HasPostData()));
+        event->SetBool("named_target_reuse", full && !returning && submitting_to(url) &&
+                                             submission_->named_target_reuse);
         event->SetBool("traversal", returning);
         if (full)
-            submission_ = false;
+            submission_.reset();
         previous_ = document_;
         auto target = traversal_;
         if (full || returning)
@@ -431,7 +448,11 @@ class Navigation {
         flush();
     }
 
+    void cancel_submission() { submission_.reset(); }
+
     int failed(int code, const std::string &url) {
+        if (submitting_to(url))
+            cancel_submission();
         const int request = traversal_ ? traversal_->request : load_ && load_->url == url ? load_->request : 0;
         if (request || code != ERR_ABORTED)
             reject(request, code, document_);

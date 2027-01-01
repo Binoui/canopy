@@ -177,6 +177,7 @@ mod tests {
             post: false,
             traversal: false,
             submission: false,
+            named_target_reuse: false,
         }
     }
 

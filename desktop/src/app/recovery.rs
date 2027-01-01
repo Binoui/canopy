@@ -278,6 +278,7 @@ impl Shell {
         self.shares.clear();
         self.passkey = None;
         self.permissions.shutdown();
+        self.drop_background();
         self.clear_active(cx);
         self.clear_reference(cx);
         self.panes.other.view.flush_scroll(&mut self.tree.browser);
@@ -285,7 +286,6 @@ impl Shell {
         self.panes.viewports.clear();
         self.panes.editor = None;
         self.live_pages.clear();
-        self.background.helper_lost();
         self.apply_mute();
         self.surfaces.clear(cx);
         if let Some(frame) = self.widget.take() {

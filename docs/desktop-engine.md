@@ -10,7 +10,7 @@ This supersedes earlier guidance to move to CanopyCore or a derivative. Work on 
 
 In Canopy `50fc2e3`, GPUI owns the window. A separate sandboxed helper runs [windowless CEF and its message loop](https://github.com/Binoui/canopy/blob/50fc2e32875fcd9e7e4602690964838f0241501f/desktop/cef/main.cc#L2305-L2369). It sends accelerated frames to GPUI [via DMA-BUF](https://github.com/Binoui/canopy/blob/50fc2e32875fcd9e7e4602690964838f0241501f/desktop/README.md#L557-L559).
 
-Canopy still loses the body when a new-tab form goes through the [URL queue](https://github.com/Binoui/canopy/blob/917a993ad8f2d1adcb42e526f2b92be27ec7e278/desktop/cef/main.cc#L691-L701). Reopening the URL sends a GET. In a CEF 158.0.7 experiment at `917a993`, keeping Chromium's child browser alive preserved the POST. That fix hasn't shipped.
+In Canopy `917a993` from 30 December 2026, the [URL queue](https://github.com/Binoui/canopy/blob/917a993ad8f2d1adcb42e526f2b92be27ec7e278/desktop/cef/main.cc#L691-L701) turned a new-tab POST into a GET. A CEF 158.0.7 experiment on that revision preserved the POST by keeping Chromium's child browser alive. Canopy now keeps that browser for [new-tab POSTs](../desktop/check-form-tabs). Chromium sends the body directly to the site. Canopy adds the result as a child of the owning page’s visit. Links and GET forms still use the URL queue.
 
 ## What the alternatives showed
 

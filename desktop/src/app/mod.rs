@@ -244,6 +244,7 @@ impl Shell {
                 .detach();
             }
             Shell::watch_live_pages(cx);
+            cx.on_release(|app, _| app.drop_background()).detach();
             cx.observe_self(Shell::save_page_text).detach();
             let focus = cx.focus_handle();
             focus.focus(window, cx);
@@ -472,6 +473,8 @@ enum SessionTarget {
     Join(TreeId),
 }
 
+const FIRST_FORM_REQUEST: u32 = 1 << 30;
+
 struct Load {
     attempt: Attempt,
     id: u32,
@@ -517,7 +520,10 @@ impl Load {
     }
 
     fn command(&self) -> Option<String> {
-        if self.attempt != Attempt::Issued || !matches!(self.url.scheme(), "http" | "https") {
+        if self.id >= FIRST_FORM_REQUEST
+            || self.attempt != Attempt::Issued
+            || !matches!(self.url.scheme(), "http" | "https")
+        {
             return None;
         }
         let id = self.id;
@@ -1092,6 +1098,7 @@ impl Shell {
 
     fn cancel(&mut self) {
         self.cancel_permission();
+        let form = self.pending_form();
         if let Some(load) = self.loading.take() {
             if load.attempt == Attempt::Issued {
                 self.page.send(format!("stop {}", load.id));
@@ -1100,6 +1107,9 @@ impl Shell {
                 }
             }
             self.tree.failed();
+            if let Some(visit) = form {
+                self.dismiss_form(visit);
+            }
         }
     }
 
@@ -1346,9 +1356,13 @@ impl Shell {
         Ok(())
     }
 
+    fn next_load_id(&mut self) -> u32 {
+        self.next_request = self.next_request % (FIRST_FORM_REQUEST - 1) + 1;
+        self.next_request
+    }
+
     fn start_load(&mut self, url: Url, target: Target) -> Load {
-        self.next_request += 1;
-        let load = Load::new(self.next_request, url, target);
+        let load = Load::new(self.next_load_id(), url, target);
         if self.imports.ready
             && let Some(command) = load.command()
         {
@@ -1551,6 +1565,15 @@ impl Shell {
             }
             self.print_document_closed(document);
             self.text_reads.cancel(Some(document));
+        }
+        if let Event::Failed { request, .. }
+        | Event::PreloadAuth { request }
+        | Event::Crashed { request, .. } = event
+            && request >= FIRST_FORM_REQUEST
+            && self.form_failed(request)
+        {
+            self.notice("The form did not open a page.".into());
+            return Ok(());
         }
         if let Event::Crashed { document, request } = event {
             self.crashed(document, request, cx);
@@ -2805,6 +2828,7 @@ impl Shell {
                 }
                 return;
             }
+            (true, false, "w") if self.pending_form().is_some() => return self.cancel(),
             (true, false, "w") => {
                 if let Some(id) = self.forest.current() {
                     self.change(Change::ClosePage(id), cx);
