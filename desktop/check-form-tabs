@@ -19,7 +19,7 @@ source_id=$(current)
 [[ $(cat "$requests") == 'POST /form-tabs/source equal=True' ]] || fail 'Same-tab POST failed'
 
 child_tab() {
-    local child
+    local child title=$2 opener=false
     "$V" click 400 "$1"
     for _ in {1..60}; do
         child=$(sql "select id from visits where parent_id='$source_id' and opened_at is null")
@@ -31,10 +31,25 @@ child_tab() {
     expect_visit "$2" "$child"
     [[ $(sql "select url from visits where id='$child' and parent_id='$source_id'
         and opened_at is not null") == "$url/form-tabs/$2" ]] || fail "Wrong $2 branch or URL"
+    [[ $2 != named ]] || opener=true
+    "$V" click 405 125
+    "$V" type ok
+    title="$2 ok $opener"
+    expect_visit "$title" "$child"
     "$V" dispatch key ctrl+Tab
     expect_visit Source "$source_id"
+    if [[ $2 == named ]]; then
+        "$V" click 400 320
+        title=reuse
+    fi
     "$V" dispatch key ctrl+Tab
-    expect_visit "$2" "$child"
+    expect_visit "$title" "$child"
+    if [[ $2 == named ]]; then
+        [[ $(sql "select url from visits where id='$child'") == "$url/form-tabs/reuse" ]] || fail 'Stale named URL'
+        "$V" click 405 125
+        "$V" type ok
+        expect_visit 'reuse ok true' "$child"
+    fi
     "$V" dispatch key ctrl+w
     expect_visit Source "$source_id"
     echo "PASS $2 tab kept its parent and returned to Source on close"
@@ -47,6 +62,58 @@ child_tab 140 blank
 child_tab 200 named
 child_tab 260 receipt
 [[ $(sql "select count(*) from visits where parent_id='$source_id'") == 4 ]] || fail 'Expected four child visits'
+wait_for_visit() {
+    local query="select id from visits where parent_id='$source_id' and url='$url/form-tabs/$1' and ($2)"
+    for _ in {1..60}; do
+        visit=$(sql "$query")
+        [[ -z $visit ]] || return 0
+        sleep .1
+    done
+    fail "Expected $1 with $2"
+}
+
+"$V" click 400 380
+wait_for_visit held 'opened_at is null'
+held=$visit
+"$V" click 400 440
+wait_for_visit cancel 'opened_at is null'
+[[ $visit != "$held" && $(current) == "$source_id" ]] || fail 'Overlapping submissions lost a visit'
+"$V" click 1197 109
+wait_for_visit cancel 'dismissed_at is not null or branch_settled_at is not null'
+touch "$RUN/port.cancel"
+"$V" key ctrl+Tab
+touch "$RUN/port.held"
+expect_visit held "$held"
+"$V" dispatch key ctrl+w
+expect_visit Source "$source_id"
+echo 'PASS closing the second waiting tab kept the first request live'
+
+"$V" click 400 500
+wait_for_visit abort 'dismissed_at is not null'
+expect_visit Source "$source_id"
+echo 'PASS a response without a document left no waiting link'
+
+"$V" click 400 560
+wait_for_visit claim 'opened_at is null'
+"$V" key ctrl+Tab
+"$V" key ctrl+w
+touch "$RUN/port.claim"
+wait_for_visit claim 'dismissed_at is not null'
+expect_visit Source "$source_id"
+echo 'PASS closing a claimed request kept the source tab'
+
+"$V" click 400 620
+wait_for_visit pending 'opened_at is null'
+pending=$visit
+"$V" click 400 680
+wait_for_visit replace 'opened_at is null'
+[[ $visit == "$pending" ]] || fail 'Named target changed visits'
+touch "$RUN/port.pending"
+"$V" key ctrl+Tab
+expect_visit replace "$pending"
+"$V" key ctrl+w
+expect_visit Source "$source_id"
+echo 'PASS the second submission replaced the pending named request'
 close_window
 sort "$requests" | uniq -c
 diff -u --label expected --label received - "$requests" <<'REQUESTS'
@@ -54,6 +121,13 @@ POST /form-tabs/source equal=True
 GET /form-tabs/link equal=True
 POST /form-tabs/blank equal=True
 POST /form-tabs/named equal=True
+POST /form-tabs/reuse equal=True
 POST /form-tabs/redirect equal=True
 GET /form-tabs/receipt equal=True
+POST /form-tabs/held equal=True
+POST /form-tabs/cancel equal=True
+POST /form-tabs/abort equal=True
+POST /form-tabs/claim equal=True
+POST /form-tabs/pending equal=True
+POST /form-tabs/replace equal=True
 REQUESTS

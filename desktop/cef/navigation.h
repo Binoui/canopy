@@ -67,8 +67,6 @@ class Navigation {
     int closing_ = 0;
     static constexpr const char *close_url_ = "https://close.canopy.invalid/";
 
-    static bool web(std::string_view url) { return url.starts_with("https://") || url.starts_with("http://"); }
-
     void flush() {
         while (!notices_.empty() && !notices_.front().method) {
             auto &notice = notices_.front();
@@ -146,6 +144,7 @@ class Navigation {
     bool can_read(int document) const {
         return document && document == document_ && document == published_ && notices_.empty();
     }
+    bool submitting() const { return submission_; }
     bool loading() const { return load_.has_value(); }
     bool traversing() const { return traversal_.has_value(); }
     bool reloading() const { return load_ && load_->reload; }
@@ -201,6 +200,10 @@ class Navigation {
         notices_.push_back({0, event, std::nullopt});
         flush();
     }
+
+    static bool web(std::string_view url) { return url.starts_with("https://") || url.starts_with("http://"); }
+
+    void adopt(int request, const std::string &url) { load_ = Load{request, url, true, false}; }
 
     enum class LoadMode { Open, Reload, HardReload };
 

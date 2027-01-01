@@ -145,8 +145,28 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
   <button name=send value=blank>Blank</button>
   <button name=send value=named formaction="/form-tabs/named" formtarget="report">Named</button>
   <button name=send value=redirect formaction="/form-tabs/redirect">Redirect</button>
+  <button name=send value=reuse formaction="/form-tabs/reuse" formtarget="report">Reuse</button>
+  <button name=send value=held formaction="/form-tabs/held">Held</button>
+  <button name=send value=cancel formaction="/form-tabs/cancel">Cancel</button>
+  <button name=send value=abort formaction="/form-tabs/abort">Abort</button>
+  <button name=send value=claim formaction="/form-tabs/claim">Claim</button>
+  <button name=send value=pending formaction="/form-tabs/pending" formtarget="report">Pending</button>
+  <button name=send value=replace formaction="/form-tabs/replace" formtarget="report">Replace</button>
 </form>""")
-        self.page(target, "")
+        if target == "abort":
+            self.send_response(204)
+            self.end_headers()
+            return
+        if target in ("held", "cancel", "claim", "pending"):
+            for _ in range(300):
+                if Path(sys.argv[1]).with_suffix("." + target).exists():
+                    break
+                sleep(.05)
+            if target != "held":
+                return
+        self.page(target, """
+<input style="position:fixed;top:50px;left:40px"
+       oninput="document.title = location.pathname.split('/').pop() + ' ' + this.value + ' ' + !!window.opener">""")
 
     def do_GET(self):
         if self.path == "/form-tabs":

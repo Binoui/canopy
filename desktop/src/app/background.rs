@@ -4,6 +4,7 @@
 use super::*;
 use canopy::{
     address::web_url,
+    browser::{Document, Navigation},
     budget::{self, Budget, Droppable},
 };
 use gpui::RenderImage;
@@ -76,15 +77,20 @@ impl Background {
         self.pictures.get(&visit).cloned()
     }
 
-    /// Requests end with the helper that was running them.
-    pub(super) fn helper_lost(&mut self) {
-        self.queue.clear();
-        self.loads.clear();
+    fn take_request(&mut self, request: u32) -> Option<VisitId> {
+        let index = self.loads.iter().position(|l| l.load.id == request)?;
+        Some(self.loads.remove(index).visit)
     }
 
     pub(super) fn crashed(&mut self, request: u32) {
-        self.loads.retain(|l| l.load.id != request);
+        self.take_request(request);
     }
+}
+
+fn form_url(address: &str) -> Option<Url> {
+    web_url(address)
+        .ok()
+        .filter(|url| url.username().is_empty() && url.password().is_none())
 }
 
 fn picture(jpeg: &str) -> Option<Arc<RenderImage>> {
@@ -139,13 +145,12 @@ impl Shell {
             else {
                 continue;
             };
-            self.next_request += 1;
+            let request = self.next_load_id();
             self.background.memory.starts += 1;
-            self.page
-                .send(format!("preload {} {url}", self.next_request));
+            self.page.send(format!("preload {request} {url}"));
             self.background.loads.push(Loading {
                 visit,
-                load: Load::new(self.next_request, url, Target::Load { scroll: 0 }),
+                load: Load::new(request, url, Target::Load { scroll: 0 }),
                 since: Instant::now(),
             });
         }
@@ -167,7 +172,9 @@ impl Shell {
         queue.retain(|visit| self.still_waiting(*visit));
         self.background.queue = queue;
         for loading in std::mem::take(&mut self.background.loads) {
-            if self.still_waiting(loading.visit) && loading.since.elapsed() < PATIENCE {
+            if self.still_waiting(loading.visit)
+                && (loading.load.id >= FORM_REQUEST || loading.since.elapsed() < PATIENCE)
+            {
                 self.background.loads.push(loading);
             } else {
                 self.page.send(format!("stop {}", loading.load.id));
@@ -197,12 +204,122 @@ impl Shell {
         Ok(())
     }
 
+    pub(super) fn drop_background(&mut self) {
+        self.background.queue.clear();
+        for loading in std::mem::take(&mut self.background.loads) {
+            if loading.load.id >= FORM_REQUEST {
+                self.dismiss_form(loading.visit);
+            }
+        }
+        if let Some(visit) = self.pending_form() {
+            self.dismiss_form(visit);
+        }
+    }
+
+    pub(super) fn pending_form(&self) -> Option<VisitId> {
+        self.loading.as_ref().filter(|l| l.id >= FORM_REQUEST)?;
+        self.tree.view.restoring(&self.tree.browser)
+    }
+
+    // A canceled submission cannot be reopened as a link to the form action.
+    pub(super) fn dismiss_form(&mut self, visit: VisitId) {
+        if self.still_waiting(visit)
+            && let Err(error) = self
+                .tree
+                .browser
+                .dismiss(visit)
+                .and_then(|_| self.refresh())
+        {
+            self.notice(error.to_string());
+        }
+    }
+
+    pub(super) fn form_failed(&mut self, request: u32) -> bool {
+        if self.loading.as_ref().is_some_and(|l| l.id == request) {
+            self.cancel();
+        } else if let Some(visit) = self.background.take_request(request) {
+            self.dismiss_form(visit);
+            self.load_waiting();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn accept_form_tab(
+        &mut self,
+        document: u32,
+        request: u32,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let Some(view) = Self::reading(
+            self.document.filter(|_| self.loading.is_none()),
+            &self.tree.view,
+            &self.panes,
+            document,
+        ) else {
+            return Ok(false);
+        };
+        let Some(url) = form_url(url) else {
+            return Ok(false);
+        };
+        let Some(visit) = view.queue(&mut self.tree.browser, url.clone(), "")? else {
+            return Ok(false);
+        };
+        if let Err(error) = self.queued(Some(visit), false, cx) {
+            self.tree.browser.dismiss(visit)?;
+            return Err(error);
+        }
+        self.background.loads.push(Loading {
+            visit,
+            load: Load::new(request, url, Target::Load { scroll: 0 }),
+            since: Instant::now(),
+        });
+        Ok(true)
+    }
+
+    // A named window can receive another form after it has already been read.
+    // Replace its address in place without selecting it or making a second tab.
+    fn replace_form_target(&mut self, visit: VisitId, url: &str) -> Result<Option<Document>> {
+        let Some(url) = form_url(url) else {
+            return Ok(None);
+        };
+        let mut navigation = Navigation::default();
+        self.tree.browser.restore(&mut navigation, visit)?;
+        let ticket = navigation
+            .pending_ticket()
+            .context("Missing named form target")?;
+        navigation.started(ticket);
+        self.tree
+            .browser
+            .commit_load(&mut navigation, ticket, url, Visibility::Hidden)?;
+        Ok(navigation.current)
+    }
+
     pub(super) fn observe_background(
         &mut self,
         event: &Event,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
         match event {
+            Event::FormTab {
+                document,
+                request,
+                url,
+            } => {
+                if *request < FORM_REQUEST
+                    || self.loading.as_ref().is_some_and(|l| l.id == *request)
+                    || self.background.loads.iter().any(|l| l.load.id == *request)
+                {
+                    return Ok(true);
+                }
+                let accepted = self.accept_form_tab(*document, *request, url, cx);
+                if !matches!(accepted, Ok(true)) {
+                    self.page.send(format!("stop {request}"));
+                }
+                accepted.map(|_| true)
+            }
             Event::Commit {
                 request,
                 previous,
@@ -210,12 +327,15 @@ impl Shell {
                 url,
                 history,
             } => {
-                let visit = if *request == 0 {
-                    self.unseen(*previous)
+                let visit = if *request != 0 {
+                    self.background.take_request(*request)
+                } else if history.submission && !self.viewing(*previous) {
+                    self.live_pages
+                        .iter()
+                        .find(|p| p.document == *previous)
+                        .map(|p| p.committed.visit)
                 } else {
-                    let loads = &mut self.background.loads;
-                    let index = loads.iter().position(|l| l.load.id == *request);
-                    index.map(|index| loads.remove(index).visit)
+                    self.unseen(*previous)
                 };
                 let Some(visit) = visit else {
                     return Ok(false);
@@ -226,6 +346,8 @@ impl Shell {
                             .arrive_unseen(visit, *document, url, history)
                             .map(Some)
                     })
+                } else if *request == 0 && history.submission && !self.forest.is_waiting(visit) {
+                    self.replace_form_target(visit, url)
                 } else {
                     Ok(None)
                 };
@@ -236,9 +358,24 @@ impl Shell {
                     self.refresh_waiting()?;
                     self.remember_document(*document, page, None, *previous, Some(history), cx);
                     self.apply_mute();
+                    if let Some(Target::Select {
+                        document: wanted,
+                        step,
+                    }) = self.loading.as_ref().map(|l| l.target)
+                        && wanted == *previous
+                        && *previous != *document
+                    {
+                        self.retry(Target::Select {
+                            document: *document,
+                            step,
+                        })?;
+                    }
                 } else {
                     self.end_document(*previous, cx);
                     self.page.send(format!("discard {document}"));
+                    if *request >= FORM_REQUEST {
+                        self.dismiss_form(visit);
+                    }
                 }
                 self.load_waiting();
                 Ok(true)
@@ -327,6 +464,15 @@ impl Shell {
             .iter()
             .enumerate()
             .filter(|(_, p)| !self.viewing(p.document) && !self.in_use(p.document))
+            // A waiting POST result has no URL-only fallback.
+            .filter(|(_, p)| {
+                !self.forest.is_waiting(p.committed.visit)
+                    || !p
+                        .history
+                        .current()
+                        .and_then(|id| p.history.entry(id))
+                        .is_some_and(|e| e.post)
+            })
             .map(|(index, p)| Droppable {
                 page: p.document,
                 last_shown: index as u64,

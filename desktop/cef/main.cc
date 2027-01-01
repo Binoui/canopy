@@ -136,6 +136,7 @@ class Session final : public CefBaseRefCounted {
     void Select(CefRefPtr<Page> next, int peer);
     void ViewInput(std::string_view command, std::string_view args);
 
+    friend class Page;
     bool reference_focused_ = false;
     std::string theme_;
     IMPLEMENT_REFCOUNTING(Session);
@@ -565,6 +566,11 @@ class Page final : public CefClient,
                 permissions_->document(0);
                 logins_->reset();
             }
+            // Reusing a named tab aborts its outstanding request before Chromium starts the replacement.
+            if (code == ERR_ABORTED && named_opener_ && navigation_.pending_request() >= form_range) {
+                CefPostDelayedTask(TID_UI, base::BindOnce(&Page::FinishAbortedTab, CefRefPtr<Page>(this)), 150);
+                return;
+            }
             const int request = navigation_.failed(code, failed_url.ToString());
             session_.auth.reconcile();
             if (auto it = session_.provisional.find(request);
@@ -573,6 +579,15 @@ class Page final : public CefClient,
                 if (!session_.transfers.contains(browser_->GetIdentifier()))
                     CefPostTask(TID_UI, base::BindOnce(&Page::Close, CefRefPtr<Page>(this)));
             }
+        }
+    }
+
+    void FinishAbortedTab() {
+        if (closing_ || !browser_ || navigation_.pending_request() < form_range)
+            return;
+        if (!browser_->IsLoading()) {
+            Navigation::reject(navigation_.pending_request(), ERR_ABORTED);
+            Close();
         }
     }
 
@@ -602,19 +617,35 @@ class Page final : public CefClient,
     }
 
     bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request,
-                        bool, bool redirect) override {
+                        bool gesture, bool redirect) override {
         if (mode_ == Mode::Fixture || !frame->IsMain())
             return false;
         const auto url = request->GetURL().ToString();
         if (mode_ == Mode::Browser) {
+            if (closing_)
+                return true;
             if (navigation_.finish_close(url))
                 return true;
             if (session_.transfers.contains(browser->GetIdentifier()))
                 return url != "about:blank";
-            // A page nobody has opened yet can still follow its own redirects.
-            if (closing_ ||
-                (!Visible() && !unseen_ && !navigation_.traversing() && session_.parked.contains(navigation_.document())) ||
-                !navigation_.allow(browser, request, redirect))
+            // Chromium reuses a named target without another OnBeforePopup.
+            auto source = session_.Focused();
+            const bool reuse = named_opener_ && source && source->navigation_.document() == named_opener_ &&
+                               source->AcceptsInput() && gesture && request->GetMethod() == "POST";
+            if (!Visible() && !unseen_ && !navigation_.traversing() && session_.parked.contains(navigation_.document()) &&
+                !reuse && !(named_opener_ && redirect && navigation_.submitting()))
+                return true;
+            if (tab_source_ && url != "about:blank") {
+                if (!StartTab(request, url, redirect)) {
+                    CefPostTask(TID_UI, base::BindOnce(&Page::Close, CefRefPtr<Page>(this)));
+                    return true;
+                }
+            } else if (!redirect && navigation_.pending_request() >= form_range) {
+                if (!reuse || !Navigation::web(url))
+                    return true;
+                navigation_.adopt(navigation_.pending_request(), url);
+            }
+            if (!navigation_.allow(browser, request, redirect))
                 return true;
             CancelPointer();
             files_.cancel();
@@ -690,16 +721,26 @@ class Page final : public CefClient,
         return true;
     }
 
-    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString &url, const CefString &,
-                       WindowOpenDisposition, bool gesture, const CefPopupFeatures &features, CefWindowInfo &window,
-                       CefRefPtr<CefClient> &client, CefBrowserSettings &settings, CefRefPtr<CefDictionaryValue> &,
-                       bool *) override {
+    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int popup_id, const CefString &url,
+                       const CefString &name, WindowOpenDisposition, bool gesture, const CefPopupFeatures &features,
+                       CefWindowInfo &window, CefRefPtr<CefClient> &client, CefBrowserSettings &settings,
+                       CefRefPtr<CefDictionaryValue> &extra, bool *) override {
         if (closing_ || !gesture || (!opener_ && (mode_ != Mode::Browser || session_.Focused() != this)))
             return true;
         if (!features.isPopup && !features.widthSet && !features.heightSet && !url.empty() && url != "about:blank") {
-            // Plain target=_blank links report a foreground tab here. Modified clicks use OnOpenURLFromTab.
-            Queue(url);
-            return true;
+            if (!Navigation::web(url.ToString()) || !AcceptsInput())
+                return true;
+            auto page = session_.NewPage();
+            page->tab_source_ = this;
+            page->source_document_ = opener_ ? popup_document_ : navigation_.document();
+            if (!name.empty())
+                page->named_opener_ = page->source_document_;
+            window.SetAsWindowless(0);
+            window.shared_texture_enabled = session_.gpu != nullptr;
+            extra = CefDictionaryValue::Create();
+            extra->SetBool("permissions", true);
+            client = page;
+            return false;
         }
         if (opener_ || session_.active != this || popup_ || !navigation_.document())
             return true;
@@ -711,6 +752,7 @@ class Page final : public CefClient,
         window.shared_texture_enabled = false;
         settings.windowless_frame_rate = std::min(viewport_.fps, 60);
         CancelPointer();
+        popup_id_ = popup_id;
         popup_ = new Page(session_, Mode::Popup, blocker_, nullptr);
         popup_->opener_ = this;
         popup_->opener_document_ = navigation_.document();
@@ -723,8 +765,9 @@ class Page final : public CefClient,
         return false;
     }
 
-    void OnBeforePopupAborted(CefRefPtr<CefBrowser>, int) override {
-        popup_ = nullptr;
+    void OnBeforePopupAborted(CefRefPtr<CefBrowser>, int popup_id) override {
+        if (popup_id_ == popup_id)
+            popup_ = nullptr;
     }
 
     void PopupEvent(const CefString &url, int print_source = 0) {
@@ -865,6 +908,13 @@ class Page final : public CefClient,
                 }
                 navigation_observer_ = browser->GetHost()->AddDevToolsMessageObserver(this);
                 worker_observer_ = WorkerNotifications::attach(browser);
+                if (tab_source_) {
+                    permissions_->foreground(false);
+                    HideUntilSelected();
+                    const int id = browser->GetIdentifier();
+                    if (id <= 0 || id >= form_range || !session_.provisional.emplace(form_range + id, this).second)
+                        return Close();
+                }
             }
             if (opener_) {
                 if (opener_->closing_ || !opener_->browser_ || session_.active != opener_ ||
@@ -1613,6 +1663,43 @@ class Page final : public CefClient,
         host->SetFocus(false);
     }
 
+    // The shell allocates ordinary loads below this range. CEF browser IDs are unique per process.
+    static constexpr int form_range = 1 << 30;
+
+    // OnBeforePopup has no method. Only the first main-frame request distinguishes a link from a form.
+    bool StartTab(CefRefPtr<CefRequest> request, const std::string &url, bool redirect) {
+        auto source = std::exchange(tab_source_, nullptr);
+        auto parent = source->opener_ ? source->opener_.get() : source.get();
+        if (redirect || !Navigation::web(url) || !source->AcceptsInput() || !source_document_ ||
+            source_document_ != (source->opener_ ? source->popup_document_ : source->navigation_.document()) ||
+            (source->opener_ && source->opener_document_ != parent->navigation_.document()))
+            return false;
+        if (request->GetMethod() == "GET")
+            parent->Queue(url);
+        if (request->GetMethod() != "POST")
+            return false;
+
+        const int id = form_range + browser_->GetIdentifier();
+        navigation_.adopt(id, url);
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "formtab");
+        event->SetInt("document", parent->navigation_.document());
+        event->SetInt("request", id);
+        event->SetString("url", url);
+        SendEvent(event);
+        return true;
+    }
+
+    void HideUntilSelected() {
+        unseen_ = true;
+        downloads_->active = false;
+        if (audio_)
+            audio_->mute(true);
+        browser_->GetHost()->WasHidden(true);
+        if (!session_.theme_.empty())
+            Input(session_.theme_);
+    }
+
     // The first showing ends the limits on a page loaded behind the one being read.
     void Seen() {
         if (!std::exchange(unseen_, false))
@@ -1713,7 +1800,8 @@ class Page final : public CefClient,
     std::string origin_;
     CefString favicon_;
     bool favicon_requested_ = false;
-    CefRefPtr<Page> opener_, popup_;
+    CefRefPtr<Page> opener_, popup_, tab_source_;
+    int source_document_ = 0, named_opener_ = 0, popup_id_ = 0;
     PageText page_text_;
     std::map<int, CefRefPtr<CefDictionaryValue>> links_;
     bool unseen_ = false;
@@ -2259,15 +2347,8 @@ void Session::Dispatch(const std::string &line) {
         Navigation::reject(request, ERR_FAILED);
         return;
     }
-    if (unseen) {
-        page->unseen_ = true;
-        page->downloads_->active = false;
-        if (page->audio_)
-            page->audio_->mute(true);
-        page->browser_->GetHost()->WasHidden(true);
-        if (!theme_.empty())
-            page->Input(theme_);
-    }
+    if (unseen)
+        page->HideUntilSelected();
     page->restore_y_ = scroll;
     if (!page->navigation_.load(page->browser_, request, line.substr(offset))) {
         provisional.erase(request);

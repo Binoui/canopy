@@ -445,6 +445,11 @@ pub enum Event {
         #[serde(default)]
         files: bool,
     },
+    FormTab {
+        document: u32,
+        request: u32,
+        url: String,
+    },
     Queue {
         document: u32,
         url: String,
