@@ -11,6 +11,7 @@ esac
 display=()
 storage=()
 browser=()
+launcher=(linux/sandbox)
 audio=(--mute-audio)
 if [[ ${1:-} == --canopy || ${1:-} == --import-gtk || ${1:-} == --import-storage ]]; then
     [[ ${CANOPY_WEB_DIR:-} == /* && -d $CANOPY_WEB_DIR && ! -L $CANOPY_WEB_DIR ]] || exit 2
@@ -18,6 +19,9 @@ if [[ ${1:-} == --canopy || ${1:-} == --import-gtk || ${1:-} == --import-storage
         audio=()
         browser=(--load-extension=/browsing-data --disable-chrome-login-prompt)
         storage+=(--ro-bind "$PWD/cef/browsing-data" /browsing-data)
+        if [[ $CANOPY_WEB_DIR == */web && -f ${CANOPY_WEB_DIR%/*}/local-extension.json && -x /usr/bin/python3 ]]; then
+            launcher=(/usr/bin/python3 -I cef/extension.py)
+        fi
     fi
     storage+=(--bind "$CANOPY_WEB_DIR" /tmp/probe/profile)
     if [[ ${1:-} == --canopy && -n ${CANOPY_UPLOAD_DIR:-} ]]; then
@@ -55,7 +59,7 @@ else
     graphics=(--ozone-platform=headless --use-angle=vulkan)
     enabled+=,Vulkan
 fi
-exec linux/sandbox "$mode" "${display[@]}" "${storage[@]}" \
+exec "${launcher[@]}" "$mode" "${display[@]}" "${storage[@]}" \
     --ro-bind "$PWD/target/cef/runtime" /app \
     /app/cef-page "$@" "${browser[@]}" "${graphics[@]}" --enable-features="$enabled" --disable-features="$disabled" --disable-background-networking \
     --disable-component-update --no-first-run --no-default-browser-check "${audio[@]}"
