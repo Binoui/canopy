@@ -473,8 +473,7 @@ enum SessionTarget {
     Join(TreeId),
 }
 
-// CEF owns the upper half of the positive signed request IDs for new-tab forms.
-const FORM_REQUEST: u32 = 1 << 30;
+const FIRST_FORM_REQUEST: u32 = 1 << 30;
 
 struct Load {
     attempt: Attempt,
@@ -521,7 +520,7 @@ impl Load {
     }
 
     fn command(&self) -> Option<String> {
-        if self.id >= FORM_REQUEST
+        if self.id >= FIRST_FORM_REQUEST
             || self.attempt != Attempt::Issued
             || !matches!(self.url.scheme(), "http" | "https")
         {
@@ -1358,7 +1357,7 @@ impl Shell {
     }
 
     fn next_load_id(&mut self) -> u32 {
-        self.next_request = self.next_request % (FORM_REQUEST - 1) + 1;
+        self.next_request = self.next_request % (FIRST_FORM_REQUEST - 1) + 1;
         self.next_request
     }
 
@@ -1570,7 +1569,7 @@ impl Shell {
         if let Event::Failed { request, .. }
         | Event::PreloadAuth { request }
         | Event::Crashed { request, .. } = event
-            && request >= FORM_REQUEST
+            && request >= FIRST_FORM_REQUEST
             && self.form_failed(request)
         {
             self.notice("The form did not open a page.".into());

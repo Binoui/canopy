@@ -173,7 +173,7 @@ impl Shell {
         self.background.queue = queue;
         for loading in std::mem::take(&mut self.background.loads) {
             if self.still_waiting(loading.visit)
-                && (loading.load.id >= FORM_REQUEST || loading.since.elapsed() < PATIENCE)
+                && (loading.load.id >= FIRST_FORM_REQUEST || loading.since.elapsed() < PATIENCE)
             {
                 self.background.loads.push(loading);
             } else {
@@ -207,7 +207,7 @@ impl Shell {
     pub(super) fn drop_background(&mut self) {
         self.background.queue.clear();
         for loading in std::mem::take(&mut self.background.loads) {
-            if loading.load.id >= FORM_REQUEST {
+            if loading.load.id >= FIRST_FORM_REQUEST {
                 self.dismiss_form(loading.visit);
             }
         }
@@ -217,11 +217,12 @@ impl Shell {
     }
 
     pub(super) fn pending_form(&self) -> Option<VisitId> {
-        self.loading.as_ref().filter(|l| l.id >= FORM_REQUEST)?;
+        self.loading
+            .as_ref()
+            .filter(|l| l.id >= FIRST_FORM_REQUEST)?;
         self.tree.view.restoring(&self.tree.browser)
     }
 
-    // A canceled submission cannot be reopened as a link to the form action.
     pub(super) fn dismiss_form(&mut self, visit: VisitId) {
         if self.still_waiting(visit)
             && let Err(error) = self
@@ -279,8 +280,6 @@ impl Shell {
         Ok(true)
     }
 
-    // A named window can receive another form after it has already been read.
-    // Replace its address in place without selecting it or making a second tab.
     fn replace_form_target(&mut self, visit: VisitId, url: &str) -> Result<Option<Document>> {
         let Some(url) = form_url(url) else {
             return Ok(None);
@@ -308,7 +307,7 @@ impl Shell {
                 request,
                 url,
             } => {
-                if *request < FORM_REQUEST
+                if *request < FIRST_FORM_REQUEST
                     || self.loading.as_ref().is_some_and(|l| l.id == *request)
                     || self.background.loads.iter().any(|l| l.load.id == *request)
                 {
@@ -327,9 +326,10 @@ impl Shell {
                 url,
                 history,
             } => {
+                let reuse = *request == 0 && history.named_target_reuse && !self.viewing(*previous);
                 let visit = if *request != 0 {
                     self.background.take_request(*request)
-                } else if history.submission && !self.viewing(*previous) {
+                } else if reuse {
                     self.live_pages
                         .iter()
                         .find(|p| p.document == *previous)
@@ -346,7 +346,7 @@ impl Shell {
                             .arrive_unseen(visit, *document, url, history)
                             .map(Some)
                     })
-                } else if *request == 0 && history.submission && !self.forest.is_waiting(visit) {
+                } else if reuse && !self.forest.is_waiting(visit) {
                     self.replace_form_target(visit, url)
                 } else {
                     Ok(None)
@@ -373,7 +373,7 @@ impl Shell {
                 } else {
                     self.end_document(*previous, cx);
                     self.page.send(format!("discard {document}"));
-                    if *request >= FORM_REQUEST {
+                    if *request >= FIRST_FORM_REQUEST {
                         self.dismiss_form(visit);
                     }
                 }
@@ -452,6 +452,16 @@ impl Shell {
         .detach();
     }
 
+    fn can_evict(&self, page: &LivePage) -> bool {
+        let waiting_post = self.forest.is_waiting(page.committed.visit)
+            && page
+                .history
+                .current()
+                .and_then(|id| page.history.entry(id))
+                .is_some_and(|entry| entry.post);
+        !self.viewing(page.document) && !self.in_use(page.document) && !waiting_post
+    }
+
     fn relieve_memory(&mut self, used: u64, cx: &mut Context<Self>) {
         let Some(budget) = self.background.memory.budget else {
             return;
@@ -463,16 +473,7 @@ impl Shell {
             .live_pages
             .iter()
             .enumerate()
-            .filter(|(_, p)| !self.viewing(p.document) && !self.in_use(p.document))
-            // A waiting POST result has no URL-only fallback.
-            .filter(|(_, p)| {
-                !self.forest.is_waiting(p.committed.visit)
-                    || !p
-                        .history
-                        .current()
-                        .and_then(|id| p.history.entry(id))
-                        .is_some_and(|e| e.post)
-            })
+            .filter(|(_, page)| self.can_evict(page))
             .map(|(index, p)| Droppable {
                 page: p.document,
                 last_shown: index as u64,

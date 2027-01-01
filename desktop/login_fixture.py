@@ -128,12 +128,12 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
         path = self.path.partition("?")[0]
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         target = path.rsplit("/", 1)[-1]
-        expected = b"" if target in ("link", "receipt") else b"note=A%2BB+%26+C&send=" + target.encode()
+        expected = b"" if target in ("link", "receipt", "report") else b"note=A%2BB+%26+C&send=" + target.encode()
         with Path(sys.argv[1]).with_suffix(".tabs").open("a") as log:
             print(self.command, path, f"equal={body == expected}", file=log)
-        if path == "/form-tabs/redirect":
+        if target in ("redirect", "forward"):
             self.send_response(303)
-            self.send_header("Location", "/form-tabs/receipt")
+            self.send_header("Location", "/form-tabs/receipt" if target == "redirect" else "/form-tabs/report")
             self.end_headers()
             return
         if path == "/form-tabs/source":
@@ -152,6 +152,8 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
   <button name=send value=claim formaction="/form-tabs/claim">Claim</button>
   <button name=send value=pending formaction="/form-tabs/pending" formtarget="report">Pending</button>
   <button name=send value=replace formaction="/form-tabs/replace" formtarget="report">Replace</button>
+  <button name=send value=forward formaction="/form-tabs/forward" formtarget="report"
+          style="position:fixed;left:300px;top:240px">Reuse with redirect</button>
 </form>""")
         if target == "abort":
             self.send_response(204)

@@ -49,6 +49,12 @@ child_tab() {
         "$V" click 405 125
         "$V" type ok
         expect_visit 'reuse ok true' "$child"
+        "$V" key ctrl+Tab
+        expect_visit Source "$source_id"
+        "$V" click 700 320
+        "$V" key ctrl+Tab
+        expect_visit report "$child"
+        [[ $(sql "select url from visits where id='$child' and parent_id='$source_id'") == "$url/form-tabs/report" ]] || fail 'Wrong named redirect'
     fi
     "$V" dispatch key ctrl+w
     expect_visit Source "$source_id"
@@ -147,6 +153,8 @@ GET /form-tabs/link equal=True
 POST /form-tabs/blank equal=True
 POST /form-tabs/named equal=True
 POST /form-tabs/reuse equal=True
+POST /form-tabs/forward equal=True
+GET /form-tabs/report equal=True
 POST /form-tabs/redirect equal=True
 GET /form-tabs/receipt equal=True
 POST /form-tabs/held equal=True

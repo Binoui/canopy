@@ -561,17 +561,22 @@ class Page final : public CefClient,
     void OnLoadError(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, ErrorCode code, const CefString &,
                      const CefString &failed_url) override {
         if (mode_ == Mode::Browser && frame->IsMain() && !closing_) {
+            const auto url = failed_url.ToString();
+            if (named_opener_ && navigation_.submitting() && !navigation_.submitting_to(url))
+                return;
             if (code != ERR_ABORTED) {
                 files_.cancel();
                 permissions_->document(0);
                 logins_->reset();
             }
-            // Reusing a named tab aborts its outstanding request before Chromium starts the replacement.
-            if (code == ERR_ABORTED && named_opener_ && navigation_.pending_request() >= form_range) {
-                CefPostDelayedTask(TID_UI, base::BindOnce(&Page::FinishAbortedTab, CefRefPtr<Page>(this)), 150);
+            // Chromium reports ERR_ABORTED and an idle browser before starting a named replacement.
+            if (code == ERR_ABORTED && named_opener_ && navigation_.pending_request() >= first_form_request) {
+                navigation_.cancel_submission();
+                auto finish = base::BindOnce(&Page::FinishAbortedTab, CefRefPtr<Page>(this), named_attempt_);
+                CefPostDelayedTask(TID_UI, std::move(finish), 150);
                 return;
             }
-            const int request = navigation_.failed(code, failed_url.ToString());
+            const int request = navigation_.failed(code, url);
             session_.auth.reconcile();
             if (auto it = session_.provisional.find(request);
                 it != session_.provisional.end() && it->second == this) {
@@ -582,8 +587,8 @@ class Page final : public CefClient,
         }
     }
 
-    void FinishAbortedTab() {
-        if (closing_ || !browser_ || navigation_.pending_request() < form_range)
+    void FinishAbortedTab(unsigned attempt) {
+        if (attempt != named_attempt_ || closing_ || !browser_ || navigation_.pending_request() < first_form_request)
             return;
         if (!browser_->IsLoading()) {
             Navigation::reject(navigation_.pending_request(), ERR_ABORTED);
@@ -630,8 +635,8 @@ class Page final : public CefClient,
                 return url != "about:blank";
             // Chromium reuses a named target without another OnBeforePopup.
             auto source = session_.Focused();
-            const bool reuse = named_opener_ && source && source->navigation_.document() == named_opener_ &&
-                               source->AcceptsInput() && gesture && request->GetMethod() == "POST";
+            const bool reuse = !tab_source_ && !redirect && named_opener_ && source && source->AcceptsInput() &&
+                               source->navigation_.document() == named_opener_ && gesture && request->GetMethod() == "POST";
             if (!Visible() && !unseen_ && !navigation_.traversing() && session_.parked.contains(navigation_.document()) &&
                 !reuse && !(named_opener_ && redirect && navigation_.submitting()))
                 return true;
@@ -640,13 +645,15 @@ class Page final : public CefClient,
                     CefPostTask(TID_UI, base::BindOnce(&Page::Close, CefRefPtr<Page>(this)));
                     return true;
                 }
-            } else if (!redirect && navigation_.pending_request() >= form_range) {
+            } else if (!redirect && navigation_.pending_request() >= first_form_request) {
                 if (!reuse || !Navigation::web(url))
                     return true;
                 navigation_.adopt(navigation_.pending_request(), url);
             }
-            if (!navigation_.allow(browser, request, redirect))
+            if (!navigation_.allow(browser, request, redirect, reuse))
                 return true;
+            if (reuse)
+                ++named_attempt_;
             CancelPointer();
             files_.cancel();
             passkeys_->cancel();
@@ -912,7 +919,8 @@ class Page final : public CefClient,
                     permissions_->foreground(false);
                     HideUntilSelected();
                     const int id = browser->GetIdentifier();
-                    if (id <= 0 || id >= form_range || !session_.provisional.emplace(form_range + id, this).second)
+                    if (id <= 0 || id >= first_form_request ||
+                        !session_.provisional.emplace(first_form_request + id, this).second)
                         return Close();
                 }
             }
@@ -1663,10 +1671,9 @@ class Page final : public CefClient,
         host->SetFocus(false);
     }
 
-    // The shell allocates ordinary loads below this range. CEF browser IDs are unique per process.
-    static constexpr int form_range = 1 << 30;
+    static constexpr int first_form_request = 1 << 30;
 
-    // OnBeforePopup has no method. Only the first main-frame request distinguishes a link from a form.
+    // OnBeforePopup omits the method. The first main-frame request distinguishes GET from POST.
     bool StartTab(CefRefPtr<CefRequest> request, const std::string &url, bool redirect) {
         auto source = std::exchange(tab_source_, nullptr);
         auto parent = source->opener_ ? source->opener_.get() : source.get();
@@ -1679,7 +1686,7 @@ class Page final : public CefClient,
         if (request->GetMethod() != "POST")
             return false;
 
-        const int id = form_range + browser_->GetIdentifier();
+        const int id = first_form_request + browser_->GetIdentifier();
         navigation_.adopt(id, url);
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "formtab");
@@ -1801,6 +1808,7 @@ class Page final : public CefClient,
     CefString favicon_;
     bool favicon_requested_ = false;
     CefRefPtr<Page> opener_, popup_, tab_source_;
+    unsigned named_attempt_ = 0;
     int source_document_ = 0, named_opener_ = 0, popup_id_ = 0;
     PageText page_text_;
     std::map<int, CefRefPtr<CefDictionaryValue>> links_;

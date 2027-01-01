@@ -131,6 +131,8 @@ pub struct HistorySnapshot {
     pub post: bool,
     pub traversal: bool,
     pub submission: bool,
+    #[serde(default)]
+    pub named_target_reuse: bool,
 }
 
 impl HistorySnapshot {
