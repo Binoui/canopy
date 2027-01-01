@@ -216,6 +216,15 @@ impl Shell {
         }
     }
 
+    pub(super) fn form_in_flight(&self, visit: VisitId) -> bool {
+        self.pending_form() == Some(visit)
+            || self
+                .background
+                .loads
+                .iter()
+                .any(|l| l.visit == visit && l.load.id >= FIRST_FORM_REQUEST)
+    }
+
     pub(super) fn pending_form(&self) -> Option<VisitId> {
         self.loading
             .as_ref()

@@ -635,11 +635,15 @@ class Page final : public CefClient,
                 return url != "about:blank";
             // Chromium reuses a named target without another OnBeforePopup.
             auto source = session_.Focused();
-            const bool reuse = !tab_source_ && !redirect && named_opener_ && source && source->AcceptsInput() &&
-                               source->navigation_.document() == named_opener_ && gesture && request->GetMethod() == "POST";
+            const bool from_opener = !tab_source_ && !redirect && gesture && named_opener_ && source &&
+                                     source->AcceptsInput() && source->navigation_.document() == named_opener_;
+            const bool reuse = from_opener && request->GetMethod() == "POST";
             if (!Visible() && !unseen_ && !navigation_.traversing() && session_.parked.contains(navigation_.document()) &&
-                !reuse && !(named_opener_ && redirect && navigation_.submitting()))
+                !reuse && !(named_opener_ && redirect && navigation_.submitting())) {
+                if (from_opener && request->GetMethod() == "GET" && Navigation::web(url))
+                    source->Queue(url);
                 return true;
+            }
             if (tab_source_ && url != "about:blank") {
                 if (!StartTab(request, url, redirect)) {
                     CefPostTask(TID_UI, base::BindOnce(&Page::Close, CefRefPtr<Page>(this)));

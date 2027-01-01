@@ -454,6 +454,11 @@ impl Shell {
             }
             page
         } else {
+            if let Act::Select(visit) = act
+                && self.form_in_flight(visit)
+            {
+                return self.notice("Wait for the form to finish loading first.".into());
+            }
             let mut page = Secondary::default();
             match page.view.request(
                 &mut self.tree.browser,
