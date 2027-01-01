@@ -36,7 +36,7 @@ Sync uses end-to-end encryption. You can [host the server yourself](server/READM
 
 ## Quick start
 
-For now, build Canopy from source. The desktop shown above runs on x86-64 Linux with X11 or Wayland. It uses GPUI for the interface and Chromium via CEF for web pages. The [optional GTK build](#install-it) uses WebKitGTK and has different controls.
+For now, build Canopy from source. The desktop shown above runs on x86-64 Linux with X11 or Wayland. It uses GPUI for the interface and Chromium via [CEF](docs/desktop-engine.md) for web pages. The [optional GTK build](#install-it) uses WebKitGTK and has different controls.
 
 Install Rustup and the dependencies for your distribution. The checkout selects Rust 1.100.1.
 
