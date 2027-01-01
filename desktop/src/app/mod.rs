@@ -5,6 +5,7 @@ mod chrome;
 mod cli;
 mod closing;
 mod column;
+mod devtools;
 mod favorites;
 mod file_drag;
 mod forms;
@@ -318,6 +319,8 @@ impl Shell {
                 prompt_keys: Default::default(),
                 closing: Vec::new(),
                 popup: None,
+                inspector: None,
+                inspector_keys: Default::default(),
                 main_page_bounds: Bounds::default(),
                 tools: chrome::reading::Tools::default(),
                 menu: None,
@@ -618,6 +621,8 @@ struct Shell {
     prompt_keys: std::collections::HashSet<String>,
     closing: Vec<closing::Closing>,
     popup: Option<chrome::popup::Popup>,
+    inspector: Option<chrome::devtools::Inspector>,
+    inspector_keys: std::collections::HashSet<String>,
     main_page_bounds: Bounds<Pixels>,
     tools: chrome::reading::Tools,
     menu: Option<chrome::menu::Menu>,
@@ -1998,6 +2003,14 @@ impl Shell {
                 self.end_widget(document, id, cx);
                 return Ok(());
             }
+            Event::DevTools {
+                request,
+                target,
+                frontend,
+            } => {
+                self.inspector_changed(request, target, frontend, cx);
+                return Ok(());
+            }
             Event::Popup {
                 document,
                 print_source,
@@ -2067,11 +2080,17 @@ impl Shell {
                 y,
                 target,
             } if self.page_input() == Some(document)
+                && self.inspector.is_none()
                 && self.popup.is_none()
                 && self.loading.is_none()
                 && !self.mode.overlay() =>
             {
-                self.show_menu(x as f32, y as f32, target);
+                self.show_menu(
+                    x as f32,
+                    y as f32,
+                    target,
+                    devtools::InspectAt::Element { x, y },
+                );
                 return Ok(());
             }
             Event::Matches {
@@ -2519,6 +2538,9 @@ impl Shell {
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
         cx.notify();
+        if self.inspector_key(event, window, cx) {
+            return;
+        }
         if !ctrl && !alt && self.passkey_key(event, window, cx) {
             self.prompt_keys.insert(key.to_owned());
             return;
@@ -2702,6 +2724,8 @@ impl Shell {
                     && !ctrl
                     && !alt
                     && key != "f5"
+                    && key != "menu"
+                    && !(shift && key == "f10")
                     && !self.find_focused()
                 {
                     if key == "escape" && self.third_visible() && self.restore_panes() {
@@ -2734,7 +2758,7 @@ impl Shell {
                 Mode::Row { id, .. } => Some(id),
                 Mode::Tab(id) => return self.tree_menu(id, gpui::point(px(12.), px(BAR)), cx),
                 Mode::Read if self.page_input().is_some() => {
-                    return self.show_menu(12., 12., Default::default());
+                    return self.show_menu(12., 12., Default::default(), devtools::InspectAt::Page);
                 }
                 _ => None,
             };
@@ -3074,6 +3098,7 @@ impl Render for Shell {
         }
         self.sync_colors(cx);
         self.check_auth();
+        self.check_inspector(cx);
         self.check_print();
         self.check_share();
         self.check_passkey(cx);
@@ -3214,7 +3239,9 @@ impl Render for Shell {
             .text_size(px(12.5))
             .text_color(rgb(c.text))
             .on_key_down(cx.listener(Self::key))
-            .on_drop(cx.listener(Self::drop_images))
+            .when(self.inspector.is_none(), |root| {
+                root.on_drop(cx.listener(Self::drop_images))
+            })
             .child(self.resize_events(cx))
             .when(!local_headers, |root| {
                 root.child(
@@ -3237,6 +3264,7 @@ impl Render for Shell {
                     .children(self.quick_open(cx))
             })
             .children(self.context_menu(window, cx))
+            .children(self.inspector_view(window, cx))
             .children(self.auth_dialog(window, cx))
             .children(self.share_indicator(BAR + 6., cx))
     }

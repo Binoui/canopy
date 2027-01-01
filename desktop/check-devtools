@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cd "$(dirname "$0")/.."
+V=$PWD/.agents/skills/verify-canopy/scripts/canopy-verify
+if [[ ${1:-} != --drive ]]; then
+    if ! [[ $# == 0 || ($# == 1 && ${1:-} == --release) || ($# == 2 && ${1:-} == --bin) ]]; then
+        echo "usage: desktop/check-devtools [--release | --bin PATH]" >&2
+        exit 2
+    fi
+    export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096 GPUI_X11_SCALE_FACTOR=1
+    exec "$V" run --seed empty --size 1360x860 "$@" -- "$PWD/desktop/check-devtools" --drive
+fi
+
+: "${CANOPY_RUN:?Start through canopy-verify run}"
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+failed() {
+    "$V" shot failed || true
+    "$V" doctor || true
+    "$V" db 'select id,title,url from visits' failed-visits || true
+}
+trap 'trap - ERR; failed' ERR
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+expect() {
+    local actual
+    for _ in {1..100}; do
+        actual=$(sql "$1")
+        [[ $actual != "$2" ]] || return 0
+        sleep .1
+    done
+    echo "Expected '$2', saw '$actual' for $1" >&2
+    return 1
+}
+current='select title from visits join session on current_id=id'
+visit='select current_id from session'
+open_page() {
+    "$V" open "$("$V" url "$1")"
+    expect "$current" "$1"
+}
+find_window() {
+    local id
+    for _ in {1..80}; do
+        for id in $(xdotool search --onlyvisible --name Canopy || true); do
+            if [[ $(xdotool getwindowname "$id") == "$1" ]]; then
+                echo "$id"
+                return
+            fi
+        done
+        sleep .1
+    done
+    echo "Missing window $1" >&2
+    return 1
+}
+closed() {
+    for _ in {1..80}; do
+        if ! xdotool getwindowname "$1" &>/dev/null; then return; fi
+        sleep .1
+    done
+    echo "Window $1 did not close" >&2
+    return 1
+}
+focus() { xdotool windowraise "$1" windowfocus --sync "$1" sleep .3; }
+
+focus_console_via_elements() {
+    local window=${2:-$main} path="$EVIDENCE/$1-panel.png" y=${3:-257}
+    for _ in {1..50}; do
+        import -window "$window" "$path"
+        if python3 -I - "$path" "$y" <<'PY'
+from PIL import Image
+import sys
+im = Image.open(sys.argv[1]).convert("RGB")
+y = int(sys.argv[2])
+assert im.size == {257: (1280, 800), 242: (1150, 740)}[y], im.size
+tab_strip = im.convert("L").crop((20, y-9, 600, y+9))
+tab_strip_ink = sum(
+    high - low > 60
+    for low, high in (tab_strip.crop((x, 0, x+1, 18)).getextrema() for x in range(tab_strip.width))
+)
+body = im.crop((480, y+80, 980, y+300))
+body_pixels = body.width * body.height
+fixture_pixels = sum(n for n, rgb in body.getcolors(body_pixels) if rgb == (246, 244, 238))
+sys.exit(tab_strip_ink < 85 or fixture_pixels > body_pixels // 3)
+PY
+        then
+            [[ $(xdotool getwindowfocus -f) == "$window" ]]
+            xdotool mousemove --window "$window" 85 "$y" click 1 sleep .4
+            import -window "$window" "$EVIDENCE/$1-elements.png"
+            xdotool mousemove --window "$window" 140 "$y" click 1 sleep .6
+            import -window "$window" "$EVIDENCE/$1-console.png"
+            return
+        fi
+        sleep .2
+    done
+    echo 'Developer tools did not paint the tab strip' >&2
+    return 1
+}
+evaluate() {
+    xdotool type --delay 30 -- "document.title=$2"
+    xdotool key Return
+    expect "select title from visits where id='$3'" "$4"
+    "$V" shot "$1-result"
+    "$V" db 'select id,title,url from visits' "$1-visits"
+}
+
+main=$(find_window Canopy)
+xdotool windowmove "$main" 0 0
+"$V" resize 1280 800
+open_page Harvest
+harvest=$(sql "$visit")
+draft="select title from visits where id='$harvest'"
+"$V" key Tab ctrl+a
+"$V" type orchard
+xdotool keydown F12 sleep .85 keyup F12
+focus_console_via_elements draft
+xdotool type --delay 30 -- 'erase'
+xdotool key ctrl+a BackSpace
+evaluate draft 'document.links.length+document.querySelector("input").value' "$harvest" 8orchard
+"$V" key F12
+"$V" type x
+"$V" key shift+F10
+"$V" shot menu window
+"$V" key d Return
+focus_console_via_elements menu
+"$V" resize 1150 740
+focus_console_via_elements resized "$main" 242
+evaluate resized 'document.querySelector("input").value' "$harvest" orchardx
+"$V" key ctrl+shift+i
+"$V" resize 1280 800
+echo 'PASS Console editing, live resize, held F12, keyboard menu and draft retention'
+
+open_page 'Escape probe'
+probe=$(sql "$visit")
+[[ -n $probe && $probe != "$harvest" ]]
+probe_title="select title from visits where id='$probe'"
+"$V" click 466 155 right
+"$V" shot inspect-menu window
+"$V" key i Return
+focus_console_via_elements inspect
+evaluate inspect '$0.tagName+document.links.length' "$probe" H18
+"$V" key ctrl+Tab
+expect "$visit" "$harvest"
+"$V" key F12 x F12 F12
+focus_console_via_elements repeated
+evaluate repeated 'document.querySelector("input").value+document.links.length' "$harvest" orchardx8
+"$V" key ctrl+Tab
+expect "$visit" "$probe"
+"$V" key Escape
+expect "$probe_title" 'Escape received 1'
+echo 'PASS Inspect element selected the heading and reopening kept both live documents'
+
+"$V" key ctrl+shift+n
+private=$(find_window 'Private · Canopy')
+focus "$private"
+xdotool key ctrl+n sleep .4
+xdotool type --delay 25 -- "$("$V" url Private)"
+xdotool key Return
+private_fixture() {
+    import -window "$private" "$EVIDENCE/$1.png"
+    python3 -I - "$EVIDENCE/$1.png" <<'PYTHON'
+from PIL import Image
+import sys
+image = Image.open(sys.argv[1]).convert("RGB")
+w, h = image.size
+body = image.crop((w//3, h//2, w-30, h-30))
+colors = body.getcolors(body.width * body.height)
+sys.exit(sum(n for n, rgb in colors if rgb == (246, 244, 238)) < body.width * body.height // 2)
+PYTHON
+}
+for _ in {1..40}; do
+    if private_fixture private-before; then break; fi
+    sleep .25
+done
+private_fixture private-before
+xdotool key F12 sleep 1
+private_fixture private-after
+xdotool key ctrl+q
+closed "$private"
+focus "$main"
+expect "$visit" "$probe"
+expect 'select count(*) from visits' 2
+echo 'PASS private page remained visible after F12 and stayed out of regular history'
+
+"$V" key ctrl+alt+f
+open_page Apricot
+apricot=$(sql "$visit")
+"$V" click 995 140
+"$V" key ctrl+shift+i
+focus_console_via_elements reference
+evaluate reference 'document.querySelector("h1").innerText+document.links.length' "$probe" 'Escape probe8'
+expect "$visit" "$apricot"
+xdotool keydown Control_L keydown w sleep .85 keyup w keyup Control_L sleep .4
+"$V" key Escape
+expect "$probe_title" 'Escape received 2'
+"$V" key ctrl+w
+expect "$current" Apricot
+echo 'PASS the focused reference regained input after a held Ctrl+W'
+
+"$V" key ctrl+alt+s
+"$V" key ctrl+l
+"$V" type "$("$V" url Peach)"
+"$V" key Return
+expect "$current" Peach
+peach=$(sql "$visit")
+"$V" key ctrl+alt+p
+detached=$(find_window 'Canopy · Page window')
+xdotool windowmove "$detached" 0 0 windowsize --sync "$detached" 1150 740
+focus "$detached"
+expect "$visit" "$peach"
+xdotool key F12
+focus_console_via_elements detached "$detached" 242
+evaluate detached 'document.links.length+document.querySelector("h1").innerText' "$peach" 8Peach
+focus "$main"
+expect "$visit" "$apricot"
+"$V" key F12
+focus_console_via_elements main
+evaluate main 'document.links.length+document.querySelector("h1").innerText' "$apricot" 8Apricot
+xdotool type --delay 30 -- 'location.reload()'
+xdotool key Return
+expect "$current" Apricot
+expect "$visit" "$apricot"
+expect "select title from visits where id='$peach'" 8Peach
+expect "$probe_title" 'Escape received 2'
+expect "$draft" orchardx8
+"$V" shot reloaded window
+
+"$V" key F12
+focus_console_via_elements shutdown
+evaluate shutdown 'document.querySelector("h1").innerText+document.links.length' "$apricot" Apricot8
+echo 'PASS detached and main windows targeted separate pages and F12 reopened tools after reload'
+
+"$V" doctor
+previous=$(grep -c 'CEF shutdown complete' "$RUN/canopy.log" || true)
+"$V" quit
+[[ $(grep -c 'CEF shutdown complete' "$RUN/canopy.log") -gt $previous ]]
+if grep -Ei 'reentrancy|FATAL:' "$RUN/canopy.log"; then exit 1; fi
+echo 'PASS Chromium shut down with tools open'

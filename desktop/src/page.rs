@@ -30,6 +30,7 @@ pub enum Source {
 pub enum FrameKind {
     Page,
     Popup,
+    DevTools,
     Widget {
         id: u32,
         x: i32,
@@ -424,6 +425,11 @@ pub enum Event {
         origin: String,
         text: String,
     },
+    DevTools {
+        request: u32,
+        target: u32,
+        frontend: u32,
+    },
     Popup {
         document: u32,
         print_source: Option<u32>,
@@ -590,7 +596,7 @@ impl Record {
             0 => Source::WpeShm,
             1 => Source::WpeDmaBuf,
             2 | 5 => Source::CefPaint,
-            6..=8 if read_us != 0 => Source::CefPaint,
+            6..=9 if read_us != 0 => Source::CefPaint,
             3 | 4 => Source::Servo,
             _ => {
                 return Err(io::Error::new(
@@ -601,6 +607,7 @@ impl Record {
         };
         if !(1..=MAX_FRAME_WIDTH).contains(&w)
             || !(1..=MAX_FRAME_HEIGHT).contains(&h)
+            || (kind == 9 && w * h > 3840 * 2160)
             || w.checked_mul(h)
                 .and_then(|pixels| pixels.checked_mul(4))
                 .is_none_or(|bytes| bytes > MAX_FRAME_BYTES)
@@ -627,6 +634,7 @@ impl Record {
         };
         let frame_kind = match kind {
             6 => FrameKind::Popup,
+            9 => FrameKind::DevTools,
             8 => {
                 let id = word(stream)?;
                 let x = word(stream)? as i32;
@@ -665,9 +673,9 @@ impl Record {
             size: (w, h),
             source,
             origin,
-            document: matches!(kind, 6..=8).then_some(read_us),
+            document: matches!(kind, 6..=9).then_some(read_us),
             kind: frame_kind,
-            read_us: if matches!(kind, 6..=8) { 0 } else { read_us },
+            read_us: if matches!(kind, 6..=9) { 0 } else { read_us },
             started_us: u64::from_le_bytes(stamp),
         }))
     }
@@ -676,12 +684,12 @@ impl Record {
 #[derive(Default)]
 struct PendingFrames(VecDeque<Update>);
 
-const FRAME_SLOTS: usize = 3 + 1 + 1;
+const FRAME_SLOTS: usize = 6;
 
 impl PendingFrames {
     fn push(&mut self, frame: Update) -> bool {
         if let Some(slot) = self.0.iter_mut().find(|f| {
-            f.document == frame.document
+            (f.document == frame.document || frame.kind == FrameKind::DevTools)
                 && std::mem::discriminant(&f.kind) == std::mem::discriminant(&frame.kind)
         }) {
             *slot = frame;
@@ -899,6 +907,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inspector_reports_both_the_page_and_its_frontend() {
+        let json = r#"{"event":"devtools","request":3,"target":7,"frontend":9}"#;
+        assert_eq!(
+            serde_json::from_str::<Event>(json).unwrap(),
+            Event::DevTools {
+                request: 3,
+                target: 7,
+                frontend: 9
+            }
+        );
+        assert!(
+            serde_json::from_str::<Event>(r#"{"event":"devtools","request":3,"frontend":9}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn auth_identifies_a_pending_navigation_or_visible_document() {
         for (field, owner) in [
             ("request", AuthOwner::Request(7)),
@@ -1014,7 +1039,10 @@ mod tests {
             [u32::MAX - 1, u32::MAX, 0x107, 1],
             [1, 1, 6, 0],
             [1, 1, 7, 0],
-            [1, 1, 9, 1],
+            [1, 1, 9, 0],
+            [3840, 2161, 9, 1],
+            [1, 1, 10, 1],
+            [1, 1, 0x109, 1],
             [1, 1, 8, 0],
             [1, 1, 0x107, 0],
             [1, 1, 0x106, 0],
@@ -1071,12 +1099,24 @@ mod tests {
     }
 
     #[test]
-    fn busy_page_cannot_displace_its_neighbors_only_paint() {
+    fn three_pages_popup_widget_and_devtools_keep_their_latest_frames() {
         let mut frames = PendingFrames::default();
-        for (kind, doc, stamp) in [(7, 1, 1), (7, 2, 2), (7, 3, 3), (6, 1, 4), (7, 1, 5)] {
-            let bytes = [1u32, 1, kind, doc, stamp, 0, 0]
-                .map(u32::to_le_bytes)
-                .concat();
+        for (kind, doc, stamp) in [
+            (7, 1, 1),
+            (7, 2, 2),
+            (7, 3, 3),
+            (6, 4, 4),
+            (8, 4, 5),
+            (9, 5, 6),
+            (7, 1, 7),
+            (9, 6, 8),
+        ] {
+            let mut words = vec![1u32, 1, kind, doc, stamp, 0];
+            if kind == 8 {
+                words.extend([1, 0, 0, 1, 1]);
+            }
+            words.push(0);
+            let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
             let Record::Frame(frame) = Record::read(&mut bytes.as_slice()).unwrap() else {
                 unreachable!()
             };
@@ -1088,20 +1128,31 @@ mod tests {
                 .iter()
                 .map(|f| (f.document, f.started_us))
                 .collect::<Vec<_>>(),
-            [(Some(1), 5), (Some(2), 2), (Some(3), 3), (Some(1), 4)]
+            [
+                (Some(1), 7),
+                (Some(2), 2),
+                (Some(3), 3),
+                (Some(4), 4),
+                (Some(4), 5),
+                (Some(6), 8)
+            ]
         );
     }
 
     #[test]
     fn keeps_pixels_with_their_own_document() {
-        for kind in [6, 7] {
+        for (kind, expected) in [
+            (6, FrameKind::Popup),
+            (7, FrameKind::Page),
+            (9, FrameKind::DevTools),
+        ] {
             let bytes = [1u32, 1, kind, 42, 0, 0, 0xff998877]
                 .map(u32::to_le_bytes)
                 .concat();
             let Record::Frame(frame) = Record::read(&mut bytes.as_slice()).unwrap() else {
-                panic!("expected popup")
+                panic!("expected a {expected:?} frame")
             };
-            assert_eq!(frame.kind == FrameKind::Popup, kind == 6);
+            assert_eq!(frame.kind, expected);
             assert_eq!(frame.document, Some(42));
             assert_eq!(frame.read_us, 0);
         }

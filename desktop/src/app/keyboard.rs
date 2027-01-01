@@ -11,12 +11,13 @@ enum InputTarget {
     Active(u32),
     Reference(u32),
     Popup(u32),
+    DevTools(u32),
 }
 
 impl InputTarget {
     fn document(self) -> u32 {
         match self {
-            Self::Active(id) | Self::Reference(id) | Self::Popup(id) => id,
+            Self::Active(id) | Self::Reference(id) | Self::Popup(id) | Self::DevTools(id) => id,
         }
     }
 }
@@ -85,6 +86,9 @@ impl Shell {
         if self.auth.is_some() || self.focused_dialog().is_some() {
             return None;
         }
+        if self.inspector.is_some() {
+            return self.inspector_input().map(InputTarget::DevTools);
+        }
         if let Some(popup) = &self.popup {
             return Some(InputTarget::Popup(popup.document));
         }
@@ -100,7 +104,8 @@ impl Shell {
     }
 
     pub(super) fn print_target(&self) -> Option<u32> {
-        if self.widget.is_some()
+        if self.inspector.is_some()
+            || self.widget.is_some()
             || self.has_suggestions()
             || self.login_panel.is_some()
             || self.passkey.is_some()
@@ -145,6 +150,7 @@ impl Shell {
             InputTarget::Active(_) => command,
             InputTarget::Reference(doc) => format!("refinput {doc} {command}"),
             InputTarget::Popup(doc) => format!("popup {doc} {command}"),
+            InputTarget::DevTools(doc) => format!("devtools-input {doc} edit {operation}"),
         });
     }
 
@@ -242,6 +248,9 @@ impl Shell {
 
     fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, _: &mut Context<Self>) {
         self.dialog_keys.remove(event.keystroke.key.as_str());
+        if self.inspector_keys.remove(event.keystroke.key.as_str()) {
+            return;
+        }
         if event.keystroke.key == "p" && std::mem::take(&mut self.keyboard.print_release) {
             return;
         }
@@ -272,7 +281,8 @@ impl Shell {
             layout.clone_into(&mut self.keyboard.layout);
         }
         let Keystroke { key, modifiers, .. } = &event.keystroke;
-        if key == "p" {
+        let inspector = matches!(target, InputTarget::DevTools(_));
+        if !inspector && key == "p" {
             self.keyboard.print_release = *modifiers == Modifiers::control();
             if self.keyboard.print_release {
                 if !event.is_held
@@ -288,13 +298,18 @@ impl Shell {
             && !modifiers.alt
             && matches!(key.as_str(), "a" | "c" | "x" | "v" | "z" | "y")
         {
-            return self.edit_page(key, modifiers.shift, cx);
+            if !inspector {
+                return self.edit_page(key, modifiers.shift, cx);
+            }
+            if matches!(key.as_str(), "c" | "x" | "v") {
+                return;
+            }
         }
         cx.propagate();
         if self.keyboard.marked.is_some() {
             return;
         }
-        if !event.is_held {
+        if !inspector && !event.is_held {
             self.allow_page_copy(target.document());
             if !modifiers.control && !modifiers.platform && !modifiers.alt && key != "escape" {
                 self.activate_print(target.document(), window);
@@ -305,7 +320,7 @@ impl Shell {
             match target {
                 InputTarget::Active(_) => self.tree.page_press(),
                 InputTarget::Reference(_) => self.reference_press(),
-                InputTarget::Popup(_) => {}
+                InputTarget::Popup(_) | InputTarget::DevTools(_) => {}
             }
         }
         let flags = flags(window, *modifiers) | (u32::from(event.is_held) << 13);
@@ -316,6 +331,9 @@ impl Shell {
         let Some(target) = self.sync_keyboard() else {
             return;
         };
+        if matches!(target, InputTarget::DevTools(_)) {
+            return;
+        }
         let operation = match key {
             "a" => Input::Select,
             "z" if !shift => Input::Undo,

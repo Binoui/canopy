@@ -66,6 +66,13 @@ impl Shell {
             .is_some_and(|id| Some(id) == self.forest.current())
     }
 
+    pub(in crate::app) fn reference_has_focus(&self) -> bool {
+        self.panes
+            .reference
+            .as_ref()
+            .is_some_and(|r| r.focus == Focus::Active && self.reference_visible())
+    }
+
     pub(crate) fn reference_input(&self) -> Option<u32> {
         let r = self.panes.reference.as_ref()?;
         r.page

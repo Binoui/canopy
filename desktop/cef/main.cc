@@ -102,6 +102,13 @@ std::string RestoreScroll(int y) {
 }
 
 class Page;
+class DevTools;
+
+struct Inspection {
+    int request, target;
+    CefPoint point;
+    bool Matches(const Inspection &other) const { return request == other.request && target == other.target; }
+};
 
 class Session final : public CefBaseRefCounted {
   public:
@@ -127,6 +134,13 @@ class Session final : public CefBaseRefCounted {
 
   private:
     void Dispatch(const std::string &line);
+    void Inspect(Inspection inspection);
+    void CheckInspector();
+    void CloseInspector(int document);
+    bool Inspecting() const;
+    CefRefPtr<DevTools> inspector_;
+    std::optional<Inspection> reopen_;
+    friend class DevTools;
     CefRefPtr<Page> NewPage();
     CefRefPtr<Page> Take(int document);
     void SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page);
@@ -252,7 +266,11 @@ class Page final : public CefClient,
     CefRefPtr<CefPrintHandler> GetPrintHandler() override { return printing_->handler(); }
 
     int InteractiveDocument() const {
-        if (unseen_ || !AcceptsInput() || dialogs_.pending() || widget_id_)
+        return AcceptsInput() ? VisibleDocument() : 0;
+    }
+
+    int VisibleDocument() const {
+        if (unseen_ || closing_ || dialogs_.pending() || widget_id_)
             return 0;
         if (mode_ == Mode::Popup)
             return opener_->navigation_.document() == opener_document_ ? popup_document_ : 0;
@@ -656,6 +674,7 @@ class Page final : public CefClient,
             }
             if (!navigation_.allow(browser, request, redirect, reuse))
                 return true;
+            session_.CloseInspector(navigation_.document());
             if (reuse)
                 ++named_attempt_;
             CancelPointer();
@@ -732,11 +751,15 @@ class Page final : public CefClient,
         return true;
     }
 
+    void OnBeforeDevToolsPopup(CefRefPtr<CefBrowser>, CefWindowInfo &, CefRefPtr<CefClient> &,
+                               CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &, bool *) override;
+
     bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int popup_id, const CefString &url,
                        const CefString &name, WindowOpenDisposition, bool gesture, const CefPopupFeatures &features,
                        CefWindowInfo &window, CefRefPtr<CefClient> &client, CefBrowserSettings &settings,
                        CefRefPtr<CefDictionaryValue> &extra, bool *) override {
-        if (closing_ || !gesture || (!opener_ && (mode_ != Mode::Browser || session_.Focused() != this)))
+        if (closing_ || session_.Inspecting() || !gesture ||
+            (!opener_ && (mode_ != Mode::Browser || session_.Focused() != this)))
             return true;
         if (!features.isPopup && !features.widthSet && !features.heightSet && !url.empty() && url != "about:blank") {
             if (!Navigation::web(url.ToString()) || !AcceptsInput())
@@ -871,7 +894,7 @@ class Page final : public CefClient,
             return;
         const auto revision = ++fullscreen_revision_;
         const int document = navigation_.document();
-        if (fullscreen && (mode_ != Mode::Browser || !Visible() || !document || popup_))
+        if (fullscreen && (mode_ != Mode::Browser || !Visible() || !document || popup_ || session_.Inspecting()))
             return browser->GetHost()->ExitFullscreen(false);
         if (fullscreen && permissions_->share_pending()) {
             if (!CefPostTask(TID_UI, base::BindOnce(&Page::ExitBlockedFullscreen, CefRefPtr<Page>(this),
@@ -953,6 +976,7 @@ class Page final : public CefClient,
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
         const bool self_closed = mode_ == Mode::Browser && !closing_;
         closing_ = true;
+        session_.CloseInspector(navigation_.document());
         if (popup_)
             popup_->Close();
         CancelPointer();
@@ -1006,6 +1030,7 @@ class Page final : public CefClient,
                                    const CefString &reason) override {
         if (closing_)
             return;
+        session_.CloseInspector(navigation_.document());
         CancelPointer();
         InvalidateAuth();
         LeaveFullscreen();
@@ -1060,6 +1085,7 @@ class Page final : public CefClient,
     void Close() {
         if (!closing_ && browser_) {
             closing_ = true;
+            session_.CloseInspector(navigation_.document());
             CancelPointer();
             InvalidateAuth();
             dialogs_.cancel();
@@ -1086,6 +1112,8 @@ class Page final : public CefClient,
         auto host = browser_->GetHost();
         int section;
         const auto action = std::string_view(line).substr(0, line.find(' '));
+        if (session_.Inspecting() && (action == "scroll" || action == "move"))
+            return;
         if ((ReferenceInput(action) || action == "click") && !AcceptsInput())
             return;
         if (action == "scroll" || action == "down" || action == "key" || action == "click")
@@ -1288,6 +1316,7 @@ class Page final : public CefClient,
 
   private:
     friend class Session;
+    friend class DevTools;
 
     int RemoveProvisional() {
         for (auto it = session_.provisional.begin(); it != session_.provisional.end(); ++it) {
@@ -1458,7 +1487,7 @@ class Page final : public CefClient,
     }
 
     bool AcceptsInput() const {
-        if (closing_)
+        if (closing_ || session_.Inspecting())
             return false;
         if (mode_ == Mode::Browser)
             return session_.Focused() == this && !popup_;
@@ -1757,6 +1786,7 @@ class Page final : public CefClient,
     }
 
     void DocumentChanged(int previous) {
+        session_.CloseInspector(previous);
         CancelPointer();
         InvalidateAuth();
         dialogs_.cancel();
@@ -1839,6 +1869,8 @@ class Page final : public CefClient,
     IMPLEMENT_REFCOUNTING(Page);
 };
 
+#include "devtools.h"
+
 CefRefPtr<Page> Session::NewPage() {
     CefRefPtr<Page> page = new Page(*this, Mode::Browser, active->blocker_, active->audio_ ? new Audio : nullptr);
     page->viewport_ = active->viewport_;
@@ -1875,6 +1907,7 @@ void Session::Refocus(bool focus_reference) {
     auto next = Focused();
     if (previous == next)
         return;
+    CheckInspector();
     if (previous && previous->browser_ && !previous->closing_)
         previous->Blur();
     if (next && next->browser_ && !next->closing_ && !next->popup_)
@@ -1942,6 +1975,7 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
     const bool visible = next->Visible();
     native = false;
     auto previous = std::exchange(active, next);
+    CheckInspector();
     if (previous->popup_)
         previous->popup_->Close();
     if (previous->navigation_.document()) {
@@ -1984,6 +2018,8 @@ void Session::ViewInput(std::string_view command, std::string_view args) {
         return Reference(document);
     if (command == "refocus" && rest == end && !document)
         return Refocus(false);
+    if (command == "viewport" && inspector_ && document == inspector_->frontend && rest != end && *rest == ' ')
+        return inspector_->Resize(std::string(rest + 1, end));
     if (command == "viewport" && active->popup_ && document && active->popup_->popup_document_ == document &&
         rest != end && *rest == ' ')
         return active->popup_->Input("resize " + std::string(rest + 1, end));
@@ -2040,6 +2076,7 @@ void Session::Input(std::string line) {
         return;
     }
     Dispatch(line);
+    CheckInspector();
     auth.reconcile();
 }
 
@@ -2049,6 +2086,36 @@ void Session::Dispatch(const std::string &line) {
     if (!active->browser_ && !line.starts_with("select ") && !line.starts_with("show ") &&
         !active->Create("about:blank"))
         return;
+    if (line.starts_with("devtools ")) {
+        Inspection inspection;
+        int offset = 0;
+        if (sscanf(line.c_str(), "devtools %d %d %n", &inspection.request, &inspection.target, &offset) != 2 ||
+            inspection.request <= 0 || inspection.target <= 0 || !offset)
+            return;
+        const auto action = std::string_view(line).substr(offset);
+        if (action == "close") {
+            if (reopen_ && reopen_->Matches(inspection))
+                reopen_.reset();
+            if (inspector_ && inspector_->inspection.Matches(inspection))
+                inspector_->Close();
+            return;
+        }
+        if (action != "open") {
+            int length = 0;
+            if (!action.starts_with("open ") ||
+                sscanf(line.c_str() + offset, "open %d %d%n", &inspection.point.x, &inspection.point.y, &length) != 2 ||
+                size_t(length) != action.size())
+                return;
+        }
+        if (!inspector_ || !inspector_->inspection.Matches(inspection))
+            Inspect(inspection);
+        return;
+    }
+    if (line.starts_with("devtools-input ")) {
+        if (inspector_)
+            inspector_->Input(line);
+        return;
+    }
     if (line.starts_with("theme ")) {
         theme_ = line;
         if (companion)
@@ -2131,7 +2198,7 @@ void Session::Dispatch(const std::string &line) {
     if (sscanf(line.c_str(), "drop %d %d %d %d %n", &document, &request, &position.x, &position.y, &offset) == 4 &&
         offset && document > 0 && request > 0) {
         auto page = Focused();
-        if (!page || page->navigation_.document() != document)
+        if (!page || Inspecting() || page->navigation_.document() != document)
             return Page::DragResult(document, request, {}, Page::DragOrigin::Files);
         return page->DropFiles(request, position, std::string_view(line).substr(offset));
     }
@@ -2369,6 +2436,9 @@ void Session::Dispatch(const std::string &line) {
 }
 
 void Session::Close() {
+    reopen_.reset();
+    if (auto tools = std::exchange(inspector_, nullptr))
+        tools->Close();
     if (clearing)
         clearing->finish(false);
     for (auto &[id, page] : std::exchange(provisional, {}))

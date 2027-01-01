@@ -7,6 +7,7 @@ use gpui::{Div, FontWeight, Stateful, svg};
 
 pub(crate) mod account;
 pub(super) mod auth;
+pub(super) mod devtools;
 pub(super) mod dialogs;
 mod fields;
 mod launcher_view;

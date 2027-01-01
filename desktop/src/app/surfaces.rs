@@ -242,6 +242,7 @@ impl Shell {
                 self.widget.replace(frame)
             }
             FrameKind::Popup => self.popup_frame.replace(frame),
+            FrameKind::DevTools => self.paint_inspector(doc, frame),
             FrameKind::Page => {
                 let known = self.viewing(doc) || self.live_pages.iter().any(|p| p.document == doc);
                 let old = self.surfaces.paint(frame, known);
