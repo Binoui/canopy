@@ -120,8 +120,15 @@ impl Connection {
         }
     }
 
+    pub fn transfers(&self) -> Option<&downloads::Transfers> {
+        match &self.state {
+            State::Live(run) if run.transfers.is_active() => Some(&run.transfers),
+            _ => None,
+        }
+    }
+
     pub fn downloading(&self) -> bool {
-        matches!(&self.state, State::Live(run) if run.transfers.is_active())
+        self.transfers().is_some()
     }
 }
 
@@ -274,6 +281,7 @@ impl Shell {
         let State::Live(run) = std::mem::replace(&mut self.page.state, State::Reaping) else {
             return;
         };
+        self.close_download_progress();
         self.exit_fullscreen(false, cx);
         self.capture.stop();
         self.shares.clear();

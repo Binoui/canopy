@@ -328,6 +328,7 @@ impl Shell {
                 live_pages: Vec::new(),
                 background: background::Background::new(),
                 waiting,
+                download_progress: Default::default(),
                 next_request: 0,
                 loading: None,
                 document: None,
@@ -630,6 +631,7 @@ struct Shell {
     live_pages: Vec<LivePage>,
     background: background::Background,
     waiting: chrome::waiting::WaitingWindow,
+    download_progress: chrome::downloads::Popover,
     next_request: u32,
     loading: Option<Load>,
     document: Option<u32>,
@@ -2624,6 +2626,9 @@ impl Shell {
             }
             return;
         }
+        if key == "escape" && self.download_progress.open {
+            return self.close_download_progress();
+        }
         if self.panes.menu.is_some() {
             return self.placement_key(event, window, cx);
         }
@@ -2791,6 +2796,10 @@ impl Shell {
             return;
         }
         if ctrl && !alt && key == "j" && (self.page_input().is_some() || self.page.downloading()) {
+            if shift && self.page.downloading() && !self.is_detached(window) {
+                return self.toggle_download_progress(cx);
+            }
+            self.close_download_progress();
             return self.open_downloads(cx);
         }
         if self.page_input().is_some() && self.reading_key(event, cx) {
@@ -3104,6 +3113,9 @@ impl Render for Shell {
         self.check_passkey(cx);
         self.check_web_drag();
         if let Some(view) = self.fullscreen_view(window, cx) {
+            if window.window_handle() == self.main_window {
+                self.close_download_progress();
+            }
             return view;
         }
         if window.window_handle() != self.main_window {
@@ -3255,6 +3267,7 @@ impl Render for Shell {
             .child(surface)
             .child(self.rail_panel(window, cx))
             .children(self.waiting_window(window, cx))
+            .children(self.download_window(window, cx))
             .children(self.placement_menu(window, cx))
             .children(self.reading_panel(cx))
             .children(self.popup_view(window, cx))
