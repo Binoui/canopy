@@ -4,13 +4,26 @@ Canopy uses GPUI for its windows and CEF (Chromium Embedded Framework) for web p
 
 ## Browse with tabs
 
-Install the [Linux prerequisites](../README.md#quick-start) and run this from the checkout. The first launch on a machine downloads the pinned 340 MB CEF 158.0.7 SDK, verifies its SHA-256 digest and builds the helper under `desktop/target/cef`. Run `desktop/cef/build` ahead of time to prepare the runtime without opening a profile. Cargo builds and unit tests need no CEF download. That SDK has no H.264 or AAC, so when the system `cef` package (Arch `extra/cef`) is the same 158.0.7 build, the runtime copies it instead and sites such as Reddit and X can play their video.
+Install the [Linux prerequisites](../README.md#quick-start) and run this from the checkout. The first launch on a machine downloads the pinned 340 MB CEF 158.0.7 SDK, verifies its SHA-256 digest and builds the helper under `desktop/target/cef`. Run `desktop/cef/build` ahead of time to prepare the runtime without opening a profile. Cargo builds and unit tests need no CEF download.
 
 Fresh checkouts can reuse the uncompressed SDK archive under `${XDG_CACHE_HOME:-$HOME/.cache}/canopy/cef/` (about 1.6 GiB per version). The build checks its SHA-256 digest before extraction. Each checkout builds its own helper and runtime. You can delete cached archives between builds to reclaim space.
 
 ```sh
 cargo run --locked
 ```
+
+**H.264 and AAC on Linux**
+
+Canopy prefers a matching system CEF under `/usr` and falls back to the verified minimal SDK, which lacks H.264 and AAC. To use a trusted local build, extract a compatible package such as Arch `extra/cef` and set the absolute prefix **on every launch**, including checks.
+
+```sh
+export CANOPY_CEF_PREFIX="$HOME/cef-package/usr"
+desktop/check-codecs
+```
+
+The prefix must contain the complete `lib/cef/` runtime and `include/cef/include/cef_version.h` with `CEF_VERSION` exactly `158.0.7+g8900448+chromium-158.0.8127.108`. Canopy still builds the helper against the pinned SDK. An invalid override stops preparation. Unset the variable to restore automatic selection.
+
+The package runs native code. Verify its origin and install its host dependencies. A version match alone guarantees neither codec support nor redistribution rights. Canopy does not supply a codec-enabled package. The check requires FFmpeg with libx264, AAC, libvpx-vp9 and libopus. It verifies changing frames and a 1 kHz tone in a private Xvfb session, with WebM controls and a malformed MP4.
 
 Type an address and press **Enter**. Follow a link, press **Alt+Left**, then follow another link. The sidebar still shows one tab. Press **Ctrl+E** to see both branches in **Map**. Opening a past page from Map adds a tab or focuses the tab that already shows it.
 
