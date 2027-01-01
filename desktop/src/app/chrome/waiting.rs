@@ -411,7 +411,10 @@ impl Shell {
         let place = |pages| window_bounds(button.bounds, view, pages_left, pages, drop);
         let bounds = place(pages.len());
         self.waiting.next_bounds = Some(place(pages.len() + 1));
-        let shown = self.waiting.state.open && !pages.is_empty() && !cx.has_active_drag();
+        let shown = self.waiting.state.open
+            && !self.download_progress.open
+            && !pages.is_empty()
+            && !cx.has_active_drag();
         let c = colors(cx);
         let card = move |bounds: Bounds<Pixels>| {
             c.panel(RADIUS)

@@ -15,6 +15,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -30,6 +31,103 @@ struct Transfer {
     name: String,
     received: u64,
     total: Option<u64>,
+    rate: Box<Rate>,
+}
+
+const STALL: Duration = Duration::from_secs(3);
+
+struct Rate {
+    since: Instant,
+    baseline: u64,
+    advanced: Instant,
+    per_second: Option<f64>,
+}
+
+impl Rate {
+    fn new(now: Instant, received: u64) -> Self {
+        Self {
+            since: now,
+            baseline: received,
+            advanced: now,
+            per_second: None,
+        }
+    }
+
+    fn observe(&mut self, now: Instant, previous: u64, received: u64) {
+        if received == previous {
+            return;
+        }
+        if received < previous || now.duration_since(self.advanced) >= STALL {
+            *self = Self::new(now, received);
+            return;
+        }
+        self.advanced = now;
+        let elapsed = now.duration_since(self.since);
+        if elapsed < Duration::from_millis(400) {
+            return;
+        }
+        let seconds = elapsed.as_secs_f64();
+        let sample = (received - self.baseline) as f64 / seconds;
+        self.per_second = Some(match self.per_second {
+            Some(old) => sample + (old - sample) * 0.5_f64.powf(seconds),
+            None => sample,
+        });
+        self.baseline = received;
+        self.since = now;
+    }
+}
+
+pub(crate) struct Progress<'a> {
+    pub name: &'a str,
+    received: u64,
+    total: Option<u64>,
+    rate: &'a Rate,
+}
+
+impl Progress<'_> {
+    pub fn fraction(&self) -> Option<f32> {
+        self.total
+            .map(|total| self.received.min(total) as f32 / total as f32)
+    }
+
+    pub fn amount(&self) -> String {
+        let received = bytes(self.received);
+        match self.total {
+            Some(total) => format!("{received} of {}", bytes(total)),
+            None => received,
+        }
+    }
+
+    pub fn expires(&self) -> Instant {
+        self.rate.advanced + STALL
+    }
+
+    pub fn status(&self, now: Instant) -> String {
+        if self.total.is_some_and(|total| self.received >= total) {
+            return "Finishing…".into();
+        }
+        if now >= self.expires() {
+            return "Waiting for data".into();
+        }
+        let Some(rate) = self.rate.per_second else {
+            return "Measuring speed…".into();
+        };
+        let speed = if rate < 1. {
+            "<1 B/s".to_owned()
+        } else {
+            format!("{}/s", bytes(rate.round() as u64))
+        };
+        let Some(total) = self.total else {
+            return speed;
+        };
+        let seconds = ((total - self.received) as f64 / rate).ceil() as u64;
+        let eta = match seconds {
+            0..60 => format!("{seconds}s"),
+            60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
+            _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+        };
+        format!("{speed} · {eta} left")
+    }
 }
 
 enum Finished {
@@ -43,15 +141,33 @@ impl Transfers {
         !self.active.is_empty()
     }
 
+    pub(crate) fn summary(&self) -> (usize, Option<f32>, String) {
+        let received = self
+            .active
+            .values()
+            .fold(0u64, |sum, t| sum.saturating_add(t.received));
+        let total = self
+            .active
+            .values()
+            .try_fold(0u64, |sum, t| sum.checked_add(t.total?));
+        let fraction = total
+            .filter(|&n| n > 0)
+            .map(|n| received.min(n) as f32 / n as f32);
+        let text = match fraction {
+            Some(f) => format!("{}%", (f * 100.) as u32),
+            None => bytes(received),
+        };
+        (self.active.len(), fraction, text)
+    }
+
+    pub(crate) fn progress(&self) -> impl Iterator<Item = Progress<'_>> {
+        self.active.values().map(Transfer::progress)
+    }
+
     pub(crate) fn rows(&self) -> impl Iterator<Item = (u32, &str, String)> {
-        self.active.iter().map(|(&id, transfer)| {
-            let received = bytes(transfer.received);
-            let progress = match transfer.total {
-                Some(total) => format!("{received} of {}", bytes(total)),
-                None => received,
-            };
-            (id, transfer.name.as_str(), progress)
-        })
+        self.active
+            .iter()
+            .map(|(&id, t)| (id, t.name.as_str(), t.progress().amount()))
     }
 
     pub(crate) fn attach(command: &mut Command, helper: &Helper) -> Result<Self> {
@@ -91,6 +207,7 @@ impl Transfers {
             name: file_name(name),
             received: 0,
             total: None,
+            rate: Box::new(Rate::new(Instant::now(), 0)),
         });
         Some(&transfer.name)
     }
@@ -101,6 +218,9 @@ impl Transfers {
         };
         if let DownloadState::Progress { received, total } = state {
             let transfer = entry.get_mut();
+            transfer
+                .rate
+                .observe(Instant::now(), transfer.received, received);
             transfer.received = received;
             transfer.total = (total > 0).then_some(total);
             return Ok(None);
@@ -148,6 +268,15 @@ fn publish(file: File, directory: &Path, name: &str, size: u64) -> Result<(PathB
 }
 
 impl Transfer {
+    fn progress(&self) -> Progress<'_> {
+        Progress {
+            name: &self.name,
+            received: self.received,
+            total: self.total,
+            rate: &self.rate,
+        }
+    }
+
     fn record(self, browser: &mut Browser, saved: Result<(PathBuf, u64)>) -> String {
         let (path, size) = match saved {
             Ok(saved) => saved,
@@ -188,6 +317,9 @@ impl Shell {
     ) {
         let Some(run) = self.page.run() else { return };
         let update = run.transfers.update(id, state);
+        if !run.transfers.is_active() {
+            self.close_download_progress();
+        }
         self.refresh_downloads();
         let (transfer, file) = match update {
             Ok(Some(Finished::Save(transfer, file))) => (transfer, file),
@@ -224,6 +356,59 @@ mod tests {
     use crate::app::tree::{Act, Tree};
     use canopy::browser::NavigationTarget;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn rates_expire_on_silence_and_restart_after_a_pause_or_reset() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut rate = Rate::new(start, 0);
+        let status = |rate: &Rate, received, now| {
+            Progress {
+                name: "file",
+                received,
+                total: Some(1000),
+                rate,
+            }
+            .status(now)
+        };
+        rate.observe(start, 0, 50);
+        assert_eq!(status(&rate, 50, start), "Measuring speed…");
+        rate.observe(at(1), 50, 100);
+        assert_eq!(status(&rate, 100, at(1)), "100 B/s · 9s left");
+        rate.observe(at(2), 100, 400);
+        assert_eq!(status(&rate, 400, at(2)), "200 B/s · 3s left");
+        rate.observe(at(4), 400, 400);
+        assert_eq!(status(&rate, 400, at(5)), "Waiting for data");
+        rate.observe(at(6), 400, 700);
+        assert_eq!(status(&rate, 700, at(6)), "Measuring speed…");
+        rate.observe(at(7), 700, 780);
+        assert_eq!(status(&rate, 780, at(7)), "80 B/s · 3s left");
+        rate.observe(at(8), 780, 10);
+        assert_eq!(status(&rate, 10, at(8)), "Measuring speed…");
+    }
+
+    #[test]
+    fn only_known_remaining_bytes_get_an_estimate() {
+        let start = Instant::now();
+        let now = start + Duration::from_secs(1);
+        let mut rate = Rate::new(start, 0);
+        rate.observe(now, 0, 1024);
+        let mut p = Progress {
+            name: "file",
+            received: 1024,
+            total: None,
+            rate: &rate,
+        };
+        assert_eq!(p.fraction(), None);
+        assert_eq!(p.status(now), "1.0 KiB/s");
+        p.total = Some(62 * 1024);
+        assert_eq!(p.status(now), "1.0 KiB/s · 1m 1s left");
+        p.total = Some(3661 * 1024);
+        assert_eq!(p.status(now), "1.0 KiB/s · 1h 1m left");
+        p.total = Some(512);
+        assert_eq!(p.fraction(), Some(1.));
+        assert_eq!(p.status(now), "Finishing…");
+    }
 
     fn transfers() -> Result<Transfers> {
         Transfers::attach(
@@ -331,6 +516,7 @@ mod tests {
                 (8, "file", "128.0 KiB of 256.0 KiB".to_owned()),
             ]
         );
+        assert_eq!(first.summary(), (2, None, "5.0 GiB".to_owned()));
         fs::write(first.incoming.path().join("7.crdownload"), b"partial")?;
         fs::write(first.incoming.path().join("7"), b"partial")?;
         assert!(matches!(
@@ -344,6 +530,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(first.rows().next().unwrap().0, 8);
+        assert_eq!(first.summary(), (1, Some(0.5), "50%".to_owned()));
         assert_eq!(second.rows().next().unwrap().0, 7);
         Ok(())
     }

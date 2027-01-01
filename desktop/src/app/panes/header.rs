@@ -292,6 +292,9 @@ impl Shell {
         let mut start = div();
         if first {
             (start, width) = self.toolbar_start(start, width, cx);
+            if self.page.downloading() {
+                width -= 52.;
+            }
         }
         let mut menu = Vec::new();
         let mut identity = self.pane_identity(visit, document, width, focused, cx);
@@ -322,7 +325,9 @@ impl Shell {
             end = self.page_indicators(end, width, cx);
         }
         if first {
-            end = end.child(self.waiting_button(width < 340., cx));
+            end = end
+                .children(self.download_button(width, cx))
+                .child(self.waiting_button(width < 340., cx));
         }
         let mut tools = Vec::new();
         if detached {

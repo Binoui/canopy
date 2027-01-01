@@ -19,12 +19,33 @@ wait_for() {
 saved() { [[ $(sql 'select count(*) from downloads') == "$1" ]]; }
 incoming() { [[ $(find "$RUN" -path '*/canopy-incoming-*/*' -type f | wc -l) == "$1" ]]; }
 
+progress_is() {
+    local light
+    light=$(import -window "$id" -crop 12x8+980+132 -depth 8 -format '%[fx:mean]' info:)
+    awk -v light="$light" -v state="$1" 'BEGIN { exit !(state == "open" ? light < 0.4 : light > 0.8) }'
+}
+
 "$V" click 367 115
 wait_for test -f "$RUN/port.known"
 wait_for incoming 1
 "$V" click 367 171
 wait_for test -f "$RUN/port.unknown"
 wait_for incoming 2
+wait_for progress_is closed
+"$V" click 1195 21
+wait_for progress_is open
+"$V" shot active-downloads window
+"$V" click 1195 21
+wait_for progress_is closed
+"$V" key ctrl+shift+j
+wait_for progress_is open
+"$V" key Escape
+wait_for progress_is closed
+"$V" click 1195 21
+wait_for progress_is open
+"$V" click 550 400
+wait_for progress_is closed
+echo 'PASS download details toggle from the bar and keyboard and close on outside click'
 "$V" key ctrl+j
 "$V" shot initial window
 touch "$RUN/port.advance"
@@ -37,9 +58,13 @@ wait_for incoming 1
 "$V" shot canceled window
 "$V" key ctrl+j
 "$V" shot remaining window
+"$V" key Escape
+"$V" key ctrl+shift+j
+wait_for progress_is open
 touch "$RUN/port.finish"
 wait_for saved 1
 wait_for incoming 0
+wait_for progress_is closed
 python3 - "$RUN/files/report.txt" <<'PYTHON'
 from pathlib import Path
 import sys

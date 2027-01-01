@@ -9,6 +9,7 @@ pub(crate) mod account;
 pub(super) mod auth;
 pub(super) mod devtools;
 pub(super) mod dialogs;
+pub(super) mod downloads;
 mod fields;
 mod launcher_view;
 pub(crate) mod menu;
@@ -208,6 +209,7 @@ pub(crate) fn pane_mark(place: &str, size: f32, color: u32) -> Option<gpui::Svg>
 
 pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
     let path = match name {
+        "download" => r#"<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" stroke-width="2"/>"#,
         "paste" => {
             r#"<g stroke-width="1.7"><rect x="8" y="2" width="8" height="5" rx="1"/><path d="M8 4H5a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-3M8 12h8M8 16h6"/></g>"#
         }
@@ -513,6 +515,7 @@ impl Shell {
             .children(self.sound_button(cx))
             .children(self.scale_button(cx))
             .children(self.login_button(width < 820., cx))
+            .children(self.download_button(width, cx))
             .child(self.waiting_button(width < 340., cx))
             .when(self.reference_is_main(), |bar| {
                 bar.child(
