@@ -98,13 +98,17 @@ held=$visit
 "$V" shot pending-float window
 ! grep -q '^GET /form-tabs/held ' "$requests" || fail 'Float sent a GET for a pending POST'
 [[ $(sql "select opened_at is null from visits where id='$held'") == 1 ]] || fail 'Float opened the pending request'
-# The notice has light text over the otherwise blank corner of the page.
 python3 -I - "$EVIDENCE/pending-float.png" <<'PYTHON'
 from PIL import Image
 import sys
-notice = Image.open(sys.argv[1]).convert("L").crop((1010, 60, 1200, 84))
+
+notice_bounds = (1010, 60, 1200, 84)
+contrast_threshold = 95
+column_count_threshold = 60
+notice = Image.open(sys.argv[1]).convert("L").crop(notice_bounds)
 columns = ([notice.getpixel((x, y)) for y in range(notice.height)] for x in range(notice.width))
-assert sum(max(c) - min(c) > 95 for c in columns) > 60, "No notice to wait for the form"
+high_contrast_columns = sum(max(c) - min(c) > contrast_threshold for c in columns)
+assert high_contrast_columns > column_count_threshold, "Too few high-contrast columns in the notice area"
 PYTHON
 "$V" click 400 440
 wait_for_visit cancel 'opened_at is null'
