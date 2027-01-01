@@ -124,7 +124,39 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
 <a style="top:260px" href="/waiting/held-two">Second held link</a>
 <a style="top:60px; left:700px" href="/waiting/landed?corner">Corner</a>""")
 
+    def form_tab(self):
+        path = self.path.partition("?")[0]
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        target = path.rsplit("/", 1)[-1]
+        expected = b"" if target in ("link", "receipt") else b"note=A%2BB+%26+C&send=" + target.encode()
+        with Path(sys.argv[1]).with_suffix(".tabs").open("a") as log:
+            print(self.command, path, f"equal={body == expected}", file=log)
+        if path == "/form-tabs/redirect":
+            self.send_response(303)
+            self.send_header("Location", "/form-tabs/receipt")
+            self.end_headers()
+            return
+        if path == "/form-tabs/source":
+            return self.page("Source", """
+<style>h2{display:none}body{margin:0}a,button{display:block;width:240px;height:60px;margin:0}</style>
+<a href="/form-tabs/link" target="_blank">Link</a>
+<form method=post action="/form-tabs/blank" target="_blank">
+  <input type=hidden name=note value="A+B &amp; C">
+  <button name=send value=blank>Blank</button>
+  <button name=send value=named formaction="/form-tabs/named" formtarget="report">Named</button>
+  <button name=send value=redirect formaction="/form-tabs/redirect">Redirect</button>
+</form>""")
+        self.page(target, "")
+
     def do_GET(self):
+        if self.path == "/form-tabs":
+            return self.page("Start", """
+<form method=post action="/form-tabs/source">
+  <input type=hidden name=note value="A+B &amp; C">
+  <button name=send value=source style="position:fixed;inset:0">Submit here</button>
+</form>""")
+        if self.path.startswith("/form-tabs/"):
+            return self.form_tab()
         if self.path in ("/reload", "/reload.js"):
             version = int(Path(sys.argv[1]).with_suffix(".version").read_text())
             if self.path == "/reload":
@@ -925,6 +957,8 @@ form.oninput = () => {
 </script>""")
 
     def do_POST(self):
+        if self.path.startswith("/form-tabs/"):
+            return self.form_tab()
         if self.path.startswith("/passkey/"):
             try:
                 result = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

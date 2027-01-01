@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+requests="$RUN/port.tabs"
+current() { sql 'select current_id from session'; }
+fail() { echo "$1" >&2; uniq -c "$requests" >&2; exit 1; }
+expect_visit() {
+    expect "$1" >/dev/null
+    [[ $(current) == "$2" ]] || fail "Wrong visit selected for $1"
+}
+
+open_window "$url/form-tabs"
+expect Start
+root=$(current)
+"$V" click 400 150
+expect Source
+source_id=$(current)
+[[ $(sql "select parent_id from visits where id='$source_id'") == "$root" ]] || fail 'Wrong source visit'
+[[ $(cat "$requests") == 'POST /form-tabs/source equal=True' ]] || fail 'Same-tab POST failed'
+
+child_tab() {
+    local child
+    "$V" click 400 "$1"
+    for _ in {1..60}; do
+        child=$(sql "select id from visits where parent_id='$source_id' and opened_at is null")
+        [[ -z $child ]] || break
+        sleep .1
+    done
+    [[ -n $child && $(current) == "$source_id" ]] || fail "Expected $2 queued under Source"
+    "$V" dispatch key ctrl+Tab
+    expect_visit "$2" "$child"
+    [[ $(sql "select url from visits where id='$child' and parent_id='$source_id'
+        and opened_at is not null") == "$url/form-tabs/$2" ]] || fail "Wrong $2 branch or URL"
+    "$V" dispatch key ctrl+Tab
+    expect_visit Source "$source_id"
+    "$V" dispatch key ctrl+Tab
+    expect_visit "$2" "$child"
+    "$V" dispatch key ctrl+w
+    expect_visit Source "$source_id"
+    echo "PASS $2 tab kept its parent and returned to Source on close"
+}
+
+child_tab 80 link
+[[ $(tail -n +2 "$requests") == 'GET /form-tabs/link equal=True' ]] || fail 'Queued GET failed'
+echo 'PASS same-tab POST and queued GET'
+child_tab 140 blank
+child_tab 200 named
+child_tab 260 receipt
+[[ $(sql "select count(*) from visits where parent_id='$source_id'") == 4 ]] || fail 'Expected four child visits'
+close_window
+sort "$requests" | uniq -c
+diff -u --label expected --label received - "$requests" <<'REQUESTS'
+POST /form-tabs/source equal=True
+GET /form-tabs/link equal=True
+POST /form-tabs/blank equal=True
+POST /form-tabs/named equal=True
+POST /form-tabs/redirect equal=True
+GET /form-tabs/receipt equal=True
+REQUESTS
