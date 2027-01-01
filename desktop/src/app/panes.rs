@@ -694,6 +694,7 @@ impl Shell {
 
     pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replication.foreground(window.is_window_active());
+        self.check_inspector(cx);
         if window.is_window_active() {
             if self.fullscreen_document().is_some() && self.fullscreen_in(window).is_none() {
                 self.exit_fullscreen(true, cx);
@@ -731,6 +732,7 @@ impl Shell {
             self.blur_keyboard();
             self.dialog_keys.remove("p");
             self.prompt_keys.clear();
+            self.inspector_keys.clear();
             self.prints.blur(window.window_handle().window_id());
             let id = window.window_handle().window_id();
             self.shares.blur(id);
@@ -910,14 +912,17 @@ impl Shell {
             .text_color(rgb(c.text))
             .text_size(px(13.))
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, win, cx| {
-                if event.keystroke.modifiers.control
+                if s.inspector.is_none()
+                    && !s.inspector_keys.contains(&event.keystroke.key)
+                    && event.keystroke.modifiers.control
                     && (event.keystroke.key == "q"
                         || (event.keystroke.key == "w"
                             && s.panes.menu.is_none()
                             && !s.mode.overlay()))
                 {
                     s.dock(cx);
-                } else if s.auth.is_some()
+                } else if s.inspector.is_some()
+                    || s.auth.is_some()
                     || s.map_in(true)
                     || s.panes.menu.is_some()
                     || s.has_window_reference()
@@ -984,6 +989,7 @@ impl Shell {
                 },
             )
             .children(self.context_menu(window, cx))
+            .children(self.inspector_view(window, cx))
             .children(self.auth_dialog(window, cx))
             .children(self.share_indicator(BAR + 6., cx))
     }
@@ -1107,7 +1113,7 @@ impl Shell {
     }
 
     fn input_for(&mut self, doc: u32, command: String, cx: &mut Context<Self>) {
-        if self.popup.is_some() || self.mode.overlay() {
+        if self.inspector.is_some() || self.popup.is_some() || self.mode.overlay() {
             return;
         }
         if self.reference_doc() == Some(doc) {
@@ -1331,7 +1337,8 @@ impl Shell {
                     let (x, y) = local(e.position);
                     s.blur_pane_launcher();
                     if e.modifiers.shift && s.document == Some(doc) {
-                        s.show_menu(x, y, Default::default());
+                        s.focus_document(doc, cx);
+                        s.show_menu(x, y, Default::default(), devtools::InspectAt::Page);
                     } else {
                         let flags = keyboard::flags(window, e.modifiers);
                         s.input_for(doc, format!("right {doc} {x:.0} {y:.0} down {flags}"), cx);

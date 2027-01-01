@@ -140,7 +140,7 @@ impl Shell {
             .map(|a| a.document)
     }
 
-    pub(super) fn document_window(&self, document: u32) -> AnyWindowHandle {
+    pub(in crate::app) fn document_window(&self, document: u32) -> AnyWindowHandle {
         let detached = (self.has_window_reference() && self.reference_doc() == Some(document))
             || self.pair().is_some_and(|p| {
                 p.detached && p.slots[1].and_then(|v| self.doc_for(v)) == Some(document)

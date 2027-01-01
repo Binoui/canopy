@@ -158,6 +158,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire tree. |
 | **Ctrl+J** | Check progress or cancel an active download. For files saved during this visit, choose a filename to open it or its details to open the folder. |
 | **Ctrl+P** | Print the focused page. |
+| **F12** or **Ctrl+Shift+I** | Open or close Developer tools for the focused web page. |
 | **Ctrl+,** or the sliders below the tabs | Open Settings and privacy. |
 | **Ctrl+Shift+S** or **…** then **Sync** | Create or enter a sync code, sign in with email, or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
@@ -176,6 +177,20 @@ Search your tabs to edit a tree note or to continue a tree from another device. 
 To add an Android device, choose **Pair with QR code** and enter your saved code. Scan the QR in Canopy on the other device. Choose **Hide QR code** when done. If the code or QR was exposed, choose **Replace sync code** and save the new code before confirming. Other devices will need it to reconnect.
 
 On a copied profile, check the server and enter the original sync code or account password. The choice applies to every open tree, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred trees under Elsewhere after sync. Canopy skips trees that another device has closed or moved. Use **Continue here** on a remote tree to move it individually.
+
+### Inspect a web page
+
+In a regular Linux window, click the page or reference pane you want to inspect. Press **F12** or **Ctrl+Shift+I**, or choose **Developer tools** from the page’s **…** menu. To select a specific element, right-click it and choose **Inspect element**.
+
+The panel shows the site's origin and the page title. Split, floating, and detached pages also have a pane label. Use **Elements** to explore the DOM. Type JavaScript into **Console** to run it in that page. Only run code you trust.
+
+The panel takes keyboard and pointer input for the window. To interact with the page again, click the panel's close button or press **F12**, **Ctrl+Shift+I**, or **Ctrl+W**.
+
+Use **Ctrl+Tab** to switch tabs or **Ctrl+Alt+Left** and **Ctrl+Alt+Right** to switch panes. These shortcuts close the panel. Inspection also ends when the window loses focus, the page reloads, or a new document loads. The panel can stay open when the page changes its URL without loading a new document, as with `history.pushState()`.
+
+Canopy runs Chromium's built-in DevTools inside the CEF helper's sandbox. It opens no debugging port. You can inspect one page at a time per profile. Private windows, site popups, fullscreen pages, and Canopy's own screens are excluded.
+
+The panel supports typing, left clicks, dragging, and vertical scrolling. It cannot share the system clipboard or compose text with an input method editor. Secondary windows, native menus, and native popovers are unavailable. Software frames use one pixel per logical pixel, up to the pixel count of a 3840 × 2160 image. If the panel fails to open or closes after a resize, try a smaller window.
 
 ### Arrange pages
 
@@ -487,6 +502,8 @@ Run `desktop/check-native-history` to check link navigation, JavaScript history,
 
 Run `desktop/check-hard-refresh` to compare normal and hard reloads with a cacheable script. It also checks scroll position, visit identity, pane focus, form submissions and the leave prompt.
 
+Run `desktop/check-devtools` with Pillow and the desktop verifier prerequisites to check element selection, Console input, draft retention, tab switching, floating and detached pages, and private window isolation on local fixtures.
+
 Run `desktop/check-web-drag` with GTK 3 and PyGObject for card and link drags, cancellation, uploads, and image import on the sidebar and unhandled pages. Use `desktop/check-web-drag --state` with the local CEF SDK to check delayed target feedback without a browser.
 
 Run `desktop/check-page-drag` for sidebar drops, cancellation, title drags, and the **Move page…** menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
@@ -613,7 +630,7 @@ GPUI keeps the most recent paint for each visible document and up to three more 
 
 A separate private socket carries stereo PCM tagged with the document ID. The host opens an output stream for each player. Closing the final tree unloads its document. On stdout, a width of `0xffffffff` introduces a byte length and a JSON event for navigation, titles or login events. For autofill, CEF runs the shared field helper in an isolated JavaScript context. The private command pipe carries the chosen login as JSON. CEF sends subresource URLs and their top-level origins to the Rust filter over a separate private socket. Keep both pipes and the socket out of logs. Request IDs distinguish issued loads from page navigation. Document IDs tie later updates to the right page. Navigation events stay in order even when GPUI skips images.
 
-For software frames the helper replies on stdout with four little-endian 32-bit words (width, height, source and readback microseconds), a little-endian 64-bit Unix timestamp in microseconds, then packed BGRA pixels. Source 0 means WPE shared memory, 1 means WPE DMA-BUF, 2 means CEF OnPaint and 3 means Servo GL readback. Live Servo (4) and live CEF (5) include the site origin between the timestamp and pixels as a little-endian 16-bit byte count followed by the origin string. Popup windows (6), pages (7) and widgets (8) carry the document ID in the fourth word. Widget frames add five 32-bit words after the timestamp. They give the widget ID, signed x and y offsets, width and height in view coordinates. The shell ignores frames for a widget after its `widgetend` event. The previews write zero for unavailable readback timing.
+For software frames the helper replies on stdout with four little-endian 32-bit words (width, height, source and readback microseconds), a little-endian 64-bit Unix timestamp in microseconds, then packed BGRA pixels. Source 0 means WPE shared memory, 1 means WPE DMA-BUF, 2 means CEF OnPaint and 3 means Servo GL readback. Live Servo (4) and live CEF (5) include the site origin between the timestamp and pixels as a little-endian 16-bit byte count followed by the origin string. Popup windows (6), pages (7), widgets (8) and Developer tools (9) carry the document ID in the fourth word. The inspector has its own document ID, distinct from the inspected page. Widget frames add five 32-bit words after the timestamp. They give the widget ID, signed x and y offsets, width and height in view coordinates. The shell ignores frames for a widget after its `widgetend` event. The previews write zero for unavailable readback timing.
 
 For accelerated paints, bit `0x100` on the source marks a texture request. After the timestamp the host sends the stride, offset and DRM modifier (32, 32 and 64 bits, little-endian) on a private sequenced-packet socket, fd 6 in the helper. The host sends the descriptor of a single-plane ARGB8888 DMA-BUF on GPUI's GPU. It can reuse a matching image after the last Vulkan view retires and the queue completes the transfer of ownership back to the helper. The host can hold two retired images and one ready image. If no image is ready, it allocates a new one. A zero layout without a descriptor requests readback.
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::column::Hide;
+use crate::app::devtools::InspectAt;
 use canopy::{address::web_url, browser::NavigationTarget, layout::Entry};
 use canopy_desktop::page::MenuTarget;
 
@@ -66,6 +67,7 @@ enum Action {
     Back,
     Forward,
     Reload,
+    Inspect(devtools::InspectTarget, InspectAt),
     Find,
     Zoom(i32),
     MutePage(VisitId),
@@ -388,6 +390,12 @@ impl Shell {
                 );
                 self.site_pin_item(&mut menu, page);
             }
+            if let Some(target) = self.inspect_target() {
+                menu.add(
+                    "Developer tools    F12",
+                    Action::Inspect(target, InspectAt::Page),
+                );
+            }
             menu.divider();
         }
         if self.is_private() {
@@ -638,7 +646,7 @@ impl Shell {
         })
     }
 
-    pub(crate) fn show_menu(&mut self, x: f32, y: f32, target: MenuTarget) {
+    pub(crate) fn show_menu(&mut self, x: f32, y: f32, target: MenuTarget, at: InspectAt) {
         let MenuTarget {
             link,
             image,
@@ -649,6 +657,16 @@ impl Shell {
             return;
         };
         let reference = self.page_input() != self.document;
+        let mut inspect = self.inspect_target();
+        let mut add_inspect = |menu: &mut Menu| {
+            if let Some(target) = inspect.take() {
+                let label = match at {
+                    InspectAt::Page => "Developer tools    F12",
+                    InspectAt::Element { .. } => "Inspect element",
+                };
+                menu.add(label, Action::Inspect(target, at));
+            }
+        };
         self.mode = Mode::Read;
         self.login_panel = None;
         self.focus_page();
@@ -683,6 +701,7 @@ impl Shell {
             }
             menu.divider();
             menu.add("Read later", Action::Queue(url.clone()));
+            add_inspect(&mut menu);
             if !self.is_private() {
                 menu.add("Bookmark link", Action::Bookmark(url.clone()));
                 menu.divider();
@@ -699,15 +718,13 @@ impl Shell {
                 "Open image in a standalone tab",
                 Action::Open(url.clone(), NavigationTarget::Root),
             );
+            add_inspect(&mut menu);
             menu.add("Copy image address", Action::Copy(image));
             if !reference {
                 menu.add("Save image", Action::Download(url));
             }
         }
-        if menu.items.is_empty() && reference {
-            return;
-        }
-        if menu.items.is_empty() {
+        if menu.items.is_empty() && !reference {
             menu.add("Back", Action::Back);
             menu.add("Forward", Action::Forward);
             menu.add("Reload", Action::Reload);
@@ -715,13 +732,17 @@ impl Shell {
             if let Some(page) = self.forest.visit(id) {
                 self.site_pin_item(&mut menu, page);
             }
+            add_inspect(&mut menu);
             menu.add("Find in page", Action::Find);
             menu.add("Make page larger", Action::Zoom(1));
             menu.add("Make page smaller", Action::Zoom(-1));
             menu.add("Reset page size", Action::Zoom(0));
             self.page_items(&mut menu, id);
         }
-        self.menu = Some(menu);
+        add_inspect(&mut menu);
+        if !menu.items.is_empty() {
+            self.menu = Some(menu);
+        }
     }
 
     pub(crate) fn open_downloads(&mut self, cx: &mut Context<Self>) {
@@ -790,6 +811,7 @@ impl Shell {
                     menu.items[index].1,
                     Action::CancelDownload(..)
                         | Action::Pane(_)
+                        | Action::Inspect(..)
                         | Action::PrivateWindow
                         | Action::Settings
                         | Action::Sync
@@ -902,6 +924,7 @@ impl Shell {
             Action::Back => self.navigate(Act::Back, cx),
             Action::Forward => self.navigate(Act::Forward, cx),
             Action::Reload => self.navigate(Act::Reload, cx),
+            Action::Inspect(target, at) => self.open_inspector(target, at, cx),
             Action::Find => self.open_find(cx),
             Action::Zoom(step) => self.zoom(step, cx),
             Action::MutePage(id) => self.toggle_page(id, cx),
