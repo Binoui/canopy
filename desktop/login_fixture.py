@@ -157,11 +157,13 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
             self.send_response(204)
             self.end_headers()
             return
-        if target in ("held", "cancel", "claim", "pending"):
+        if target in ("held", "cancel", "claim", "pending", "hidden"):
             for _ in range(300):
                 if Path(sys.argv[1]).with_suffix("." + target).exists():
                     break
                 sleep(.05)
+            if target == "hidden":
+                return self.page("Result", "<script>fetch('/seen-' + document.visibilityState)</script>")
             if target != "held":
                 return
         self.page(target, """
@@ -169,11 +171,17 @@ a { position:absolute; left:20px; width:300px; height:40px; font-size:20px } h3 
        oninput="document.title = location.pathname.split('/').pop() + ' ' + this.value + ' ' + !!window.opener">""")
 
     def do_GET(self):
-        if self.path == "/form-tabs":
-            return self.page("Start", """
-<form method=post action="/form-tabs/source">
+        if self.path == "/seen-hidden":
+            Path(sys.argv[1]).with_suffix(".seen").touch()
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path in ("/form-tabs", "/hidden-form"):
+            target = "source" if self.path == "/form-tabs" else "hidden"
+            return self.page("Start", f"""
+<form method=post action="/form-tabs/{target}">
   <input type=hidden name=note value="A+B &amp; C">
-  <button name=send value=source style="position:fixed;inset:0">Submit here</button>
+  <button name=send value={target} style="position:fixed;inset:0">Submit here</button>
 </form>""")
         if self.path.startswith("/form-tabs/"):
             return self.form_tab()

@@ -114,6 +114,31 @@ expect_visit replace "$pending"
 "$V" key ctrl+w
 expect_visit Source "$source_id"
 echo 'PASS the second submission replaced the pending named request'
+
+"$V" key ctrl+n
+"$V" type "$url/hidden-form"
+"$V" key Return
+expect Start
+form=$(current)
+"$V" click 400 150
+for _ in {1..60}; do
+    grep -qx 'POST /form-tabs/hidden equal=True' "$requests" && break
+    sleep .1
+done
+grep -qx 'POST /form-tabs/hidden equal=True' "$requests" || fail 'Missing same-tab POST'
+"$V" key ctrl+1
+expect_visit Source "$source_id"
+touch "$RUN/port.hidden"
+for _ in {1..60}; do
+    [[ -e $RUN/port.seen ]] && break
+    sleep .1
+done
+[[ -e $RUN/port.seen ]] || fail 'Response did not load while hidden'
+expect_visit Source "$source_id"
+[[ $(sql "select url from visits where id='$form'") == "$url/hidden-form" ]] || fail 'Hidden POST overwrote its source visit'
+"$V" key ctrl+2
+expect_visit Start "$form"
+echo 'PASS a same-tab POST finishing while hidden preserved the form visit'
 close_window
 sort "$requests" | uniq -c
 diff -u --label expected --label received - "$requests" <<'REQUESTS'
@@ -130,4 +155,5 @@ POST /form-tabs/abort equal=True
 POST /form-tabs/claim equal=True
 POST /form-tabs/pending equal=True
 POST /form-tabs/replace equal=True
+POST /form-tabs/hidden equal=True
 REQUESTS
